@@ -40,13 +40,18 @@ def block(lines, indent):
     return [" " * indent + line for line in lines]
 
 
+# Error messages carry source positions, which differ after recompiling; reductions can introduce such errors.
+REPORT = ["local function report(ok, ...)", "    if ok then", "        print(ok, ...)", "    else",
+          '        print(ok, (string.gsub(tostring((...)), "^[^\\n]-:%d+: ", "")))', "    end", "end"]
+
+
 def observer(r, name="OBS", prefer=()):
     kinds = r.sample(sorted(FRAME_OBSERVERS), r.randint(1, 2))
     if prefer and not set(kinds) & set(prefer) and r.random() < 0.6:
         kinds[0] = r.choice(prefer)
     head = f"function {name}(tag)" if r.random() < 0.5 else f"local function {name}(tag)"
     body = [line for kind in kinds for line in FRAME_OBSERVERS[kind]]
-    return ["local KNOWN = {}", head, *block(body, 4), "end"]
+    return [*REPORT, "local KNOWN = {}", head, *block(body, 4), "end"]
 
 
 def known(names):
@@ -85,9 +90,9 @@ def frames_unrolled(r):
     lines += ["local function caller(v)", *block(site.split("\n    "), 4), "end"]
     names = ["h", "caller"] + (["step"] if shape == "helper" else [])
     lines += known(names)
-    lines += ["for _, v in D do", "    print(pcall(caller, v))", "end"]
+    lines += ["for _, v in D do", "    report(pcall(caller, v))", "end"]
     if r.random() < 0.5:
-        lines += ["print(pcall(h, 1))", "print(h(2))"]
+        lines += ["report(pcall(h, 1))", "print(h(2))"]
     return lines
 
 
@@ -108,12 +113,12 @@ def frames_factory(r):
     arg = r.choice(['tonumber("3")', "3", "-2"])
     lines += [f"local f = factory({arg})", "local g, k = twice(5)"]
     lines += known(["factory", "twice", "f", "g", "k"])
-    lines += [f'print(f(tonumber("4")))', "print(g(1, nil), k(2))", "print(pcall(f, 6))"]
+    lines += [f'print(f(tonumber("4")))', "print(g(1, nil), k(2))", "report(pcall(f, 6))"]
     return lines
 
 
 def frames_recursion(r):
-    lines = observer(r) if r.random() < 0.5 else ["local KNOWN = {}", "local function OBS(tag) end"]
+    lines = observer(r) if r.random() < 0.5 else [*REPORT, "local KNOWN = {}", "local function OBS(tag) end"]
     values = {
         "self": 'debug.info(1, "f") == f',
         "arity": '(function() local a, va = debug.info(2, "a") return a * 10 + (va and 1 or 0) end)()',
@@ -128,7 +133,7 @@ def frames_recursion(r):
     lines += known(["f"])
     depth = r.randint(1, 3)
     lines += [f"print(f({i}))" for i in range(depth + 1)]
-    lines.append(f"print(pcall(f, {depth}))")
+    lines.append(f"report(pcall(f, {depth}))")
     return lines
 
 
@@ -350,7 +355,7 @@ def pressure_params(r):
     count = r.randint(190, 198 if shape == "generic" else 199)
     params = ", ".join(f"p{i}" for i in range(count))
     vararg = r.random() < 0.4 and count < 199
-    lines = ["local function g(n)", "    return n // 7", "end",
+    lines = [*REPORT, "local function g(n)", "    return n // 7", "end",
              "local Iter = setmetatable({}, {__iter = function(t)", "    local i = 0", "    return function()",
              "        i += 1", "        if i <= 3 then", "            return i, i * i", "        end", "    end",
              "end})", "local fs = {}", "local big",
@@ -372,7 +377,7 @@ def pressure_params(r):
     lines += [f"    return {tail}p0, p1, p{count - 1}, fs[1] and fs[1]()", "end"]
     args = ", ".join(str(i) for i in range(count))
     extra = ", nil, 7" if vararg else ""
-    lines += [f"print(pcall(big, {args}{extra}))", "print(fs[1] and fs[1](), #fs)"]
+    lines += [f"report(pcall(big, {args}{extra}))", "print(fs[1] and fs[1](), #fs)"]
     return lines
 
 
