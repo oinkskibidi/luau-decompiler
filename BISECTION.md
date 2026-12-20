@@ -28,9 +28,23 @@ v17_wip is output-identical to k55 and measured **6.7% slower than stable v16j**
 |---|---|---|---|---|---|
 | [50584254072](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584254072) | k34 | k35 | 1.0023 [0.9995, 1.0057] | **1.1247** [1.1108, 1.1358] | k35 introduced the backward `harmlessAt` scan, which calls `writesOf` inside `decompileOnce` |
 
+## Narrowing the second step (k40 → k44)
+
+Run [50585767870](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50585767870), each row vs k40, 45 rounds, A/A valid.
+
+| Build | q vs k40 [95% CI] |
+|---|---|
+| k41 | 0.9996 |
+| k42 | 0.9981 |
+| k43 | 1.0074 |
+| **k44** | **1.0449** [1.0433, 1.0492] |
+
+The cost is k44's fix-f change, which matches the profile (`Printer.expr`, `fixfInit`, `fixfResolve`). An optimization is in progress.
+
 ## Fixes
 
 - **#93**: indexes register writes for long `harmlessAt` scans.
   - Speed: q **0.9333** [0.9261, 0.9402] vs v17 ([run 50581826050](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50581826050)), about 6.7% faster.
   - Equivalence: 70,980 decompilations, 0 diffs ([run 50584263849](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584263849)).
-- **Next target:** the k40→k44 step (+4.6%).
+- **Next target:** k44's fix-f step (+4.5% vs k40), in progress.
+- **Merged:** #93 merged to main as `fcd05c3` (2026-12-20 05:34 UTC). Speed of main vs stable is being remeasured (run 50586651318).
