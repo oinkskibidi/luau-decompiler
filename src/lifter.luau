@@ -1761,6 +1761,10 @@ function Lifter:lift1(i)
 				table.insert(caps, { kind = "up", i = c.b })
 			else
 				table.insert(caps, { kind = "reg", r = c.b, ref = c.a == 1 })
+				if c.a ~= 1 then
+					p.valueCaptured = p.valueCaptured or {}
+					p.valueCaptured[c.b] = true
+				end
 			end
 			pc += 1
 		end
