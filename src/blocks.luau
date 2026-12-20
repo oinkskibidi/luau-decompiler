@@ -693,6 +693,9 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		end
 		local term = b.term
 		local insns = b.insns
+		if #blocks == 1 and not from and not strictOrder then
+			L:checkCallStack(insns)
+		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
 		local snaps, k0 = from and {} or nil, 1
