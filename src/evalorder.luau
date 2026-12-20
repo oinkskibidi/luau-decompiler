@@ -12,7 +12,25 @@ local LATE_OPS = { ["+"] = true, ["-"] = true, ["*"] = true, ["/"] = true, ["//"
 -- the printed code reads it only when that instruction runs, after the other operands: it is ordered there, so a
 -- call among them that changes the variable makes the copy a statement (regress RD008)
 local function isCopyLeaf(x)
-	return type(x) == "table" and x.t == "reg" and x.seq ~= nil
+	if type(x) ~= "table" or x.seq == nil then
+		return false
+	end
+	if x.t == "reg" then
+		return true
+	end
+	-- v16k fix_k (CS): in the second order check (Lifter.csLateMode, liftBlock) an upvalue read that another closure
+	-- can write is read late as well: recompiled at O2 the printed function may be inlined into the upvalue's owner,
+	-- where the upvalue is a register read in place (gen_r5b R5B_NEW6)
+	local cs = Lifter.csLate
+	if x.t == "upval" and cs ~= nil and Lifter.upvalShared(cs, x.i) then
+		if Lifter.csLateMode ~= true then
+			Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can differ here
+			return false
+		end
+		Lifter.csLateLeaves[x] = true -- v16k fix_k (CS v5): moved late (findLateViolation)
+		return true
+	end
+	return false
 end
 -- v16i: `parent` = nearest enclosing value that has an evaluation order (seq); recorded as e.orderParent so a
 -- violation can write out the outermost late value instead of a piece of it (findOrderViolation)
@@ -32,8 +50,37 @@ local function evalOrder(e, list, parent)
 		if e.fn and not e.fastcall then
 			evalOrder(e.fn, list, me)
 		end
-		for _, a in e.args do
-			evalOrder(a, list, me)
+		-- v16k fix_k (CS): in the second order check a builtin FASTCALL reads arguments that are locals from their
+		-- registers when it runs (once O2 inlining removed a call among them)
+		-- v16k fix_k (CS v9): outside the late pass the arguments are walked in order exactly as before
+		if Lifter.csLateMode ~= true then
+			if Lifter.csLate and Lifter.fastcallLike(e) then
+				Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can reorder these arguments
+			end
+			for _, a in e.args do
+				evalOrder(a, list, me)
+			end
+		elseif not Lifter.fastcallLike(e) then
+			for _, a in e.args do
+				evalOrder(a, list, me)
+			end
+		else
+			-- (a register copy only when a closure can write the register's cell: CLOSURE_WRITTEN)
+			local late = nil
+			for _, a in e.args do
+				if isCopyLeaf(a) and (a.t ~= "reg" or (CLOSURE_WRITTEN ~= nil and CLOSURE_WRITTEN[a.r] == true)) then
+					Lifter.csLateLeaves[a] = true -- v16k fix_k (CS v5): moved late (findLateViolation)
+					late = late or {}
+					table.insert(late, a)
+				else
+					evalOrder(a, list, me)
+				end
+			end
+			if late then
+				for _, a in late do
+					evalOrder(a, list, me)
+				end
+			end
 		end
 		-- v16k fix-r4a: FASTCALL1/2/2K/3 read an argument that is a local straight from its register when they run,
 		-- after every argument was evaluated; the printed call (same builtin, same arguments) compiles the same way,
@@ -172,6 +219,65 @@ local function findOrderViolation(list)
 		end
 		if b.seqSide and bs > maxSide then
 			maxSide = bs
+		end
+	end
+	return nil
+end
+
+-- v16k fix_k (CS v5): does evaluating e run a call (a call, a raw call or an inlined function body anywhere in it)?
+-- Metamethods do not count (see findLateViolation); unknown node kinds do
+Lifter.CS_NO_CALL = { k = true, reg = true, regref = true, upval = true, global = true, closure = true, vararg = true,
+	self = true, outerlocal = true } -- v16k fix_k (CS v10): a Lifter field, no chunk-level local
+function Lifter.hasCall(e)
+	if type(e) ~= "table" then
+		return false
+	end
+	local t = e.t
+	if Lifter.CS_NO_CALL[t] then
+		return false
+	elseif t == "bin" then
+		return Lifter.hasCall(e.l) or Lifter.hasCall(e.r)
+	elseif t == "un" then
+		return Lifter.hasCall(e.e)
+	elseif t == "index" then
+		return Lifter.hasCall(e.obj) or Lifter.hasCall(e.key)
+	elseif t == "ife" then
+		return Lifter.hasCall(e.c) or Lifter.hasCall(e.a) or Lifter.hasCall(e.b)
+	elseif t == "method" then
+		return Lifter.hasCall(e.obj)
+	elseif t == "table" then
+		for _, it in e.items do
+			if Lifter.hasCall(it.k) or Lifter.hasCall(it.v) then
+				return true
+			end
+		end
+		return false
+	end
+	return true -- call, rawcall, iife, anything else
+end
+Lifter.csLateLeaves = {}
+-- v16k fix_k (CS v5): the second order check's violation (list = the late order of a statement or of the block's
+-- extra values): a late leaf b (Lifter.csLateLeaves) evaluated after an element a that started after b's original
+-- read (a.seq > b.seq) and contains a call -- a call that can write b's cell then runs before b is read. Only the
+-- leaves move between the two orders, so every new inversion pairs a leaf with an element it moved past; inversions
+-- against metamethod-only effects are not cross-O call hazards. Same write-out choice as findOrderViolation
+function Lifter.findLateViolation(list)
+	local leaves = Lifter.csLateLeaves
+	for j = 2, #list do
+		local b = list[j]
+		if leaves[b] then
+			local bs = b.seq
+			for i = 1, j - 1 do
+				local a = list[i]
+				if a.seq > bs and Lifter.hasCall(a) then
+					local x, guard = b, 0
+					while x.orderParent and x.orderParent.seq and x.orderParent.seq < a.seq and guard < 64 do
+						x = x.orderParent
+						guard += 1
+					end
+					return x.seq, x.outer
+				end
+			end
 		end
 	end
 	return nil
