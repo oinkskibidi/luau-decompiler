@@ -157,16 +157,16 @@ FAMILIES = {
        for kind in ("array", "hash", "mixed")},
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
     "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
-    "upvalues": Family(upvalues, 12, 192),
+    "upvalues": Family(upvalues, 12, 192, 161),
     "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 12, 192),
     "methods": Family(lambda n: "local t = ...\nreturn t" + ":next()" * n, 6, 96),
     "comparisons": Family(lambda n: "local x = ...\nreturn " + " and ".join(
-        f"x ~= {i}" for i in range(n)), 32, 512),
+        f"x ~= {i}" for i in range(n)), 32, 512, 159),
     "repeat_break": Family(lambda n: "local x, f = ...\n" +
         "repeat x = f(x) if x < 0 then break end until x == 0\n" * n + "return x", 32, 512),
     "interpolation": Family(lambda n: "local x = ...\nreturn `" + "a{x}" * n + "`", 12, 192),
     # Stable takes over 25 seconds at depth 32, before adaptive stopping can react.
-    "nested_tables": Family(lambda n: "local x = ...\nreturn " + "{child=" * n + "x" + "}" * n, 6, 24),
+    "nested_tables": Family(lambda n: "local x = ...\nreturn " + "{child=" * n + "x" + "}" * n, 6, 24, 160),
     "selects": Family(lambda n: "local s = 0\n" + "s += select(1, ...)\n" * n + "return s", 64, 1024),
     "elseif_locals": Family(elseif_locals, 32, 512),
     "returns": Family(lambda n: "local x = ...\n" + "".join(

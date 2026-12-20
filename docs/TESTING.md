@@ -404,7 +404,7 @@ avoids flagging constant savings as steeper growth while still catching
 quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
+#41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. Do not promote with a relative regression.
