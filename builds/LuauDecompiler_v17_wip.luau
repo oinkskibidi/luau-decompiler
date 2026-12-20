@@ -7906,8 +7906,8 @@ do (function(...) --------------------------------------------------------------
 -- Blocks + per-block lifting
 ----------------------------------------------------------------------------------------------------
 -- debug locals grouped by register (original order kept within each register)
-local EMPTY_LIST = {}
-local EMPTY_LOCVAR_INDEX = { lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end }
+local EMPTY_LIST = table.freeze({})
+local EMPTY_LOCVAR_INDEX = table.freeze({ lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end })
 -- v16k perf: sorted = true returns the sorted index of register r instead: rec.lvs = r's debug locals ordered by
 -- (startpc, position in the original list), rec.orig[n] = that position, rec.maxEnd[n] = the largest endpc of
 -- lvs[1..n], rec.from(x) = the first n with lvs[n].startpc >= x (#lvs + 1 if none). Built once per register and
