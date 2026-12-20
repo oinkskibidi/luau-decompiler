@@ -597,7 +597,7 @@ local ESCAPES = { ["\a"] = "\\a", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n"
 -- as control characters, which split UTF-8 sequences: regress R060)
 local fmtStringEsc local function fmtString(s) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- Printable ASCII is already valid UTF-8 and needs only quote and backslash checks.
-	if #s > 1024 and not string.find(s, '"', 1, true) and not string.find(s, "\\", 1, true)
+	if type(s) == "string" and #s > 1024 and not string.find(s, '"', 1, true) and not string.find(s, "\\", 1, true)
 		and not string.find(s, "[^ -~]") then
 		return '"' .. s .. '"'
 	end
