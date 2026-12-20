@@ -398,6 +398,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		return "nil"
 	elseif t == "reg" then
 		local v = fctx:lookup(e.r)
+		-- v16k fix_k (CQ): a constant `^` base of O0 code (Lifter:lift1): a dispatch variable is no compile-time
+		-- constant, its constant expression is
+		if e.cqConst and fctx.dispatch then
+			if v then
+				v.lastUse = fctx.seq
+			end
+			return self:expr(e.cqConst, fctx, ctxPrec)
+		end
 		if v then
 			v.lastUse = fctx.seq -- v13b: name printed (scope wrapping)
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
@@ -3401,6 +3409,15 @@ function Printer:assign(s, fctx, out)
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
+		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
+		-- declaration, the local is no compile-time constant the recompiler could fold
+		local nc = fctx.p.nonConstDefs
+		if nc and s.pc and nc[s.pc] and Lifter.mayFold(v) then
+			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
+			self:line(out, fctx, name .. " = " .. str)
+			return
+		end
 		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
