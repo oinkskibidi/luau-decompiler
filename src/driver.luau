@@ -747,6 +747,7 @@ local function analyzeProto(chunk, p)
 		end
 	end
 	lap("defuse")
+	p.closureSites, p.hasUnusedHome = nil, nil
 	buildBlocks(chunk, p, leaders)
 	do
 		-- temporaries for rejoined constructors (block statements first, then the structured AST)
@@ -852,6 +853,9 @@ local function analyzeProto(chunk, p)
 	rejoinCtors(p.ast, p.nextTemp, p) -- v16k read2: share constructor ownership across passes (M/R2).
 	joinMultiAssign(p.ast, p)
 	p.structErrors = st.errors
+	if p.closureSites then
+		p.closureReachable = st.reachable
+	end
 	lap("structure")
 	-- v16j: value regions kept as statements because they assign a live debug local (tryValueRegion) can leave
 	-- control flow the structurer cannot express, which would print the state machine: analyze the function again
@@ -1093,6 +1097,70 @@ parseAuto = function(bytecode, options)
 	plain.detection = "plain"
 	return plain
 end end --[[v16k integ: close R3]]
+
+-- O2 can inline a chain of calls but leave a used copy at each depth limit.
+-- Printing both that copy and its unused definition doubles nested bodies.
+local function pruneUnusedHomes(chunk, options)
+	local refused = chunk.forceRefusals and chunk.forceRefusals.known
+	local printed, live, drop = { [chunk.main.id] = true }, {}, {}
+	local work = { chunk.main }
+	while #work > 0 do
+		local p = table.remove(work)
+		if p.failed or not p.closureSites then
+			continue
+		end
+		-- Dispatch emits even unreachable blocks, except on a structured retry.
+		local all = options.dispatchFallback ~= false and ((p.structErrors or 0) > 0
+			or (options.forceDispatch and not (refused and refused[p.id] ~= nil)))
+		for _, site in p.closureSites do
+			local block = p.blockOf[site.pc]
+			if block and (all or p.closureReachable[block]) then
+				local id = site.proto
+				if not site.home then
+					live[id] = true
+					local home = chunk.protoHome[id]
+					if home and chunk.protos[home].hasUnusedHome then
+						drop[home] = true
+					end
+				end
+				if not printed[id] and chunk.protos[id] then
+					printed[id] = true
+					table.insert(work, chunk.protos[id])
+				end
+			end
+		end
+	end
+	local function prune(list)
+		for n = #list, 1, -1 do
+			local s = list[n]
+			local v = s.t == "assign" and #s.targets == 1 and #s.values == 1 and s.values[1]
+			if v and v.unusedHome and live[v.proto] then
+				if v.keepBinding then
+					s.values[1] = K(nil, "nil")
+				else
+					table.remove(list, n)
+				end
+			else
+				if s.thenB then prune(s.thenB) end
+				if s.elseB then prune(s.elseB) end
+				if s.body then prune(s.body) end
+			end
+		end
+	end
+	for id in drop do
+		local p = chunk.protos[id]
+		if printed[id] and not p.failed then
+			prune(p.ast)
+			for _, b in p.blocks do
+				prune(b.stmts)
+				if b.dispatchLift then
+					prune(b.dispatchLift.stmts)
+				end
+			end
+		end
+	end
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -1616,6 +1684,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
+	end
+	if chunk.protoHome then
+		pruneUnusedHomes(chunk, options)
 	end
 	local printer = Printer.new(chunk, options)
 	printer.globals = collectGlobals(chunk)

@@ -1583,6 +1583,11 @@ function Lifter.cqExpand(e)
 	return copy(e)
 end
 
+local function recordClosure(p, pc, proto, home)
+	p.closureSites = p.closureSites or {}
+	table.insert(p.closureSites, { pc = pc, proto = proto, home = home })
+end
+
 function Lifter:lift1(i)
 	local op, p = i.op, self.p
 	local A, B, C = i.a, i.b, i.c
@@ -1779,6 +1784,8 @@ function Lifter:lift1(i)
 		-- an unused closure: nothing to print (and printing it would repeat the whole nested function body)
 		-- v16j: retain the exact closure definition, not every web of its register (regress R3B_B1b, RDI04)
 		local bindPc = p.keepClosureDefs and p.keepClosureDefs[i.pc] and i.pc
+		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		local unusedHome, keepBinding
 		-- v16k fix_k: defUses only lists register reads of this function; while a by-reference capture of A is open
 		-- (a closure created earlier shares the local), that closure reads the value later: the store is not unused.
 		-- Captures by closures that are themselves unused (elided here, never called) do not count (liveOpenAt)
@@ -1792,9 +1799,7 @@ function Lifter:lift1(i)
 			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
 			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
 			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
-			-- nothing calls (or whose calls were all inlined): print it, its body appears nowhere else (r4b: 311 of
-			-- 315 never-called `local function`s were missing from the output)
-			local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+			-- nothing calls (or whose calls were all inlined). Keep it unless another printed copy has its body.
 			local chunk = self.chunk
 			local home = chunk.protoHome
 			if not home then
@@ -1816,14 +1821,19 @@ function Lifter:lift1(i)
 			end
 			-- Children are analyzed first. Don't restore a dead definition as a state machine
 			-- when its calls have already been inlined (R112 BZW12).
+			keepBinding = p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i)
 			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
-				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
+				if keepBinding then
 					self:set(i, A, K(nil, "nil"))
 				end
 				return true
 			end
+			unusedHome = true
+			p.hasUnusedHome = true
 		end
-		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		if self.mode == "main" then
+			recordClosure(p, i.pc, protoId, unusedHome)
+		end
 		local caps = {}
 		local pc = i.pc + i.size
 		while p.code[pc] and p.code[pc].op == OP.CAPTURE do
@@ -1840,7 +1850,8 @@ function Lifter:lift1(i)
 			pc += 1
 		end
 		-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
-		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A })
+		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A,
+			unusedHome = unusedHome, keepBinding = keepBinding })
 	elseif op == OP.NAMECALL then
 		local obj = self:get(B)
 		local name = p.k[i.aux].value
@@ -2145,6 +2156,10 @@ function Lifter:liftPseudo(i)
 			return
 		elseif e.t == "bin" and e.op == "^" then
 			hasPower = true
+		elseif e.t == "closure" and self.mode == "main" and (i.target == nil
+			or (i.defUses and i.defUses[i.target] and #i.defUses[i.target] > 0)) then
+			-- A collapsed value region prints its closures at the pseudo-instruction.
+			recordClosure(self.p, i.pc, e.proto)
 		end
 		for k, v in e do
 			if k ~= "t" and type(v) == "table" then

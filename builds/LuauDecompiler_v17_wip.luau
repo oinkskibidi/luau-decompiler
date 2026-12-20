@@ -4098,6 +4098,11 @@ function Lifter.cqExpand(e)
 	return copy(e)
 end
 
+local function recordClosure(p, pc, proto, home)
+	p.closureSites = p.closureSites or {}
+	table.insert(p.closureSites, { pc = pc, proto = proto, home = home })
+end
+
 function Lifter:lift1(i)
 	local op, p = i.op, self.p
 	local A, B, C = i.a, i.b, i.c
@@ -4294,6 +4299,8 @@ function Lifter:lift1(i)
 		-- an unused closure: nothing to print (and printing it would repeat the whole nested function body)
 		-- v16j: retain the exact closure definition, not every web of its register (regress R3B_B1b, RDI04)
 		local bindPc = p.keepClosureDefs and p.keepClosureDefs[i.pc] and i.pc
+		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		local unusedHome, keepBinding
 		-- v16k fix_k: defUses only lists register reads of this function; while a by-reference capture of A is open
 		-- (a closure created earlier shares the local), that closure reads the value later: the store is not unused.
 		-- Captures by closures that are themselves unused (elided here, never called) do not count (liveOpenAt)
@@ -4307,9 +4314,7 @@ function Lifter:lift1(i)
 			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
 			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
 			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
-			-- nothing calls (or whose calls were all inlined): print it, its body appears nowhere else (r4b: 311 of
-			-- 315 never-called `local function`s were missing from the output)
-			local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+			-- nothing calls (or whose calls were all inlined). Keep it unless another printed copy has its body.
 			local chunk = self.chunk
 			local home = chunk.protoHome
 			if not home then
@@ -4331,14 +4336,19 @@ function Lifter:lift1(i)
 			end
 			-- Children are analyzed first. Don't restore a dead definition as a state machine
 			-- when its calls have already been inlined (R112 BZW12).
+			keepBinding = p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i)
 			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
-				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
+				if keepBinding then
 					self:set(i, A, K(nil, "nil"))
 				end
 				return true
 			end
+			unusedHome = true
+			p.hasUnusedHome = true
 		end
-		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		if self.mode == "main" then
+			recordClosure(p, i.pc, protoId, unusedHome)
+		end
 		local caps = {}
 		local pc = i.pc + i.size
 		while p.code[pc] and p.code[pc].op == OP.CAPTURE do
@@ -4355,7 +4365,8 @@ function Lifter:lift1(i)
 			pc += 1
 		end
 		-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
-		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A })
+		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A,
+			unusedHome = unusedHome, keepBinding = keepBinding })
 	elseif op == OP.NAMECALL then
 		local obj = self:get(B)
 		local name = p.k[i.aux].value
@@ -4660,6 +4671,10 @@ function Lifter:liftPseudo(i)
 			return
 		elseif e.t == "bin" and e.op == "^" then
 			hasPower = true
+		elseif e.t == "closure" and self.mode == "main" and (i.target == nil
+			or (i.defUses and i.defUses[i.target] and #i.defUses[i.target] > 0)) then
+			-- A collapsed value region prints its closures at the pseudo-instruction.
+			recordClosure(self.p, i.pc, e.proto)
 		end
 		for k, v in e do
 			if k ~= "t" and type(v) == "table" then
@@ -17799,6 +17814,7 @@ local function analyzeProto(chunk, p)
 		end
 	end
 	lap("defuse")
+	p.closureSites, p.hasUnusedHome = nil, nil
 	buildBlocks(chunk, p, leaders)
 	do
 		-- temporaries for rejoined constructors (block statements first, then the structured AST)
@@ -17904,6 +17920,9 @@ local function analyzeProto(chunk, p)
 	rejoinCtors(p.ast, p.nextTemp, p) -- v16k read2: share constructor ownership across passes (M/R2).
 	joinMultiAssign(p.ast, p)
 	p.structErrors = st.errors
+	if p.closureSites then
+		p.closureReachable = st.reachable
+	end
 	lap("structure")
 	-- v16j: value regions kept as statements because they assign a live debug local (tryValueRegion) can leave
 	-- control flow the structurer cannot express, which would print the state machine: analyze the function again
@@ -18145,6 +18164,70 @@ parseAuto = function(bytecode, options)
 	plain.detection = "plain"
 	return plain
 end end --[[v16k integ: close R3]]
+
+-- O2 can inline a chain of calls but leave a used copy at each depth limit.
+-- Printing both that copy and its unused definition doubles nested bodies.
+local function pruneUnusedHomes(chunk, options)
+	local refused = chunk.forceRefusals and chunk.forceRefusals.known
+	local printed, live, drop = { [chunk.main.id] = true }, {}, {}
+	local work = { chunk.main }
+	while #work > 0 do
+		local p = table.remove(work)
+		if p.failed or not p.closureSites then
+			continue
+		end
+		-- Dispatch emits even unreachable blocks, except on a structured retry.
+		local all = options.dispatchFallback ~= false and ((p.structErrors or 0) > 0
+			or (options.forceDispatch and not (refused and refused[p.id] ~= nil)))
+		for _, site in p.closureSites do
+			local block = p.blockOf[site.pc]
+			if block and (all or p.closureReachable[block]) then
+				local id = site.proto
+				if not site.home then
+					live[id] = true
+					local home = chunk.protoHome[id]
+					if home and chunk.protos[home].hasUnusedHome then
+						drop[home] = true
+					end
+				end
+				if not printed[id] and chunk.protos[id] then
+					printed[id] = true
+					table.insert(work, chunk.protos[id])
+				end
+			end
+		end
+	end
+	local function prune(list)
+		for n = #list, 1, -1 do
+			local s = list[n]
+			local v = s.t == "assign" and #s.targets == 1 and #s.values == 1 and s.values[1]
+			if v and v.unusedHome and live[v.proto] then
+				if v.keepBinding then
+					s.values[1] = K(nil, "nil")
+				else
+					table.remove(list, n)
+				end
+			else
+				if s.thenB then prune(s.thenB) end
+				if s.elseB then prune(s.elseB) end
+				if s.body then prune(s.body) end
+			end
+		end
+	end
+	for id in drop do
+		local p = chunk.protos[id]
+		if printed[id] and not p.failed then
+			prune(p.ast)
+			for _, b in p.blocks do
+				prune(b.stmts)
+				if b.dispatchLift then
+					prune(b.dispatchLift.stmts)
+				end
+			end
+		end
+	end
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -18668,6 +18751,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
+	end
+	if chunk.protoHome then
+		pruneUnusedHomes(chunk, options)
 	end
 	local printer = Printer.new(chunk, options)
 	printer.globals = collectGlobals(chunk)
