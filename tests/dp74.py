@@ -107,34 +107,58 @@ seed = gen(161).rstrip("\n") + "\n\n"
 print("seed digest", sha256(seed.encode()).hexdigest())
 assert sha256(seed.encode()).hexdigest() == "bb6f8418875dd73a1cc2a07aae7e0f53630195f194b869e143409473c3326b87"
 print("seed", marks(seed)[0], "lines", len(seed.splitlines()))
-reduced = reduce_case(seed, status, "mixed")
+reduced = Path("tests/dp74-reduced.luau").read_text()
 print("reduced", reduced)
 matrix("reduced", reduced)
-best = None
-for count in range(199, -1, -1):
-    candidate = pad(reduced, count)
-    active = live(candidate)
-    if active < 0:
-        continue
-    if best is None:
-        matrix("top", candidate)
-        best = count
-    m, text = marks(candidate)
-    if m:
-        print("highest marked padding", count, m)
-        matrix("marked", candidate)
-        break
-    if count % 10 == 0:
-        print("no marker", count, "peak", active)
-
-for name, body in [
-    ("swap", "local t = q\n t, p = p, t\n print(t)"),
-    ("mixed", "local t, u = q, p\n t, u, p = p, q, t\n print(t, u)"),
-    ("early", "local t = p\n local u = q + 1\n p = t\n print(u)"),
-    ("late", "local t = p\n local u = q + 1\n p = q\n q = t\n print(u)"),
-    ("calls", "local t = math.abs(p)\n local u = math.abs(q)\n p = t\n print(u)"),
-]:
-    source = "local function f(p,q,take)\n" + pad(
-        "do local dead = q .. '!' print(dead) end\nif take then\n " + body + "\nend\nprint(p,q)", 195
+def probe(body, dead=1, count=195):
+    old = "\n".join(f"local d{i} = q .. '!' print(d{i})" for i in range(dead))
+    return "local function f(p,q,take)\n" + pad(
+        f"do\n{old}\nend\nif take then\n{body}\nend\nprint(p,q)", count
     ) + "end\nf(3,5,true)\nf(7,9,false)\n"
-    matrix(name, source)
+
+def variants():
+    for left in ["q, p", "p, q", "p+1, q+1", "q, q", "q, nil"]:
+        for rhs in ["p,q,t", "p,q,u", "p,q,t+u", "p,t,u", "u,p,t", "p,q/(-2),t", "p,u/(-2),t", "q,p,t+u"]:
+            for targets in ["t,u,p", "u,t,p", "p,u,t", "p,t,u"]:
+                yield f"local t,u = {left}\n{targets} = {rhs}\nprint(t,u,t,u)"
+    for init in ["q", "q / -2", "math.abs(q)", "p+1"]:
+        for value in ["q", "q / -2", "math.abs(q)", "p+1"]:
+            yield f"local t = {init}\nlocal u = {value}\np = t\nprint(u,u)"
+            yield f"local t = {init}\nlocal u = {value}\nq = p\np = t\nprint(u,u)"
+            yield f"local t = {init}\nlocal u = {value}\nu,p = p,t\nprint(u,u)"
+            yield f"local t = {init}\nlocal u = {value}\nt,p = p,u\nprint(t,t)"
+
+for count in (195,194):
+    found = 0
+    for dead in (1,2):
+        for body in variants():
+            short = probe(body, dead, 0)
+            for o in (0,1,2):
+                if not marks(short, o)[0]:
+                    continue
+                full = probe(body, dead, count)
+                if marks(full, o)[0]:
+                    print("hit", body, dead, count)
+                    matrix(f"direct-{count}-{found}", full)
+                    found += 1
+                    break
+            if found >= 3:
+                break
+        if found >= 3:
+            break
+    print("direct hits", count, found)
+
+for kind in ("params", "locals", "const"):
+    for i in range(179, 80, -1):
+        names = [f"a{j}" for j in range(i)]
+        if kind == "params":
+            candidate = "local function f(" + ",".join(names) + ")\n" + reduced + "\n"
+        else:
+            decl = "".join(f"local {a} = " + ("1\n" if kind=="const" else "{}\n") for a in names)
+            candidate = "local function f()\n" + decl + reduced + "\n"
+        candidate += "\n".join(f"print({a})" for a in names) + "\nend\nf()\n"
+        if marks(candidate)[0] and live(candidate) > 0:
+            matrix(f"{kind}-{i}", candidate)
+            break
+    else:
+        print("no hit", kind)
