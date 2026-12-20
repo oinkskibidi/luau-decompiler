@@ -9,11 +9,53 @@ The Python examples below describe commands on a runner, not local validation.
 Runners use Python 3.12 and `python -m pip install -r requirements.txt` from
 the repository root. Unless marked **root**, run Python examples from `tests/`.
 
+## Modular build and identity checks (root)
+
+Edit `src/`, run `python build.py` and commit `src/` changes together with
+`builds/LuauDecompiler_v17_wip.luau`. Never hand-edit the generated build.
+For a patch against an unsplit base, use `python bundle/port.py fix.diff
+--base BASE.luau --out modules.diff`, then `git apply --check modules.diff`
+and `git apply modules.diff` before rebuilding. See [module rules](MODULES.md).
+
+`python bundle/tests/run_tests.py` exercises the bundler and review fixtures.
+`python bundle/check.py builds/LuauDecompiler_v16k55.luau builds/LuauDecompiler_v17_wip.luau outputs bundle/tests/review_tests.luau --modes normal,forced,roblox`
+runs the independent decompiler cases. The CI bundle job compares a clean
+rebuild byte for byte, reports module budgets and checks all nine configurations
+against the source-loaded development build. `global-names` rejects new global
+reads or writes relative to the PR base or previous push (K55 if no base build
+is available). Moving code does not change this check. Use the stricter
+line-sensitive `globals` check only for a line-preserving split.
+
+For a switch proof or an optimization PR, dispatch **Output equivalence**
+(`equiv.yml`) on the candidate branch. `ref` and `new` are paths in that
+checkout, not Git refs. Defaults for the full K55 comparison:
+
+```text
+ref=builds/LuauDecompiler_v16k55.luau
+new=builds/LuauDecompiler_v17_wip.luau
+tests=tests/all.luau
+fuzz=300
+fuzz2=100
+fuzz3=100
+malformed=30
+shards=8
+```
+
+`tests/all.luau` combines both hand suites and live regressions. Other
+paths select a single sectioned file. Counts start at seed zero for
+`fuzz_r1`, `fuzz_r2` and `fuzz_r3b`; malformed adds that many truncations
+and corruptions each per non-fuzz case. `equiv_r2.py` compares normal,
+forced and strict results for plain and client encoding, including status
+and metadata. It removes elapsed time and normalizes internal error line
+numbers. The verdict requires complete logs, nonzero total comparisons and
+no differences. Up to eight shards run concurrently; allow for them when
+planning CI capacity. This is an identity check, not a speed qualification.
+
 ## Running a gate
 
 ```sh
 cd tests
-python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau local --jobs 2
+python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau local --jobs 2
 ```
 
 The general form is `python gate_r1.py ../builds/X.luau TAG`. The live gate
@@ -58,7 +100,7 @@ options identical throughout:
 
 By default, the gate is strict. For a development build, pass `--known FILE`
 to the normal gate or to all distributed invocations. For example, from
-`tests/`, use `python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau dev --known known.txt`.
+`tests/`, use `python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau dev --known known/v17_wip.txt`.
 The file is relative to the invoking directory. Each nonblank, non-comment
 line must contain an exact key followed by ` # ` and a **required bug
 reference**. There are no wildcards. Example entries (illustrative only):
@@ -114,12 +156,12 @@ workflow. All paths here are relative to the repository root.
 Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
 `ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
-runs per ref. Its `pr` profile uses five groups, eight suite shards, fuzz
+runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
+CI dispatch is strict unless `known` is supplied. The `pr` profile uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
-The automatic profile allows only the 12 RD11 suite fallbacks in
-`tests/known/v16k_wip.txt`. Manual dispatch remains strict unless `known`
-is supplied. Before the gate, lint checks the workflows, tracked Python,
-shell syntax, changed lines, workflow helpers and (when present) bundle tests.
+Before the gate, lint checks the workflows, tracked Python, shell syntax,
+changed lines, workflow helpers and bundle tests. The bundle job verifies
+the generated file, globals and loading in all nine configurations.
 
 ## CI capacity
 
@@ -232,8 +274,8 @@ An interval wholly above 1 indicates a regression; one including 1 or below
 it means no measurable regression.
 
 After a successful PR gate, the informational speed job compares the PR
-head's v16k file with that file at the PR base SHA, skipping identical
-hashes. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
+head's v17_wip file with that file at the PR base SHA, skipping identical
+hashes or a base without v17_wip. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
 decision, extending the run if A/A is invalid.
 
 ## Permanent cases
