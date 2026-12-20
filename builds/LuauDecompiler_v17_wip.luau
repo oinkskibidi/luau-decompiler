@@ -4512,7 +4512,6 @@ function Lifter:lift1(i)
 		end
 		self:emit({ t = "return", values = values, pc = i.pc })
 	elseif ARITH[op] then
-		local l = self:get(B)
 		local crExp = false -- v16k fix_k (CR v7): a fast exponent that is a constant of the source (O0)
 		-- v16k fix_k (CR): a POW at O1/O2 had no constant exponent (else POWK): keep it a run-time value (printed
 		-- as a constant it would become POWK with its fast paths); at O0 every literal exponent is a POW operand.
@@ -4520,6 +4519,15 @@ function Lifter:lift1(i)
 		-- region, one read at the region's start is bound by liftPseudo
 		local o1Pow = op == OP.POW and self:o1Evidence()
 		local cqCe = nil
+		-- O0: a reassigned/captured constant base must stay non-constant before get(B) consumes pending[B],
+		-- or recompiling O0 output at O1/O2 folds it with pow() while runtime bases use POWK.
+		if op == OP.POW and not o1Pow and not self.chunk.csDispatchAll and self.mode ~= "region" then
+			local kv = self:constValue(i, C)
+			if (kv == 2 or kv == 0.5 or kv == 3) and self:constReg(i, B) and not self:crSourceConst(i, B, nil) then
+				self:bindNonConst(i, B)
+			end
+		end
+		local l = self:get(B)
 		if o1Pow and self.mode ~= "region" then
 			local isConst, kv = self:constReg(i, C)
 			if isConst and (kv == nil or kv == 2 or kv == 0.5 or kv == 3) then
@@ -4797,18 +4805,30 @@ function Lifter:liftPseudo(i)
 		-- no compile-time constant of the source is bound like Lifter:lift1 (rev_fix_k R15 A32V05); a constant one is
 		-- noted for the dispatch printer (resolve below)
 		local function scanPow0(e)
-			if e.t == "bin" and e.op == "^" and e.r.t == "regref" then
-				local r = e.r.r
-				local kv = self:constValue(i, r)
-				if (kv == 2 or kv == 0.5 or kv == 3) and self.chunk.csDispatchAll then
-					self:bindNonConst(i, r)
-				elseif (kv == 2 or kv == 0.5 or kv == 3) and not Lifter.constTree(e.l)
-					and not (e.l.t == "regref" and self:constReg(i, e.l.r) and self:crSourceConst(i, e.l.r, 2)) then
-					if self:crSourceConst(i, r, 2) then
-						crConstRegs = crConstRegs or {}
-						crConstRegs[r] = true
-					else
-						self:bindNonConst(i, r)
+			if e.t == "bin" and e.op == "^" then
+				local l, r = e.l, e.r
+				local kv
+				if r.t == "regref" then
+					kv = self:constValue(i, r.r)
+				elseif r.t == "k" and r.kind == "number" then
+					kv = r.v
+				end
+				if (kv == 2 or kv == 0.5 or kv == 3) and not self.chunk.csDispatchAll
+					and l.t == "regref" and self:constReg(i, l.r) and not self:crSourceConst(i, l.r, 2) then
+					self:bindNonConst(i, l.r)
+				end
+				if r.t == "regref" and (kv == 2 or kv == 0.5 or kv == 3) then
+					local reg = r.r
+					if self.chunk.csDispatchAll then
+						self:bindNonConst(i, reg)
+					elseif not Lifter.constTree(l)
+						and not (l.t == "regref" and self:constReg(i, l.r) and self:crSourceConst(i, l.r, 2)) then
+						if self:crSourceConst(i, reg, 2) then
+							crConstRegs = crConstRegs or {}
+							crConstRegs[reg] = true
+						else
+							self:bindNonConst(i, reg)
+						end
 					end
 				end
 			end
@@ -14842,6 +14862,31 @@ function Printer.captureNeedsHoist(p, s, r, pc)
 	end) ~= false
 end
 
+-- A straight-line suffix ending in CLOSEUPVALS cannot carry the closed
+-- registers out of the construct. Share that negative proof across captures.
+local function captureCloses(p, start, limit)
+	local closed = {}
+	local threshold, nextInsn
+	for k = Printer.insnsFrom(p.insns, limit) - 1, start, -1 do
+		local i = p.insns[k]
+		if i.dead or p.code[i.pc] ~= i then
+			threshold, nextInsn = nil, nil
+			continue
+		end
+		if threshold and (p.blockOf[i.pc] ~= p.blockOf[nextInsn.pc] or #i.succ ~= 1
+			or i.succ[1] ~= nextInsn.pc or i.pc + i.size ~= nextInsn.pc) then
+			threshold = nil
+		end
+		if i.op == OP.CLOSEUPVALS then
+			threshold = math.min(threshold or i.a, i.a)
+		elseif threshold and (i.op == OP.CAPTURE or i.capRefs) then
+			closed[i.pc] = threshold
+		end
+		nextInsn = i
+	end
+	return closed
+end
+
 -- CY: a folded initializer can leave a captured register without a printed local.
 -- A later write through the same cell need not have any ordinary def-use edge
 -- across the construct, so hoistInfo alone cannot keep the closure and write together.
@@ -14864,6 +14909,7 @@ function Printer.captureHoists(s, fctx)
 	end
 	if not next(first) then return s.hoist end
 	local hoist = s.hoist
+	local queried, closed
 	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
 		local i = p.insns[k]
 		if i.pc >= s.m then break end
@@ -14874,7 +14920,14 @@ function Printer.captureHoists(s, fctx)
 			end
 		end
 		for _, r in refCapsOf(i) or EMPTY_LIST do
-			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
+			if first[r] == nil then continue end
+			-- Keep the single-capture path allocation-free.
+			if queried and not closed then
+				closed = captureCloses(p, k, s.m)
+			end
+			queried = true
+			if closed and closed[i.pc] and closed[i.pc] <= r then continue end
+			if Printer.captureNeedsHoist(p, s, r, i.pc) then
 				if hoist == s.hoist then
 					hoist = table.clone(s.hoist or EMPTY_LIST)
 				end
