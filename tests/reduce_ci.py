@@ -1,0 +1,98 @@
+"""Reduce one suite case or generator seed, preserving an explicit failure kind."""
+import argparse
+from functools import lru_cache
+import importlib
+from pathlib import Path
+
+import harness_r3 as H
+from hunt_r1 import GENERATORS
+
+
+def source_for(case_file, case_name, generator, seed):
+    if case_file and case_name and not generator and seed is None:
+        cases = [src for name, src in H.load_cases(case_file) if name == case_name]
+        if len(cases) != 1:
+            raise ValueError(f"Expected exactly one case named {case_name!r}, found {len(cases)}")
+        return cases[0]
+    if generator and seed is not None and not case_file and not case_name:
+        return importlib.import_module(generator).gen(seed)
+    raise ValueError("Provide either case_file and case_name, or generator and seed")
+
+
+def oracle(build, config, mode, kind):
+    o, g = int(config[1]), int(config[3])
+    dec = H.Decompiler(build, ", forceDispatch=true" if mode == "forced" else "")
+    if mode == "roblox":
+        keep, offsets = H.code_offsets(build.read_text())
+        plain = H.Decompiler(build)
+
+    def status(src):
+        bc = H.compile_src(src, o, g)
+        if bc[:1] == b"\0":
+            return "badtest"
+        encoded = H.roblox_encode(bc, offsets(bc)) if mode == "roblox" else bc
+        if kind == "fbcount":
+            ok, text, _ = dec.decompile(encoded)
+            return "fbcount" if ok and "state machine" in text else "no fallback"
+        result, _, text = H.check(dec, src, o, g, bc=bc, decomp_input=encoded)
+        if mode == "roblox" and result == "pass":
+            note = "-- note: 24 trailing bytes after the chunk were ignored\n"
+            if plain.decompile(bc)[1] != text.removeprefix(note):
+                return "roblox_diff"
+        return result
+
+    return status
+
+
+def reduce_case(source, status, kind):
+    actual = status(source)
+    if actual != kind:
+        raise ValueError(f"Failure did not reproduce: expected {kind}, got {actual}")
+
+    @lru_cache(maxsize=256)
+    def preserves(candidate):
+        return status(candidate) == kind
+
+    lines = source.splitlines(keepends=True)
+    # Try deleting large contiguous chunks before shrinking to individual lines.
+    granularity = 2
+    while lines:
+        width = (len(lines) + granularity - 1) // granularity
+        for start in range(0, len(lines), width):
+            candidate = lines[:start] + lines[start + width:]
+            if preserves("".join(candidate)):
+                lines = candidate
+                granularity = max(2, granularity - 1)
+                break
+        else:
+            if width == 1:
+                break
+            granularity = min(len(lines), granularity * 2)
+    reduced = "".join(lines)
+    if status(reduced) != kind:
+        raise ValueError("Reduced case did not reproduce on final verification")
+    return reduced
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--case-file", default="")
+    parser.add_argument("--case-name", default="")
+    parser.add_argument("--generator", choices=("", *GENERATORS), default="")
+    parser.add_argument("--seed", default="")
+    parser.add_argument("--config", type=str.lower, choices=[f"o{o}g{g}" for o, g in H.CONFIGS], required=True)
+    parser.add_argument("--mode", choices=("normal", "forced", "roblox"), required=True)
+    parser.add_argument("--kind", choices=("mismatch", "decomp_error", "recompile", "timeout",
+                                           "harness", "roblox_diff", "fbcount"), required=True)
+    args = parser.parse_args()
+    seed = int(args.seed) if args.seed else None
+    src = source_for(args.case_file, args.case_name, args.generator, seed)
+    status = oracle(args.build, args.config, args.mode, args.kind)
+    reduced = reduce_case(src, status, args.kind)
+    Path("reduced.luau").write_text(reduced)
+    print(f"{args.kind} {args.config} {args.mode}: {len(src.splitlines())} → {len(reduced.splitlines())} lines")
+
+
+if __name__ == "__main__":
+    main()

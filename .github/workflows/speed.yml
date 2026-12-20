@@ -56,9 +56,11 @@ jobs:
           if [[ "$AA" == true ]]; then opts+=(--aa); fi
           lscpu
           python tests/cpugate_r1.py "${opts[@]}" -- "$BASE" "${candidates[@]}" > speed.txt
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          cat speed.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```text'
+            cat speed.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
