@@ -4,6 +4,7 @@ Every speed comparison of luau-decompiler builds is published here: newest at th
 This branch only stores results; the code is on [`main`](https://github.com/oinkskibidi/luau-decompiler/tree/main).
 
 Also here: [BISECTION.md](BISECTION.md), which tracks where v17 lost speed vs stable (k16→k55 chain).
+Scaling (growth-rate) results: [SCALING-first-run.md](SCALING-first-run.md).
 
 ## How to read it
 
