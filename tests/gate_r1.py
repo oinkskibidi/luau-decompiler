@@ -16,6 +16,7 @@ program itself fails to run, e.g. a non-terminating generated program); badtests
 import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
 from pathlib import Path
 from failure_keys import differential_key, read_known
+import suite_files
 
 SEEDS = "5 26 62 65 67 74 78 93 96 125 142 147 162 194 200 203 208 226 234 297 300 329 422 425 436 469 486 496 597 " \
         "832 1045 1215 1242 1427 1462 1529 1566 2361".split()
@@ -138,7 +139,7 @@ if not args.summarize:
                 (logdir / (name + suffix)).unlink(missing_ok=True)
 
 build_sha = hashlib.sha256(Path(build).read_bytes()).hexdigest()
-suite_text = "".join((source / f).read_text() for f in ("hand_r1.luau", "hand_r2.luau", "regress.luau"))
+suite_text = suite_files.suite_text(source)
 ncases = len(re.findall(r"^--== ", suite_text, flags=re.M))
 if not args.summarize:
     # Other gates may be reading the live suite.

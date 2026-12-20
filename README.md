@@ -107,7 +107,7 @@ After a successful PR gate, a 15-round informational screen compares changed
 v17 builds against the PR base when it has a v17 build. Never compare absolute timings across jobs.
 See the [testing guide](docs/TESTING.md) for options and regression examples.
 
-Every bug gets a reduced permanent case in `tests/regress.luau`. Never edit
+Every bug gets a reduced permanent case in a new file under `tests/regress.d/`. Never edit
 `*_verified.luau` files. Promote a new build only after the full gate passes.
 
 [MIT license](LICENSE)
