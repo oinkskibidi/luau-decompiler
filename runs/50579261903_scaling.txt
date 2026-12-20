@@ -1,0 +1,8 @@
+O2g0 n=250 bytes=9402 equal=True growth=[] speedup=1.727
+O2g0 n=500 bytes=18902 equal=True growth=[3.41, 2.181] speedup=2.700
+O2g0 n=1000 bytes=37902 equal=True growth=[3.655, 2.136] speedup=4.619
+O2g0 n=2000 bytes=77902 equal=True growth=[3.692, 2.227] speedup=7.658
+O1g2 n=250 bytes=8386 equal=True growth=[] speedup=1.666
+O1g2 n=500 bytes=16886 equal=True growth=[3.388, 2.192] speedup=2.575
+O1g2 n=1000 bytes=33886 equal=True growth=[3.65, 2.161] speedup=4.349
+O1g2 n=2000 bytes=69886 equal=True growth=[3.69, 2.246] speedup=7.145

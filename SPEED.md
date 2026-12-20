@@ -1,0 +1,31 @@
+# Speed results
+
+Every speed comparison of luau-decompiler builds is published here: newest at the bottom, raw output in [`runs/`](runs/).
+This branch only stores results; the code is on [`main`](https://github.com/oinkskibidi/luau-decompiler/tree/main).
+
+## How to read it
+
+Speed is **relative only**. Each run times the base build, an identical **A/A copy** of the base, and each candidate,
+interleaved in one process on one 4-vCPU GitHub runner (`tests/cpugate_r1.py`, 45 rounds unless noted). The corpus
+is the same every time: 536 chunks, sha256 `a5063022…` (frozen v16j3 suite plus 40 fuzz programs).
+
+- **q** = candidate time / √(base × copy). Below 1.0 is faster, above 1.0 is slower. Brackets are the 95% bootstrap CI.
+- The A/A row checks the measurement itself; it is valid when its CI includes 1.0.
+- Budget: a correctness fix may cost up to q 1.010. A performance change must improve.
+  Different runs use different CPU models, so compare q values, never absolute times.
+
+## Results
+
+| Run (UTC) | Base (sha256) | Candidate (sha256) | A/A copy/base | Candidate q [95% CI] | Verdict | CPU |
+|---|---|---|---|---|---|---|
+| [50574038179](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50574038179) 2026-12-20 03:09 | v16j stable `9f81ae72` | v15d stable-old `8b13a475` | 0.9995 [0.9974, 1.0018] | 1.0408 [1.0354, 1.0447] | 4.1% slower than v16j | Xeon 6975P-C |
+| ″ | ″ | v16k_wip `ab49921a` | ″ | 0.9063 [0.9050, 0.9076] | 9.4% faster than v16j | ″ |
+| ″ | ″ | k55 `071df2f4` | ″ | 1.0675 [1.0656, 1.0698] | 6.8% slower than v16j | ″ |
+| ″ | ″ | v17_wip (module split) `39edde0a` | ″ | 1.0673 [1.0658, 1.0691] | 6.7% slower than v16j | ″ |
+| [50574042341](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50574042341) 03:09 | k55 `071df2f4` | v17_wip (module split) `39edde0a` | 1.0017 [0.9925, 1.0075] | 0.9967 [0.9917, 1.0032] | neutral: split costs nothing | EPYC 9V45 |
+| [50574975305](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50574975305) 03:19 | v17_wip `39edde0a` | DP fix #72 `5dcf52c4` | 1.0028 [0.9962, 1.0044] | 1.0002 [0.9978, 1.0038] | neutral | EPYC 9V74 |
+| [50574981306](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50574981306) 03:19 | v17_wip `39edde0a` | DW fix #67 `a3a4f976` | 0.9996 [0.9986, 1.0007] | 1.0003 [0.9979, 1.0011] | neutral | Xeon Platinum 8573C |
+| [50575034822](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50575034822) 03:20 | v17_wip `39edde0a` | DG fix, first version (~744 lines) `a0b556c8` | 0.9991 [0.9954, 1.0017] | 1.0041 [1.0012, 1.0054] | +0.4%, within budget (superseded) | EPYC 7763 |
+| [50577928973](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50577928973) 03:53 | v17_wip `39edde0a` | DG fix #75, narrowed (~50 lines) `f84c0762` | 0.9983 [0.9953, 1.0000] | 0.9987 [0.9969, 1.0004] | neutral | Xeon 6975P-C |
+| [50579260796](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50579260796) 04:09 | v17_wip `39edde0a` | DU perf fix (#48) `5186eaf8` | 0.9963 [0.9946, 1.0013] | 1.0014 [0.9969, 1.0027] | neutral on corpus; 6.9–47.6× faster on deep nesting ([scaling](runs/50579260796_scaling.txt)) | Xeon 6975P-C |
+| [50579261903](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50579261903) 04:09 | v17_wip `39edde0a` | CB perf fix (#11) `f82cc102` | 0.9997 [0.9983, 1.0012] | 1.0049 [1.0037, 1.0073] | +0.5% on corpus (within budget); 1.7–7.7× faster on long update chains ([scaling](runs/50579261903_scaling.txt)) | EPYC 7763 |

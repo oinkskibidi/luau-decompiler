@@ -1,0 +1,6 @@
+R6_LEN depth=8192 base=1.6196s candidate=0.2348s speedup=6.90x identical
+R6_LEN depth=16384 base=11.2203s candidate=0.4467s speedup=25.12x identical
+R6_LEN depth=32768 base=48.7938s candidate=1.0258s speedup=47.57x identical
+R6_NESTED depth=8192 base=2.2917s candidate=0.3867s speedup=5.93x identical
+R6_NESTED depth=16384 base=9.6971s candidate=0.7661s speedup=12.66x identical
+R6_NESTED depth=32768 base=49.4575s candidate=1.7458s speedup=28.33x identical
