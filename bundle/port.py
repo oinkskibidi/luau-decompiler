@@ -49,7 +49,8 @@ def main():
         d += run(["diff", "-u", "base/src/modules.txt", "patched/src/modules.txt"], cwd=work).stdout
     d = d.replace("--- base/src/", "--- a/src/").replace("+++ patched/src/", "+++ b/src/")
     out = out or os.path.join(work, f"{name}.src.diff")
-    open(out, "w").write(d)
+    with open(out, "w") as f:
+        f.write(d)
     files = sorted({l.split()[1][2:] for l in d.splitlines() if l.startswith("+++ ")})
     print(f"# per-module diff {out}: {len(files)} module file(s): {', '.join(files)}; "
           f"{sum(1 for l in d.splitlines() if l.startswith('@@'))} hunks")

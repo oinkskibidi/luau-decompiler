@@ -17042,6 +17042,86 @@ local v7, v8 = m3((select('#', m3(v6))))
 local t56 = {[3] = -3, k2 = h2(3), nil, v7}
 log(#t56, t56.k1, t56[2])
 print(table.concat(Lg, '\n'))
+--== DP_swap_reuses_dead_outer_register
+-- The branch reuses a's register. Losing the declaration of t leaves a bare
+-- `local` before the swap, shadowing p instead of updating it to C.
+local C = {name = "C"}
+local function run(p, q)
+	do
+		local a = q .. "!"
+		print(a)
+	end
+	if p then
+		local t = C
+		t, p = p, t
+	end
+	return p.name
+end
+print(pcall(run, {name = "A"}, "q"))
+--== DP_typed133_reduced
+-- Typed seed 133: after the nested swap, __concat must observe C, not A.
+-- At O2g0/g1 the reused register used to hide the assignment to p3.
+local events = {}
+local function show(v)
+	local ty = type(v)
+	if ty == "number" then
+		if v ~= v then
+		end
+		return tostring(v)
+	elseif ty == "table" then
+		local n = rawget(v, "name")
+		if n then
+			return "<" .. n .. ">"
+		end
+	end
+	return tostring(v)
+end
+local function log(tag, v)
+	events[#events + 1] = tag .. "=" .. show(v)
+end
+local function F(tag, ...)
+	if type(x) == "table" then
+	end
+end
+local Obj = {}
+Obj.__index = function(self, k)
+end
+Obj.__concat = function(a, b)
+	events[#events + 1] = "cat:" .. show(a) .. "," .. show(b)
+end
+Obj.__call = function(self, ...)
+end
+local function mk(name, r)
+	return setmetatable({name = name, rank = r, data = {v = r}}, Obj)
+end
+local A, B, C = mk("A", 1), mk("B", 2), mk("C", 2)
+local function cap(v)
+end
+local function run(p1, p2, p3)
+	p1, n1 = log("g1", (7 + -1)), (if ((-0) <= p1) then #p2 else ((p1 <= 2 ^ 53) and p1 or p1))
+	local w1 = 0
+	while w1 < 1 and C.w do
+		w1 += 1
+	end
+	if (not (not p3)) then
+		local ob1 = C
+		ob1, p3 = p3, ob1
+	end
+	if true then
+		local function k1(d)
+		end
+		B.v, p3.w = 3, cap(tonumber(("b" .. p3)))
+	end
+end
+local function try(tag, ...)
+	local r = table.pack(pcall(run, ...))
+	if r[1] then
+		for i = 2, r.n do
+		end
+	end
+	print(table.concat(events, " "))
+end
+try("a", 2, "a", A)
 --== CY_branch_capture_after_folded_initializer
 -- Folding the first table into keys leaves no printed local for acc. The closure
 -- captures the outer cell, so it must observe the post-branch length 3, not 1.
