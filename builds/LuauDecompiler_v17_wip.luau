@@ -9768,8 +9768,8 @@ end
 -- x past the exit, and [exit, x) is entered only by the loop's exit and leaves only to x. Then each such jump sets a
 -- flag and breaks (Structurer:breakSeq) and the skipped code runs under `if not flag` (Structurer:flagExit). A for
 -- loop nested in such a loop whose body jumps to the same x (a `return` from nested loops) sets the same flag and
--- breaks, and the enclosing loop breaks right after it. The flag is no VM register, so a close in the body (never in
--- inlined code) would end it: refused. Returns { x, r, outer } or nil.
+-- breaks, and the enclosing loop breaks right after it. A close would end the synthetic flag: refuse it unless
+-- the final recovery can factor it out of both paths. Returns { x, r, outer, close } or nil.
 function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	if self.brkFlags then
 		self.brkFlags[exit] = nil -- a stale flag of an earlier copy of this loop (duplicated region)
@@ -9779,6 +9779,7 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	end
 	local p = self.p
 	local x = nil
+	local close, bareExit
 	local q = first
 	while q < exit do
 		local bb = p.blockAt[q]
@@ -9792,11 +9793,19 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 					return nil
 				end
 				x = t
+				bareExit = bareExit or isJumpOnly(bb)
 			end
 		end
 		for _, i in bb.insns do
 			if i.op == OP.CLOSEUPVALS and not i.dead then
-				return nil
+				-- An inlined return may close a pre-loop capture on both paths.
+				-- Only factor the close across a jump and a synthetic flag, never a user operation.
+				if not (bb.term and (bb.term.op == OP.JUMP or bb.term.op == OP.JUMPX)
+					and bb.insns[#bb.insns - 1] == i and jumpTarget(bb.term) == x
+					and (not close or close == i.a)) then
+					return nil
+				end
+				close = i.a
 			end
 		end
 		q = bb.endPc
@@ -9804,8 +9813,31 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	if not x then
 		return nil
 	end
+	local xb = p.blockAt[exit]
+	if close then
+		if not (xb and xb.endPc == x and #xb.insns == 2 and xb.insns[1].op == OP.MOVE
+			and xb.insns[2].op == OP.CLOSEUPVALS and xb.insns[2].a == close
+			and xb.insns[1].a < close and x <= e and p.blockAt[x]) then
+			return nil
+		end
+		if not self.earlyExitRecovery then
+			self.earlyExitWanted = true
+			return nil
+		end
+		for _, pred in p.blockAt[x].preds do
+			if pred ~= xb and self.reachable[pred] then
+				local prev = pred.insns[#pred.insns - 1]
+				if pred.start < first or pred.start >= exit or not prev or prev.op ~= OP.CLOSEUPVALS or prev.a ~= close then
+					return nil
+				end
+			end
+		end
+	end
 	local outer = self.brkFlags and ctx.brk and self.brkFlags[ctx.brk]
 	if outer and outer.x == x then
+		if close then
+			return nil
+		end
 		local fl = { x = x, r = outer.r, outer = true }
 		self.brkFlags[exit] = fl
 		return fl
@@ -9822,9 +9854,19 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 			return fl
 		end
 	end
-	local xb = p.blockAt[exit]
-	if x > e or not (xb and self.reachable[xb]) or self:exitBlockStmts(x) or self:breakSeq(x, { brk = exit }) then
+	if x > e or not (xb and self.reachable[xb]) or self:breakSeq(x, { brk = exit }) then
 		return nil
+	end
+	if self:exitBlockStmts(x) then
+		-- A chain can resolve through a bare jump, leaving no block in
+		-- which to copy the caller's return. Use the skipped-tail flag instead.
+		if not bareExit then
+			return nil
+		end
+		if not self.earlyExitRecovery then
+			self.earlyExitWanted = true
+			return nil
+		end
 	end
 	q = exit
 	while q < x do
@@ -9847,7 +9889,7 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 		end
 		q = bb.endPc
 	end
-	local fl = { x = x, r = p.nextTemp() }
+	local fl = { x = x, r = p.nextTemp(), close = close }
 	self.brkFlags = self.brkFlags or {}
 	self.brkFlags[exit] = fl
 	return fl
@@ -9867,8 +9909,25 @@ function Structurer:flagExit(out, loopSt, fl, exit, ctx)
 	table.insert(loopSt.hoist, { r = fl.r, pc = loopSt.pc, name = "exited" })
 	local tail = self:range(exit, fl.x, { brk = ctx.brk, brk2 = ctx.brk2, cont = ctx.cont, cont2 = ctx.cont2,
 		guards = ctx.guards, depth = (ctx.depth or 0) + 1 })
+	local close
+	if fl.close then
+		-- The lifter can materialize the MOVE after the close marker.
+		for n, st in tail do
+			if st.t == "close" and st.r == fl.close then
+				close = table.remove(tail, n)
+				break
+			end
+		end
+		if not close then
+			self:unstructured(out, "missing common close", exit)
+			return fl.x
+		end
+	end
 	table.insert(out, { t = "if", cond = Un("not", Reg(fl.r)), thenB = tail, pc = exit, s = exit, m = fl.x,
 		hoist = self:hoistInfo(exit, fl.x) })
+	if close then
+		table.insert(out, close)
+	end
 	return fl.x
 end
 
@@ -10089,6 +10148,20 @@ function Structurer:range(s, e, ctx)
 				bseq = { { t = "break" } }
 			end
 			if bseq then
+				local fl = self.brkFlags and ctx.brk and self.brkFlags[ctx.brk]
+				if fl and fl.close and t == fl.x then
+					local found = false
+					for n = #out, #out - #b.stmts + 1, -1 do
+						if out[n].t == "close" and out[n].r == fl.close then
+							table.remove(out, n)
+							found = true
+							break
+						end
+					end
+					if not found then
+						self:unstructured(out, "missing early close", term.pc)
+					end
+				end
 				bseq[#bseq].pc = term.pc
 				self:appendStmts(out, bseq)
 			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and t > e) then
@@ -10492,11 +10565,24 @@ function Structurer:conditionalBody(out, b, e, ctx)
 		local thenEnd, merge = other, other
 		local lastBlock = self:blockEndingAt(other)
 		local lastI = lastBlock and lastBlock.term
+		-- A do-return in an inlined arm leaves dead statements between the
+		-- live jump to the caller and the start of the other arm.
+		if lastBlock and not lastI and not self.reachable[lastBlock] and lastBlock.start > ft then
+			local live = self:blockEndingAt(lastBlock.start)
+			if live and live.start == ft and live.term and (live.term.op == OP.JUMP or live.term.op == OP.JUMPX)
+				and jumpTarget(live.term) > other and jumpTarget(live.term) <= e then
+				if self.earlyExitRecovery then
+					lastBlock, lastI = live, live.term
+				else
+					self.earlyExitWanted = true
+				end
+			end
+		end
 		-- the jump that skips the else-branch marks the if/else boundary even when it is unreachable
 		-- (e.g. the then-branch ends in a loop whose exit was redirected past it)
 		-- v15: also when the whole last block is dead code (an inlined function's implicit `return nil` path;
 		-- regress R037): dead blocks are never printed, but their jump still marks the boundary
-		if lastI and lastI.pc + lastI.size == other and (lastI.op == OP.JUMP or lastI.op == OP.JUMPX) then
+		if lastI and (lastI.op == OP.JUMP or lastI.op == OP.JUMPX) then
 			local x = jumpTarget(lastI)
 			-- v16j: a continue (including a CLOSEUPVALS + JUMP tail) exits the loop body, not an else-arm.
 			-- Keep it inside the then-region so a nested guard need not duplicate the remainder (regress RF06).
@@ -16807,6 +16893,14 @@ local function analyzeProto(chunk, p)
 			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries = boundaries
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.earlyExitWanted then
+			local boundaries = retry.boundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = boundaries, true
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then
