@@ -11664,13 +11664,39 @@ end
 -- fix_scopes' D1 planner hoisted before a wrap (`fib = nil` stays in place: the reset on every pass) loses only the
 -- marker; so does any marked line of another shape (kept as printed)
 function Printer:nilDeclResolve(body)
-	return (string.gsub(body, "([^\n]*)\17", function(line)
+	-- v16k perf_c1 (c4lin): gsub(body, "([^\n]*)\17", resolve) retried its greedy line scan at every position (cost ~
+	-- sum of squared line lengths). Same result in linear time: per line holding a "\17", the text from the line start
+	-- through its LAST "\17" becomes resolve(the text before that "\17"); every other byte is kept
+	local function resolve(line)
 		local decl, rest = string.match(line, "^(\t*local .-) = nil(.*)$")
 		if decl and string.gsub(rest, ", nil", "") == "" then
 			return decl
 		end
 		return line
-	end))
+	end
+	local i = string.find(body, "\17", 1, true)
+	if not i then
+		return body
+	end
+	local out, from = {}, 1
+	while i do
+		local s = i
+		while s > from and string.byte(body, s - 1) ~= 10 do
+			s -= 1
+		end
+		local e = string.find(body, "\n", i, true)
+		local j = string.find(body, "\17", i + 1, true)
+		while j and (not e or j < e) do
+			i = j
+			j = string.find(body, "\17", i + 1, true)
+		end
+		table.insert(out, string.sub(body, from, s - 1))
+		table.insert(out, resolve(string.sub(body, s, i - 1)))
+		from = i + 1
+		i = j
+	end
+	table.insert(out, string.sub(body, from))
+	return table.concat(out)
 end
 
 function Printer:noteHoistable(fctx, out, vars, values)
