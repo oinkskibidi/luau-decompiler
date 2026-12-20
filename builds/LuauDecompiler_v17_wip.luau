@@ -10862,6 +10862,22 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			return fend
 		end
 	end
+	-- A folded one-shot continue can jump past a live merge to a terminal
+	-- block. Copy that return only on the fall-through edge; the taken edge
+	-- still enters the merge (or the rest of this arm) normally. The bare
+	-- jump writes no registers. Calls and CLOSEUPVALS in the copy run only
+	-- on the original exit path, which immediately returns from the function.
+	if self.tailExitRecovery and ft > e and other <= e and isJumpOnly(ftBlock)
+		and ftBlock.endPc == other and jumpTarget(ftBlock.term) == ft then
+		local terminal = self:exitBlockStmts(ft)
+		if terminal and #p.blockAt[ft].insns <= self.dupBudget then
+			self.dupBudget -= #p.blockAt[ft].insns
+			table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = table.clone(terminal),
+				pc = s, s = s, m = other, hoist = {} })
+			self:copied(ft, { ftBlock })
+			return other
+		end
+	end
 	if ft == e and other > e then
 		self.failedBoundaries = self.failedBoundaries or {}
 		self.failedBoundaries[e] = s
