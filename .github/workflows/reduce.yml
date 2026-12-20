@@ -15,9 +15,8 @@ on:
         type: string
         default: ''
       generator:
-        description: Generator instead of a suite case
-        type: choice
-        options: ['', fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2]
+        description: Generator (fuzz_r1, fuzz_r2, fuzz_r3b or fuzz_r3a2; leave empty for a suite case)
+        type: string
         default: ''
       seed:
         description: Numeric seed for the generator
