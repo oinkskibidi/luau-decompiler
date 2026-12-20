@@ -1,8 +1,9 @@
-# v17 WIP generator hunts
+# v17 WIP differential test batches
 
-Ranges are inclusive. Each hunt runs all nine compiler configurations in
+Seed ranges are inclusive. Each batch runs all nine compiler configurations in
 `normal`, `forced` and `roblox` modes. New keys exclude `badtest` and
 `tests/known/v17_wip.txt` entries. Counts are keys, not distinct bugs.
+For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 
 | Generator | Seeds | Build SHA-256 prefix | Actions run | Checks passed | New keys | Issues filed |
 |---|---|---|---|---:|---:|---|

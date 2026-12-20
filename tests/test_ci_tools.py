@@ -3,11 +3,26 @@ import argparse
 from pathlib import Path
 import unittest
 
+import fuzz_r4
+import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_r4_reference(self):
+        seeds = range(10 * len(fuzz_r4.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r4", seed)
+            self.assertEqual(src, fuzz_r4.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
     def test_hunt_ranges_and_findings(self):
         groups = partition("5000:5", 2)
         self.assertEqual([n for item in groups for n in range(item["start"], item["start"] + item["count"])],
