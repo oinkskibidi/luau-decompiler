@@ -1,4 +1,5 @@
 """Small hosted checks for the manual workflow helpers."""
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 import fuzz_r4
 import harness_r3 as H
 from hunt_r1 import collect, partition
-from reduce_ci import oracle, reduce_case, source_for
+from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
 
@@ -130,6 +131,19 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(collect(directory, "fuzz_r1", groups, known), (["fuzz_r1 [normal] 5004 O2g0 timeout"], []))
         (directory / "hunt-1.txt").unlink()
         self.assertTrue(collect(directory, "fuzz_r1", groups, known)[1])
+
+    def test_reduce_inputs(self):
+        self.assertIsNone(optional_seed(""))
+        self.assertEqual(optional_seed("0"), 0)
+        for seed in ("-1", "1_000", " 2"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                optional_seed(seed)
+        self.assertEqual(repo_file("tests/hand_r1.luau"), Path("tests/hand_r1.luau").resolve())
+        for path in ("tests", "../outside.luau", str(Path("tests/hand_r1.luau").resolve())):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                repo_file(path)
+        with self.assertRaises(ValueError):
+            source_for("tests/hand_r1.luau", "basic_arith", "fuzz_r1", 0)
 
     def test_reduce_reproduces_requested_kind(self):
         build = Path(".scratch/mutant.luau")
