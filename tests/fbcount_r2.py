@@ -17,12 +17,15 @@ hits = []
 for grp, progs in groups.items():
     tot = cnt = 0
     for nm, src in progs:
+        allowed, opts = H.case_directives(src)
+        if "normal" not in allowed:
+            continue
         for O, g in H.CONFIGS:
             bc = H.compile_src(src, O, g)
             if bc[:1] == b"\x00":
                 continue
             tot += 1
-            if "state machine" in d.decompile(bc)[1]:
+            if "state machine" in d.decompile(bc, *opts)[1]:
                 cnt += 1
                 hits.append(f"{grp}:{nm}/O{O}g{g}")
     print(f"{grp}: {cnt} of {tot} decompilations use the state machine ({100.0 * cnt / max(tot, 1):.2f}%)")

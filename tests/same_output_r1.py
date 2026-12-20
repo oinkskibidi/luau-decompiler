@@ -6,11 +6,14 @@ a, b = H.Decompiler(args[0], extra), H.Decompiler(args[1], extra)
 n = diff = 0
 for path in args[2:]:
     for name, src in H.load_cases(path):
+        allowed, opts = H.case_directives(src)
+        if ("forced" if extra else "normal") not in allowed:
+            continue
         for O, g in H.CONFIGS:
             bc = H.compile_src(src, O, g)
             if bc[:1] == b"\x00": continue
             n += 1
-            if a.decompile(bc) != b.decompile(bc):
+            if a.decompile(bc, *opts) != b.decompile(bc, *opts):
                 diff += 1; print("DIFF", name, f"O{O}g{g}", flush=True)
 print(f"{n} compared, {diff} differ ({'forced' if extra else 'normal'})")
 print("# COMPLETE", flush=True)
