@@ -1400,3 +1400,51 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | functions | O2g0 | 4096 | 2.120 | 2.188 | 2.022 | 2.022 |
 
 </details>
+
+## [Run 50658225039 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50658225039/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `527ad336bc9d459c5f844d019fb5799eb413e7c3` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `527ad336bc9d459c5f844d019fb5799eb413e7c3` (sha256 `e015dd9fd91b`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| line | O1g2 | 200 | 0.963 | 0.930 | 1.018 | 0.957 | 0.957 | same | PASS  |
+| line | O2g0 | 200 | 0.959 | 0.914 | 0.931 | 0.961 | 0.961 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| line | O1g2 | 50 | 1.683 | 1.752 | 1.927 | 1.927 |
+| line | O1g2 | 100 | 1.913 | 1.810 | 1.903 | 1.903 |
+| line | O1g2 | 200 | 1.987 | 2.005 | 1.980 | 1.980 |
+| line | O2g0 | 50 | 1.728 | 1.747 | 1.927 | 1.927 |
+| line | O2g0 | 100 | 1.915 | 1.796 | 1.913 | 1.913 |
+| line | O2g0 | 200 | 1.973 | 1.977 | 1.980 | 1.980 |
+
+</details>
+
+## [Run 50656536220 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50656536220/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `3a8e85ffea81b7aa76ea4b509a244893f45e4790` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `3a8e85ffea81b7aa76ea4b509a244893f45e4790` (sha256 `1304493bad6f`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| nested_functions #95 | O1g2 | 128 | 1.178 | 1.193 | 1.006 | 1.734 | 1.734 | same | XFAIL bytes |
+| nested_functions #95 | O2g0 | 128 | 1.178 | 1.310 | 0.789 | 1.734 | 1.734 | same | XFAIL class, bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| nested_functions | O1g2 | 16 | 1.850 | 1.820 | 2.478 | 2.478 |
+| nested_functions | O1g2 | 32 | 2.125 | 2.037 | 2.815 | 2.815 |
+| nested_functions | O1g2 | 64 | 2.207 | 2.236 | 3.174 | 3.174 |
+| nested_functions | O1g2 | 128 | 2.319 | 2.339 | 3.484 | 3.484 |
+| nested_functions | O2g0 | 16 | 1.847 | 1.633 | 2.478 | 2.478 |
+| nested_functions | O2g0 | 32 | 2.133 | 1.956 | 2.815 | 2.815 |
+| nested_functions | O2g0 | 64 | 2.088 | 2.231 | 3.174 | 3.174 |
+| nested_functions | O2g0 | 128 | 2.450 | 2.755 | 3.484 | 3.484 |
+
+</details>
