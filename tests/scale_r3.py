@@ -165,7 +165,8 @@ FAMILIES = {
     "repeat_break": Family(lambda n: "local x, f = ...\n" +
         "repeat x = f(x) if x < 0 then break end until x == 0\n" * n + "return x", 32, 512),
     "interpolation": Family(lambda n: "local x = ...\nreturn `" + "a{x}" * n + "`", 12, 192),
-    "nested_tables": Family(lambda n: "local x = ...\nreturn " + "{child=" * n + "x" + "}" * n, 8, 128),
+    # Stable takes over 25 seconds at depth 32, before adaptive stopping can react.
+    "nested_tables": Family(lambda n: "local x = ...\nreturn " + "{child=" * n + "x" + "}" * n, 6, 24),
     "selects": Family(lambda n: "local s = 0\n" + "s += select(1, ...)\n" * n + "return s", 64, 1024),
     "elseif_locals": Family(elseif_locals, 32, 512),
     "returns": Family(lambda n: "local x = ...\n" + "".join(
