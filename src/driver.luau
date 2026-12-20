@@ -1895,7 +1895,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	end
 	-- v16k fix_62127 (BU2): one endpoint for the whole program -- a BU refusal follows the target O level, an
 	-- input-anchored table the input level: with both in this output, decompile again with the refusals off
-	if chunk.buRefused and chunk.buAnchored and not outerSkip.buOff then
+	if (chunk.buRefused or chunk.cgUsed) and chunk.buAnchored and not outerSkip.buOff then -- v16k fix_62127 (CG): + cgUsed
 		outerSkip.buOff = true
 		return nil
 	end
