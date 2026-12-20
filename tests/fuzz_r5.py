@@ -40,8 +40,10 @@ def block(lines, indent):
     return [" " * indent + line for line in lines]
 
 
-def observer(r, name="OBS"):
+def observer(r, name="OBS", prefer=()):
     kinds = r.sample(sorted(FRAME_OBSERVERS), r.randint(1, 2))
+    if prefer and not set(kinds) & set(prefer) and r.random() < 0.6:
+        kinds[0] = r.choice(prefer)
     head = f"function {name}(tag)" if r.random() < 0.5 else f"local function {name}(tag)"
     body = [line for kind in kinds for line in FRAME_OBSERVERS[kind]]
     return ["local KNOWN = {}", head, *block(body, 4), "end"]
@@ -52,12 +54,13 @@ def known(names):
 
 
 def frames_unrolled(r):
-    lines = observer(r)
+    lines = observer(r, prefer=("name", "who", "depth"))
     values = ", ".join(str(r.randint(-4, 25)) for _ in range(r.randint(3, 5)))
     lines.append(f"local D = {{{values}}}")
     n = r.randint(1, 4)
     start, stop, step = r.choice([(1, n, ""), (n, 1, ", -1"), (1, 2 * n, ", 2")])
-    padding = ["a = a * 2 + 1"] * r.choice([0, 0, 2, 5])
+    # Padding raises the inlining cost so O2 keeps h as a real call while still unrolling its loop.
+    padding = ["a = a * 2 + 1"] * r.choice([0, 2, 5, 5, 8])
     shape = r.choice(["early", "always", "helper"])
     if shape == "helper":
         lines += ["local function step(i, a)", "    OBS(i)", f"    return a + i * {r.randint(1, 3)}", "end"]
@@ -77,8 +80,8 @@ def frames_unrolled(r):
         lines += ["    local s = 0", f"    for i = {start}, {stop}{step} do", "        s += step(i, a)", "    end",
                   "    return s, a"]
     lines.append("end")
-    site = r.choice(["return h(v) + 1", "local x = h(v)\n    return x + 1", "return h(v)",
-                     "local x, y = h(v)\n    return y, x"])
+    site = r.choice(["return h(v) + 1", "local x = h(v)\n    return x + 1", "local x = h(v)\n    return x + 1",
+                     "return h(v)", "local x, y = h(v)\n    return y, x"])
     lines += ["local function caller(v)", *block(site.split("\n    "), 4), "end"]
     names = ["h", "caller"] + (["step"] if shape == "helper" else [])
     lines += known(names)
@@ -132,15 +135,15 @@ def frames_recursion(r):
 def frames_head(r):
     lines = observer(r)
     chain = ["local a = t.n * 2", "local b = a + t.n", "local c = b * a + 1", "local d = c - b * 3",
-             "local e = d + a * c", "local g = e % 7 + b"][: r.randint(1, 6)]
+             "local e = d + a * c", "local g = e % 7 + b"][: r.choice([6, 6, r.randint(1, 6)])]
     last = chain[-1].split()[1]
     lines += ["local function P(flag, t)", "    if flag then", '        OBS("w")', "        t.n = t.n + 1", "    end",
               *block(chain, 4), f"    return {last}", "end"]
-    twin = r.random() < 0.5
+    twin = r.random() < 0.75
     body = ["local f, tt = ..."]
     if twin:
         body += ["if f then", '    OBS("w")', "    tt.n = tt.n + 1", "end"]
-    body += [f"local r = P({r.choice(['false', 'f', 'nil'])}, tt)", "return r"]
+    body += [f"local r = P({r.choice(['false', 'false', 'f', 'nil'])}, tt)", "return r"]
     lines += ["local function q(...)", *block(body, 4), "end"]
     lines += known(["P", "q"])
     lines += ["print(q(true, {n = 1}))", "print(q(false, {n = 2}))", "print(P(true, {n = 3}))"]
@@ -180,20 +183,27 @@ TABLE_HEADER = [
 ]
 
 
-def table_value(r, depth=0):
+def table_value(r):
     n = r.randint(1, 9)
-    pool = ["nil", str(n), f'"s{n}"', "tick(nil)", f"tick({n})", "K(a)", "missing", "false",
-            f"if flag then {n} else {{id = {n}}}", f"{{{n}}}", "count", "#log", 'select("#", ...)', "cfg.n",
-            f"tostring({n})", "a", "function() return 1 end"]
-    return r.choice(pool)
+    pool = ["nil", str(n), f'"s{n}"', "tick(nil)", f"tick({n})", "K(a)", "missing", "false", f"{{{n}}}", "count",
+            "#log", 'select("#", ...)', "cfg.n", f"tostring({n})", "a", "function() return 1 end"]
+    branchy = [f"if flag then {n} else {{id = {n}}}", f"flag and {n} or nil", f"if flag then nil else {n}"]
+    # Values with control flow force the constructor to be split around them.
+    return r.choice(branchy) if r.random() < 0.25 else r.choice(pool)
 
 
-def tables_ctor(r):
-    k_body = r.choice(["return 7", "return v"])
-    lines = TABLE_HEADER + [f"local function K(v)", f"    {k_body}", "end"]
+def table_items(r):
     items = []
     npos = 0
-    for _ in range(r.randint(3, 11)):
+    if r.random() < 0.3:
+        # Explicit integer keys in sequence, ending in an inlined call whose argument load is dead (#47).
+        if r.random() < 0.5:
+            items.append(f"{r.choice(TABLE_KEYS)} = {r.choice(['b', '#log', 'cfg.n', 'tostring(1)', '0'])}")
+        run = r.randint(2, 5)
+        for i in range(1, run + 1):
+            items.append(f"[{i}] = {'K(a)' if i == run else table_value(r)}")
+        npos = run
+    for _ in range(r.randint(2, 10)):
         kind = r.choices(["pos", "int", "rec", "comp", "bool"], weights=[6, 3, 3, 1, 1])[0]
         if kind == "pos":
             npos += 1
@@ -208,8 +218,28 @@ def tables_ctor(r):
             items.append(f"[{r.choice(['true', 'false'])}] = {table_value(r)}")
     if r.random() < 0.4:
         items.append(r.choice(["tail(...)", "tail(9, nil)", "tail(nil, 8)", "table.unpack({1, nil, 3}, 1, 3)"]))
+    return items, npos
+
+
+def place(r, body, result):
+    """Put a table-building body at top level, in a function, or in a protected closure."""
+    where = r.choice(["top", "function", "closure"])
+    if where == "top":
+        return ["local flag = true", *body, f'show("t", {result})']
+    if where == "function":
+        return ["local function make(flag, ...)", *block(body, 4), f"    return {result}", "end",
+                'show("t1", make(true, 1, nil, 3))', 'show("t2", make(false))']
+    return ["local function run(flag, ...)", "    local ok = pcall(function(...)", *block(body, 8),
+            f'        show("t", {result})', "    end, ...)", "    print(ok)", "end",
+            "run(true, 1, nil, 3)", "run(false)"]
+
+
+def tables_ctor(r):
+    k_body = r.choice(["return 7", "return v"])
+    lines = TABLE_HEADER + ['local b = tostring("b")', "local function K(v)", f"    {k_body}", "end"]
+    items, npos = table_items(r)
     stores = []
-    for _ in range(r.randint(0, 4)):
+    for _ in range(r.choice([0, 0, r.randint(1, 4)])):
         stores.append(r.choice([
             f"t.{r.choice(TABLE_KEYS)} = {table_value(r)}",
             f"t[{r.randint(1, npos + 5)}] = {table_value(r)}",
@@ -219,15 +249,7 @@ def tables_ctor(r):
     body = [f"local t = {{{', '.join(items)}}}"]
     if stores and r.random() < 0.3:
         body.append('show("before", t)')
-    body += stores
-    if r.random() < 0.5:
-        lines += ["local function make(flag, ...)", *block(body, 4), "    return t", "end",
-                  'show("t1", make(true, 1, nil, 3))', 'show("t2", make(false))']
-    else:
-        lines += ["local function run(flag, ...)", "    local ok = pcall(function(...)", *block(body, 8),
-                  '        show("t", t)', "    end, ...)", "    print(ok)", "end",
-                  "run(true, 1, nil, 3)", "run(false)"]
-    return lines
+    return lines + place(r, body + stores, "t")
 
 
 def tables_stores(r):
@@ -238,18 +260,19 @@ def tables_stores(r):
         "    rawset(s, k, v)",
         "end}",
     ]
-    base = r.choice(["{}", "setmetatable({}, MTN)", f"{{{r.choice(TABLE_KEYS)} = 1}}",
+    base = r.choice(["{}", "{}", "setmetatable({}, MTN)", f"{{{r.choice(TABLE_KEYS)} = 1}}",
                      f"{{{r.choice(TABLE_KEYS)} = 1, [1] = 1}}"])
     decl = r.choice([f"local t = {base}", f"local z, t = 0, {base}", f"local t, z = {base}, 0"])
     body = [decl]
-    if r.random() < 0.3:
+    if r.random() < 0.2:
         body.append("local early = t.zz")
-    for _ in range(r.randint(2, 8)):
+    for _ in range(r.randint(2, 7)):
         value = r.choice(['"w"', str(r.randint(0, 99)), "flag", 'flag and "w" or "v"', "{}", "count"])
-        body.append(r.choice([f"t.{r.choice(TABLE_KEYS)} = {value}", f"t[{r.randint(1, 4)}] = {value}"]))
-    lines += ["local function run(flag)", *block(body, 4), '    show("t", t)', "    return t", "end",
-              "run(true)", "run(false)", 'print(table.concat(LOG, " "))']
-    return lines
+        if r.random() < 0.8:
+            body.append(f"t.{r.choice(TABLE_KEYS)} = {value}")
+        else:
+            body.append(f"t[{r.randint(1, 4)}] = {value}")
+    return lines + place(r, body, "t") + ['print(table.concat(LOG, " "))']
 
 
 def folding_env(r):
