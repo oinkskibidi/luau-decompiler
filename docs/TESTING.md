@@ -118,7 +118,11 @@ robust basic_arith nonstring 123 # BUG-108
 robust basic_arith flip # BUG-109
 ```
 
-Suite and fuzz keys use the failure kind before the colon, not the diagnostic
+`modules` uses the same key format as `suite`, and `style_forced` uses the
+same format as `style`, with the respective part name as the first word.
+See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
+
+Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
 text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
@@ -297,6 +301,23 @@ head's v17_wip file with that file at the PR base SHA, skipping identical
 hashes or a base without v17_wip. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
 decision, extending the run if A/A is invalid.
 
+### Diagnosing regressions
+
+Run **Profile decompiler** (`profile.yml`) with `base` and `candidate`
+(default v16j verified and v17_wip). It also runs on PRs changing the profiler
+or its workflow. One job uses the same corpus builder and defaults as the
+speed gate. Check the corpus hash in the summary or `profile` artifact.
+
+Six interleaved rounds compare the candidate with the mean of two base VMs.
+Rows rank median paired changes as a percentage of the entire base profile,
+not the individual row. The second column shows copy-minus-base noise.
+Passes use the built-in phase timers; `print+rest` includes parsing and all
+other untimed work. The separate function run wraps column-zero definitions,
+subtracts wrapped children and reports median calls. Unwrapped work stays
+with its caller, and wrapper overhead can distort ranks. A missing function
+counts as zero, so check renames and moved code. Never add the two tables
+together or use instrumented results for a speed decision.
+
 ## Permanent cases
 
 Reduce a failing program, then append an independently runnable section to
@@ -364,4 +385,4 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `bench_r2.py A B 5 TESTS` | Alternating warmed-up A/B timing. Specify TESTS explicitly. |
 | `speed_r1.py BUILD [--reps N]` | Time growing program families and check recompilation. |
 | `scale_r2.py BUILD [kmax]` | Measure scaling on a growing synthetic program. |
-| `tests/prof_r3.py BUILD [--reps N]` (**root**) | Phase and exclusive hotspot profiler. Legacy input: first copy `tests/all.luau` to `tests/all_r13.luau` locally; remove that copy afterwards. |
+| `tests/prof_r3.py BUILD [CANDIDATE] [--reps N]` (**root**) | Phase and exclusive hotspot profiler on the speed corpus; optional `--frozen` and `--fuzz` overrides. |
