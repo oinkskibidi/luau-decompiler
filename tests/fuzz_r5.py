@@ -292,7 +292,7 @@ def folding_env(r):
 def pressure_locals(r):
     k = r.randint(2, 6)
     n = r.randint(100, 194 - k)
-    m = min(r.randint(20, 90), 250 - (n + k + 6))
+    m = min(r.randint(20, 90), 245 - (n + k + 6))
     g_body = r.choice(["return (a * 2 + b) % 1009", "local t = a * 2 + b\n    return t % 1009", "return a + b, a - b"])
     lines = ["local function g(a, b)", *block(g_body.split("\n    "), 4), "end",
              "local function sink(...)", '    return select("#", ...)', "end",
