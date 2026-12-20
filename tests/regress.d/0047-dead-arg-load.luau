@@ -89,16 +89,18 @@ end)
 print(ok)
 
 --== DT_DALG06_unused_argument_getter_order
--- The unused argument can still run a getter, after the earlier item.
+-- A getter can run even without getfenv/setfenv in the program. Its truthy
+-- result is ignored, but its position after the other reads is observable.
 local function K(v)
 	return 7
 end
-local function build()
-	return {id = first, [1] = 1, [2] = missing, [3] = K(someglobal)}
-end
 local log = {}
-setfenv(build, setmetatable({}, {__index = function(_, k)
+setmetatable(_G, {__index = function(_, k)
 	table.insert(log, k)
-end}))
-local t = build()
-print(#t, t[3], table.concat(log, ","))
+	if k == "someglobal" then return true end
+end})
+local ok = pcall(function()
+	local t = {id = first, [1] = 1, [2] = missing, [3] = K(someglobal)}
+	print(#t, t[3])
+end)
+print(ok, table.concat(log, ","))
