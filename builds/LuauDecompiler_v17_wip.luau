@@ -11711,7 +11711,7 @@ end
 -- lead rule 2026-11-03)
 do
 	local MULTI_STOP = {}
-	function FuncCtx.multiLocalStart(p, r, from)
+	function FuncCtx.multiLocalStart(p, r, from, anyPosition)
 		if not next(MULTI_STOP) then
 			for _, n in { "JUMPBACK", "FORNPREP", "FORNLOOP", "FORGLOOP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT",
 				"RETURN", "CLOSEUPVALS" } do
@@ -11735,7 +11735,7 @@ do
 				for _, reg in at do
 					if reg == r then
 						mine = true
-					elseif reg > r then
+					elseif reg > r or anyPosition then
 						above = true
 					end
 				end
@@ -13337,23 +13337,38 @@ function Printer:functionBody(p, fctx)
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
-		local flat = {}
-		local function walk(list)
+		local flat, lastStore, uncertainStore = {}, {}, {}
+		local function walk(list, loop)
 			for _, st in list do
 				table.insert(flat, st)
+				if st.t == "assign" then
+					for _, target in st.targets do
+						if target.t == "index" and target.obj.r ~= nil then
+							local r = target.obj.r
+							lastStore[r] = #flat
+							-- A loop index may predict a range. The padding scan also
+							-- skips parallel assignments and non-register receivers.
+							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+								uncertainStore[r] = #flat
+							end
+						end
+					end
+				end
 				for _, k in { "thenB", "elseB", "body" } do
 					if type(st[k]) == "table" then
-						walk(st[k])
+						walk(st[k], loop or st.t == "fornum" or st.t == "forin")
 					end
 				end
 			end
 		end
 		walk(stmts)
+		local captured
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			local shapeOnly = false
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
-			-- initializer. A local/shadowed/dynamic callee does not establish that identity (RD7).
+			-- initializer. Only trust imports for sized tables (RD7). For an unsized
+			-- argument we also need to know if the emitted syntax could enable prediction.
 			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
 				and #tv.args == 2 and tv.args[1].t == "table" then
 				-- v16k read2 R29: classify the emitted syntax at O0 too, without granting new RD7 prediction credit.
@@ -13370,6 +13385,18 @@ function Printer:functionBody(p, fctx)
 				end
 				local namedKeys = table.clone(keys)
 				local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
+				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+				-- TableShape also visits nested functions. A capture by value or
+				-- reference makes this register's local-only count inconclusive.
+				if unsized and not captured then
+					captured = {}
+					for _, i in p.origCode or p.code do
+						if i.op == OP.CAPTURE and i.a ~= 2 then
+							captured[i.b] = true
+						end
+					end
+				end
+				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
 				for m = n + 1, #flat do
 					local x = flat[m]
@@ -13398,6 +13425,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 					if stop then
+						-- A register write need not end the printed local's lifetime.
+						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
 					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -13422,6 +13451,11 @@ function Printer:functionBody(p, fctx)
 					tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
 				end
 				tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
+				if unsized then
+					-- One hash node has no collision chain. Even one array slot
+					-- changes the sizearray+1 rehash trigger for a write to t[2].
+					tv.dgBare = not incomplete and na == 0 and nk <= 1
+				end
 			end
 		end
 	end
@@ -15464,6 +15498,40 @@ function Printer:emptyCtorBinding(fctx, r, pc)
 	return lv ~= nil and lv.startpc == nextPc
 end
 
+-- DG: only optimized bytecode tells us that a zero-sized NEWTABLE was not
+-- predicted. At O0 even a single local has zero operands. In particular R19's
+-- folded key and its second table must both follow the target optimization.
+-- Use positive evidence, not the absence of imports or integer literals.
+local optimizedOps = {}
+for _, name in { "GETIMPORT", "GETTABLEN", "SETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK", "POWK", "IDIVK",
+	"ANDK", "ORK", "SUBRK", "DIVRK", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FASTCALL", "FASTCALL1",
+	"FASTCALL2", "FASTCALL2K", "FASTCALL3", "FORGPREP_NEXT", "FORGPREP_INEXT", "DUPCLOSURE" } do
+	optimizedOps[OP[name]] = true
+end
+
+local function optimizedInput(chunk)
+	if chunk.dgOptimized ~= nil then
+		return chunk.dgOptimized
+	end
+	for _, p in chunk.protos do
+		local code = p.origCode or p.code
+		for _, i in code do
+			local optimized = optimizedOps[i.op]
+			if i.op == OP.LOADN then
+				-- O0 also emits LOADN 1 for a numeric for's default step.
+				local nextOp = code[i.pc + i.size]
+				optimized = not (i.d == 1 and nextOp and nextOp.op == OP.FORNPREP and nextOp.a == i.a - 1)
+			end
+			if optimized then
+				chunk.dgOptimized = true
+				return true
+			end
+		end
+	end
+	chunk.dgOptimized = false
+	return false
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -15741,6 +15809,18 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local str = self:expr(v, fctx, 0)
+		-- TableShape counts later stores only for a single bare initializer.
+		-- Group the RHS rather than rejoining unrelated locals or changing scope.
+		-- functionBody records prediction on the table, including setmetatable's
+		-- first argument. At O0 a shared debug start proves either local order.
+		if not fctx.dispatch and predicted and predicted.ntB == 0 and predicted.ntAux == 0
+			and #predicted.items == 0 and not predicted.dgBare then
+			local p = fctx.p
+			local i = s.pc and p.code[s.pc]
+			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				str = "(" .. str .. ")"
+			end
+		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
