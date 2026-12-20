@@ -393,6 +393,40 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
+-- Keep simple record chains together. Each matching template emits exactly
+-- one named field, with no padding, result markers or constructor retries.
+local function recordChain(self, e, fctx)
+	local names = {}
+	while e.t == "table" do
+		local keys, item = e.templateKeys, e.items[1]
+		if e.ntB or not keys or #keys ~= 1 or #e.items ~= 1 or item.positional
+			or item.k.t ~= "k" or item.k.kind ~= "string" or keys[1].v ~= item.k.v or not isIdent(item.k.v) then
+			return nil
+		end
+		table.insert(names, item.k.v)
+		e = item.v
+	end
+	if e.t ~= "vararg" and not (e.t == "reg" and not e.cqConst and fctx:lookup(e.r)) then
+		return nil
+	end
+	local value = self:expr(e, fctx, 0)
+	local parts, width = {}, 0
+	for n, name in names do
+		table.insert(parts, "{")
+		width += 1
+		local tail = if n == #names then #value + #names else 1
+		if n > 1 and width + #name + 3 + tail > 100 then
+			table.insert(parts, "\n" .. string.rep("\t", fctx.indent + 1))
+			width = 0
+		end
+		table.insert(parts, name .. " = ")
+		width += #name + 3
+	end
+	table.insert(parts, value)
+	table.insert(parts, string.rep("}", #names))
+	return table.concat(parts)
+end
+
 function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
@@ -666,6 +700,12 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		return s
 	elseif t == "table" then
+		if not self.specTable and #e.items == 1 and e.items[1].v.t == "table" and e.templateKeys then
+			local chain = recordChain(self, e, fctx)
+			if chain then
+				return chain
+			end
+		end
 		-- v16k perf_c1 (AY): a multi-line table rendered its items twice (at fctx.indent to find a newline, then a
 		-- reindented copy at fctx.indent + 1): 2^depth renders for nested constructors. Now the outermost table
 		-- re-enters under pcall with self.specTable set, and every table inside renders its items once, at

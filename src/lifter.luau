@@ -332,7 +332,7 @@ function Lifter:get(r, conditional)
 			self.seqInfo[pe.seq] = { pc = pe.pc, r = pe.reg or r }
 			-- v16k read2: an order retry may need to write out the whole completed constructor,
 			-- not a call item whose reused register would cut its DUPTABLE template (N).
-			if pe.e.t == "table" and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
+			if pe.e.t == "table" and not pe.plainRecord and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
 				markOuter(pe.e, pe.seq)
 			end
 			-- table constructors / closures are created before their items run; that order is not observable
@@ -1733,6 +1733,7 @@ function Lifter:lift1(i)
 		end
 		if pend and pend.e.t == "table" then
 			local key = stmtKey(p, op, i, self)
+			local child = self.pending[A]
 			local v = self:get(A)
 			if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
 				-- The printer may need this store kept separate to preserve NEWTABLE allocation.
@@ -1754,6 +1755,14 @@ function Lifter:lift1(i)
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
+			-- A completed single string field with an unsequenced leaf has an exact
+			-- summary and nothing for markOuter to tag, including through nested records.
+			if i.pc == pend.ctorEnd and #pend.e.items == 1 and self.mode == "main" and op == OP.SETTABLEKS
+				and pend.e.templateKeys and #pend.e.templateKeys == 1 and pend.e.templateKeys[1].kind == "string"
+				and not v.seq and not v.cqConst
+				and (v.t == "reg" or v.t == "vararg" or (child and child.plainRecord and child.e == v)) then
+				pend.plainRecord, pend.exact = true, true
+			end
 			-- v16k fix_62127 (AR): inserting a key that may be nil / NaN raises right here: an observable effect, so later
 			-- effects must not move before the constructor
 			if key.t ~= "k" or not (key.kind == "string" or key.kind == "boolean" or (key.kind == "number" and key.v == key.v)) then
