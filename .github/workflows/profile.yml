@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: profile-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   profile:
     runs-on: ubuntu-24.04
@@ -32,6 +36,7 @@ jobs:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
+          set -o pipefail
           python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
           {
             echo '```text'
@@ -43,3 +48,4 @@ jobs:
         with:
           name: profile
           path: profile.txt
+          overwrite: true
