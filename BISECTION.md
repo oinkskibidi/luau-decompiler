@@ -59,3 +59,20 @@ Run [50586651318](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50
 | **v17 after #93 (`fcd05c3`)** | **1.0135** [1.0097, 1.0148], 1.35% slower |
 
 #93 closed about 80% of the gap. The k44 fix-f work targets most of the remaining 1.35%.
+
+## Gap closed (2026-12-20 10:45 UTC)
+
+Run [50614074114](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50614074114): 45 rounds, A/A 0.9972 [0.9943, 1.0013], valid.
+
+| Build | q vs stable v16j [95% CI] |
+|---|---|
+| **v17 at `d28d029`** | **0.9962** [0.9953, 0.9990], **0.38% faster than stable** |
+
+What closed it, all output-identical except the targeted fixes:
+- #93: harmlessAt register-write index.
+- #91: bounded def-use work, CB.
+- #109: value-region suffix reuse, DV.
+- #103: scope wrapping, DE.
+- #110: mixed constructor fields.
+
+v17 is no longer slower than stable on the corpus. Promotion still requires a full strict gate with no known-failure exceptions (81 fallback keys remain, #58/#86) and the scaling gate.
