@@ -1348,3 +1348,55 @@ local t = {on = 7, e = function() return 1 end, hp = 59, c = 2, name = 0, [true]
 local rows = {}
 for k in pairs(t) do rows[#rows + 1] = tostring(k) end
 print(table.concat(rows, ","))
+
+--== SR1_20_unused_local_function_printed
+-- read1 U1 (survey item 1; = style_survey SV17): a never-called local function is in the bytecode; bc92e7e8 dropped it
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function rand(n)
+--@ present: SEED = (SEED * 7 + 3) % 100
+local SEED = 1
+local function rand(n)
+	SEED = (SEED * 7 + 3) % 100
+	return SEED % n + 1
+end
+local function used(x)
+	return x * 2
+end
+print(used(4))
+
+--== SR1_21_unused_function_expression_printed
+-- read1 U1: `local cb = function` that is never called (bc92e7e8 dropped it)
+--@ configs: O0g2 O1g2 O2g2
+-- (read1 CP: the source function is anonymous, so the faithful form is the anonymous one)
+--@ present: local cb = function(x)
+local cb = function(x)
+	return x * 3
+end
+print("ok")
+
+--== SR1_22_unused_nested_function_inside_used_function
+-- read1 U1: the unused inner function is printed at its defining site, inside `outer`; at O2 `outer` is inlined into
+-- the main chunk, which re-creates its nested closures there -- those copies stay skipped (work/u1/dupcheck.py)
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function unusedInner(v)
+local function outer(t)
+	local function helper(v)
+		return v + 1
+	end
+	local function unusedInner(v)
+		return v - 1
+	end
+	return helper(t)
+end
+print(outer(1))
+
+--== SR1_23_unused_local_function_without_local_names
+-- read1 U1: at g1 (function names, no local names) the dropped function is printed with its function name
+--@ configs: O0g1 O1g1 O2g1
+--@ present: local function rand(
+local SEED = 1
+local function rand(n)
+	SEED = (SEED * 7 + 3) % 100
+	return SEED % n + 1
+end
+print(SEED)
