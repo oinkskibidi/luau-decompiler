@@ -3509,8 +3509,8 @@ function Lifter:lift1(i)
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
 			end
+			-- Keyed items never change the positional count cached by SETLIST.
 			table.insert(pend.e.items, { k = key, v = v })
-			pend.e.arrayCount = nil
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
