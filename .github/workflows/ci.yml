@@ -29,6 +29,27 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare loop recovery at each held step
+        run: |
+          PYTHONPATH=tests python - <<'PY' > held.txt
+          import harness_r3 as h
+          name = "R112_FC_BZ_BZW12_loop_in_branch_then_other_branch_store"
+          src = dict(h.load_cases("tests/regress.luau"))[name]
+          previous = ""
+          for k in range(55, 77):
+              path = f"builds/chain/k{k}.luau" if k <= 75 else "builds/LuauDecompiler_v17_wip.luau"
+              d = h.Decompiler(path)
+              outputs = [d.decompile(h.compile_src(src, 2, g))[1] for g in range(3)]
+              print(path, ["state machine" in s for s in outputs])
+              if outputs[1] != previous:
+                  print(outputs[1])
+                  previous = outputs[1]
+                  print(h.Decompiler(path, ", dispatchFallback=false").decompile(h.compile_src(src, 2, 1))[1])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: held-recovery
+          path: held.txt
       - name: Rebuild and report module budgets
         run: |
           mkdir -p .scratch
