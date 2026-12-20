@@ -1534,6 +1534,11 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	if isRoot then
 		self:placeWraps(node)
+		-- v16k fix_scopes AO-f: a function printed from its structure (not the state machine) that stays over the limit
+		if node.overLimit and not fctx.dispatch then
+			self.overLimit = self.overLimit or {}
+			self.overLimit[fctx.p.id] = true
+		end
 	end
 	if not noScope then
 		fctx:popScope()
@@ -2373,6 +2378,8 @@ function Printer:placeWraps(root)
 		self:planD(root)
 		useD = root.dpeak <= LOCAL_LIMIT
 	end
+	-- v16k fix_scopes AO-f: no plan keeps this tree within the limit (Printer:block reports it to decompileOnce)
+	root.overLimit = root.peak > LOCAL_LIMIT and not (useB or useC or useD)
 	local found = {}
 	local function resolve(node, closedAbove)
 		local opts = if useD then node.optsD elseif useC then node.optsC elseif useB then node.optsB else node.opts

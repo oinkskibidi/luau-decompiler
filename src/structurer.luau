@@ -1283,7 +1283,13 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	-- more than MAX_GUARD_RUN nested guards back into guard clauses
 	local contLike = other == ctx.cont or (ctx.cont2 ~= nil and other == ctx.cont2)
 	local contIsEnd = other == e or (other > e and ctx.follows and ctx.follows[other]) or false
+	-- v16k fix_scopes AO-f: no tail guards in a function whose printed form had more than Luau's 200 active locals with
+	-- them (decompileOnce retries it with p.noTailGuards; ACK fix_gij): a guard nests the rest of the loop body, so the
+	-- locals its first statements read (`return a, b`) stay active over the later source block it then holds, and no
+	-- do ... end wrap can end them before that block's locals (rev_fix_scopes HARD_NOCAP_root: 200 -> 201). Without
+	-- the guard the rest stays at the same level: `if cond then continue end`, as beyond MAX_TAIL_GUARDS.
 	local asGuard = contLike and contIsEnd and (ctx.guards or 0) < MAX_TAIL_GUARDS and (ctx.depth or 0) < MAX_GUARD_DEPTH
+		and not self.p.noTailGuards
 	if contLike and not asGuard then
 		table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = { { t = "continue" } }, pc = s, s = s, m = ft, hoist = {} })
 		return ft

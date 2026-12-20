@@ -1498,6 +1498,8 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	end
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
+		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
 		local ok, err = pcall(analyzeProto, chunk, p)
 		if not ok then
 			p.failed = tostring(err)
@@ -1644,6 +1646,48 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	end
 	if printer.retryOuter or printer.retryCtor then
 		return nil
+	end
+	-- v16k fix_scopes AO-f: a function printed over Luau's 200 active locals whose structure holds tail guards
+	-- (Structurer:markGuard) is analysed once more without them (Structurer:conditionalBody); one that still exceeds
+	-- the limit without them gets them back (tailGuardsKept: its text stays exactly the first attempt's). Monotone:
+	-- each function goes unflagged -> flagged -> kept at most once; every other function prints exactly as before
+	local undo = false
+	for id in outerSkip.noTailGuards or EMPTY_LIST do
+		if printer.overLimit and printer.overLimit[id] then
+			outerSkip.noTailGuards[id] = nil
+			outerSkip.tailGuardsKept = outerSkip.tailGuardsKept or {}
+			outerSkip.tailGuardsKept[id] = true
+			undo = true
+		end
+	end
+	if undo then
+		return nil
+	end
+	if printer.overLimit then
+		local function hasGuard(list)
+			for _, st in list do
+				if (st.t == "if" and st.guard) or (st.thenB and hasGuard(st.thenB)) or (st.elseB and hasGuard(st.elseB))
+					or (type(st.body) == "table" and hasGuard(st.body))
+				then
+					return true
+				end
+			end
+			return false
+		end
+		local again = false
+		for id in printer.overLimit do
+			local p = chunk.protos[id]
+			if p and p.ast and not (outerSkip.noTailGuards and outerSkip.noTailGuards[id])
+				and not (outerSkip.tailGuardsKept and outerSkip.tailGuardsKept[id]) and hasGuard(p.ast)
+			then
+				outerSkip.noTailGuards = outerSkip.noTailGuards or {}
+				outerSkip.noTailGuards[id] = true
+				again = true
+			end
+		end
+		if again then
+			return nil
+		end
 	end
 	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
 	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
