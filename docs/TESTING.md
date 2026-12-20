@@ -123,11 +123,13 @@ shell syntax, changed lines, workflow helpers and (when present) bundle tests.
 
 ## CI capacity
 
-The Free plan allows 20 concurrent jobs per account. **Always reserve at
-least three slots for speed jobs.** A PR-profile run uses at most five jobs
-at once, and a full gate uses at most eight. Run at most three PR profiles
-at once, or one full gate plus one PR profile. Count pushes to `main` as
-PR profiles. Postpone additional runs and allow for other repositories.
+The Free plan allows 20 concurrent jobs per account, but in practice only
+about 8-10 jobs run at once. Both capacity tools default to 20 slots;
+we recommend `export CI_SLOTS=10` to plan against observed capacity.
+**Always reserve at least three slots for speed jobs.** A PR profile
+(including pushes to `main`) uses up to five jobs. With ten slots, limit
+a full gate to `max_parallel=7` instead of eight and request seven slots
+from the waiter. Postpone additional runs and allow for other repositories.
 
 From a checkout with authenticated `gh`, run `python tools/ci_jobs.py` to
 see running and queued jobs and estimated free slots. The script only reads
@@ -189,6 +191,19 @@ default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
 the table in the summary and the text and JSON in the `speed` artifact.
+
+For the base and each candidate, use a repository path at the dispatched
+commit or `REF:PATH` to fetch a branch, tag or full commit SHA from `origin`.
+Use slash-separated components beginning with a letter, digit or underscore
+and containing only ASCII letters, digits, underscores, dots and hyphens.
+The summary maps each input to its resolved commit and file SHA-256.
+
+```sh
+gh workflow run speed.yml --ref main \
+  -f base=main:builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates='builds/LuauDecompiler_v16k_wip.luau modsplit:builds/LuauDecompiler_v17_wip.luau'
+```
+
 Equivalent command from `tests/` on the dedicated runner:
 
 ```sh

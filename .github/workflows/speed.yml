@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Anchor build relative to the repository root
+        description: Anchor build (PATH or REF:PATH)
         type: string
         default: builds/LuauDecompiler_v16j_verified.luau
       candidates:
-        description: Space-separated candidate paths relative to the repository root
+        description: Space-separated candidates (PATH or REF:PATH)
         type: string
         default: builds/LuauDecompiler_v16k_wip.luau
       rounds:
@@ -51,11 +51,49 @@ jobs:
           FROZEN: ${{ inputs.frozen }}
           FUZZ: ${{ inputs.fuzz }}
         run: |
+          export LC_ALL=C
+          list_pattern='^[^[:space:]]+( +[^[:space:]]+)*$'
+          if [[ ! "$CANDIDATES" =~ $list_pattern ]]; then
+            echo "::error::Expected space-separated candidate builds"
+            exit 1
+          fi
           read -ra candidates <<< "$CANDIDATES"
+          mkdir -p .scratch
+          builds=()
+          component='[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
+          pattern="^($component(/$component)*)$"
+          for spec in "$BASE" "${candidates[@]}"; do
+            path=${spec#*:}
+            if [[ ! "$path" =~ $pattern ]]; then
+              echo "::error::Invalid repository-relative build path"
+              exit 1
+            fi
+            revision=HEAD
+            if [[ "$spec" == *:* ]]; then
+              ref=${spec%%:*}
+              if [[ ! "$ref" =~ $pattern ]] || ! git check-ref-format --allow-onelevel "$ref"; then
+                echo "::error::Invalid build ref"
+                exit 1
+              fi
+              git fetch --no-tags origin "$ref"
+              revision=FETCH_HEAD
+            fi
+            sha=$(git rev-parse --verify "$revision^{commit}")
+            file=".scratch/build-${#builds[@]}.luau"
+            if [[ $(git cat-file -t "$sha:$path") != blob ]]; then
+              echo "::error::Build path must identify a file"
+              exit 1
+            fi
+            git show "$sha:$path" > "$file"
+            digest=$(sha256sum "$file")
+            printf -- '- `%s` (`%s`): commit `%s`, SHA-256 `%s`\n' \
+              "$spec" "$file" "$sha" "${digest%% *}" >> "$GITHUB_STEP_SUMMARY"
+            builds+=("$file")
+          done
           opts=(--rounds "$ROUNDS" --frozen "$FROZEN" --fuzz "$FUZZ" --json speed.json)
           if [[ "$AA" == true ]]; then opts+=(--aa); fi
           lscpu
-          python tests/cpugate_r1.py "${opts[@]}" -- "$BASE" "${candidates[@]}" > speed.txt
+          python tests/cpugate_r1.py "${opts[@]}" -- "${builds[@]}" > speed.txt
           {
             echo '```text'
             cat speed.txt

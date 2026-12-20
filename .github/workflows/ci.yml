@@ -44,6 +44,7 @@ jobs:
         run: |
           git ls-files -z '*.py' | xargs -0 python -m py_compile
           bash -n .github/gate.sh
+          shellcheck .github/gate.sh
           if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
             git diff --check "$BASE_SHA" HEAD
           fi
