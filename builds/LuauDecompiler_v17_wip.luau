@@ -245,6 +245,7 @@ end
 function decodeCode(words, sizecode, opKeyInverse)
 	local code = {}
 	local pc = 0
+	local opJumpX, hasJumpX = OP.JUMPX, false -- v16k gen_r5c (CZ): see the trampoline threading below
 	while pc < sizecode do
 		local insn = decodeInsn(words[pc + 1], opKeyInverse)
 		insn.pc = pc
@@ -256,7 +257,135 @@ function decodeCode(words, sizecode, opKeyInverse)
 		end
 		normalizeInsn(insn)
 		code[pc] = insn
+		if insn.op == opJumpX then
+			hasJumpX = true
+		end
 		pc += insn.size
+	end
+	-- v16k gen_r5c (CZ): Luau's BytecodeBuilder::expandJumps gives every jump OP whose offset is >= 10922 (once any
+	-- offset of the function exceeds 16 bits) a trampoline in front of it: `JUMP +1; JUMPX target; OP -2`. The rest of
+	-- the decompiler expects ordinary jumps (the generic-for case read the JUMPX as the FORGLOOP: regress CZ01-CZ03), so
+	-- loop trampolines are threaded here: OP jumps where its JUMPX leads (chains followed) and the two slots become
+	-- NOPs in place (pcs, sizes, lineinfo and the debug info's pc ranges are unchanged); a jump into a threaded slot is
+	-- retargeted the same way. Threaded: the for-loop instructions, backward jumps (loop latches) and forward jumps to the
+	-- exit of a loop that contains them (break, a while test). Not threaded (printed as today, as a state machine): other
+	-- forward jumps -- if / else / elseif and a jump to a loop latch, which is the same bytecode as an `if` ending the
+	-- body -- because the structured path for a huge `if` value region is quadratic (separate performance item).
+	if hasJumpX then
+		local isJump = {}
+		for _, n in { "JUMP", "JUMPBACK", "JUMPIF", "JUMPIFNOT", "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ",
+			"JUMPIFNOTLE", "JUMPIFNOTLT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FORNPREP", "FORNLOOP",
+			"FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT", "FORGLOOP" } do
+			isJump[OP[n]] = true
+		end
+		local forOp = { [OP.FORNPREP] = true, [OP.FORNLOOP] = true, [OP.FORGPREP] = true, [OP.FORGPREP_INEXT] = true,
+			[OP.FORGPREP_NEXT] = true, [OP.FORGLOOP] = true }
+		-- slot -> where executing it leads: a trampoline's `JUMP +1` -> its OP, its JUMPX -> the JUMPX's target
+		local via, tramps, nslots = {}, {}, 0
+		for tpc = 2, sizecode - 1 do
+			local ti = code[tpc]
+			if ti and isJump[ti.op] and ti.d == -2 then
+				local x, j = code[tpc - 1], code[tpc - 2]
+				if x and j and x.op == opJumpX and j.op == OP.JUMP and j.d == 1 then
+					via[tpc - 2] = tpc
+					via[tpc - 1] = tpc + x.e
+					table.insert(tramps, tpc)
+					nslots += 2
+				end
+			end
+		end
+		local function lead(m, t)
+			local n = 0
+			while m[t] ~= nil and n <= nslots do
+				t = m[t]
+				n += 1
+			end
+			return t
+		end
+		-- loops: every latch (FORNLOOP / FORGLOOP, any backward jump) with its head and exit, by resolved targets
+		local loops = {}
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and via[q] == nil and isJump[i.op] then
+				local t = lead(via, q + 1 + i.d)
+				if t <= q or i.op == OP.FORNLOOP or i.op == OP.FORGLOOP then
+					table.insert(loops, { h = t, l = q, x = lead(via, q + i.size) })
+				end
+			end
+		end
+		local keep, own = {}, {}
+		for _, tpc in tramps do
+			local t = lead(via, tpc - 1)
+			local ok = forOp[code[tpc].op] or t <= tpc
+			if not ok then
+				for _, L in loops do
+					if L.h <= tpc and tpc < L.l and t == L.x then
+						ok = true
+						break
+					end
+				end
+			end
+			if ok then
+				keep[tpc - 2] = true
+				keep[tpc - 1] = true
+			else
+				own[tpc] = true -- an unthreaded OP keeps jumping to its own JUMPX
+			end
+		end
+		-- every live edge into any trampoline slot (D-offset jumps, JUMPX, LOADB's skip; the owning OP of a threaded one
+		-- and the slots of a RETAINED trampoline included) is retargeted to where executing that slot leads, chains
+		-- followed through every trampoline (Luau's own labels never point into a slot, so for compiler output only the
+		-- threaded OPs change); only a retained trampoline's own OP keeps its edge to its own JUMPX. Then the slots of
+		-- threaded trampolines become NOPs, and the result is checked: if any live jump still targets a NOP slot (a
+		-- cycle of slots), the function is left exactly as decoded.
+		local undo = {}
+		local function set(i, f, v)
+			table.insert(undo, { i, f, i[f] })
+			i[f] = v
+		end
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and not keep[q] and not own[q] then
+				if isJump[i.op] then
+					if via[q + 1 + i.d] ~= nil then
+						set(i, "d", lead(via, q + 1 + i.d) - (q + 1))
+					end
+				elseif i.op == opJumpX then
+					if via[q + 1 + i.e] ~= nil then
+						set(i, "e", lead(via, q + 1 + i.e) - (q + 1))
+					end
+				elseif i.op == OP.LOADB and i.c ~= 0 and via[q + 1 + i.c] ~= nil then
+					set(i, "c", lead(via, q + 1 + i.c) - (q + 1))
+				end
+			end
+		end
+		for q in keep do
+			set(code[q], "op", OP.NOP)
+		end
+		local broken = false
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and not keep[q] then
+				local t = nil
+				if isJump[i.op] then
+					t = q + 1 + i.d
+				elseif i.op == opJumpX then
+					t = q + 1 + i.e
+				elseif i.op == OP.LOADB and i.c ~= 0 then
+					t = q + 1 + i.c
+				end
+				if t and keep[t] then
+					broken = true
+					break
+				end
+			end
+		end
+		if broken then
+			for k = #undo, 1, -1 do
+				local u = undo[k]
+				u[1][u[2]] = u[3]
+			end
+		end
 	end
 	return code
 end
@@ -2795,6 +2924,11 @@ function Lifter:get(r, conditional)
 				pe.e.seq = pe.seq
 				pe.e.seqSide = pe.sum.side
 				pe.e.outer = pe.seq
+			elseif pe.e.t == "k" then
+				-- v16k fix_close (DA): where a loaded constant was evaluated (not `seq`: it orders nothing), only for the
+				-- orientation of a comparison (Lifter:cond; each load makes its own node; not a Lifter field, which
+				-- would disable the resume points of buildBlocks, see RESUME_STATE)
+				pe.e.kseq = pe.seq
 			end
 		end
 		-- opt4: nesting depth carried by consumed values (cheap upper bound for the v13c depth limit)
@@ -3188,6 +3322,66 @@ local ARITHK = {
 	[OP.IDIVK] = "//", [OP.ANDK] = "and", [OP.ORK] = "or",
 }
 
+-- v16k fix_close (DA): the earliest evaluation position (seq / kseq of a loaded constant, recorded by Lifter:get on
+-- consumed values) among the parts of a lifted value; nil when none was recorded
+function Lifter.firstSeq(e, depth)
+	if type(e) ~= "table" or depth > 64 then
+		return nil
+	end
+	local best = e.seq or e.kseq
+	local t = e.t
+	local kids
+	if t == "bin" then
+		kids = { e.l or false, e.r or false }
+	elseif t == "un" then
+		kids = { e.e or false }
+	elseif t == "call" or t == "rawcall" then
+		kids = { e.obj or false, e.fn or false }
+		if e.args then
+			for _, x in e.args do
+				table.insert(kids, x)
+			end
+		end
+	elseif t == "index" then
+		kids = { e.obj or false, e.key or false }
+	elseif t == "ife" then
+		kids = { e.c or false, e.a or false, e.b or false }
+	elseif t == "method" then
+		kids = { e.obj or false }
+	elseif t == "table" then
+		kids = {}
+		if e.items then
+			for _, it in e.items do
+				table.insert(kids, it.k or false)
+				table.insert(kids, it.v or false)
+			end
+		end
+	elseif t == "iife" then
+		kids = { e.value or false }
+		if e.stmts then
+			for _, st in e.stmts do
+				if st.values then
+					for _, x in st.values do
+						table.insert(kids, x)
+					end
+				end
+				if st.call then
+					table.insert(kids, st.call)
+				end
+			end
+		end
+	end
+	if kids then
+		for _, x in kids do
+			local s = x and Lifter.firstSeq(x, depth + 1)
+			if s and (not best or s < best) then
+				best = s
+			end
+		end
+	end
+	return best
+end
+
 -- condition under which conditional jump i is taken
 function Lifter:cond(i)
 	local op, p = i.op, self.p
@@ -3202,14 +3396,30 @@ function Lifter:cond(i)
 			return Bin("==", a, b)
 		elseif op == OP.JUMPIFNOTEQ then
 			return Bin("~=", a, b)
-		elseif op == OP.JUMPIFLE then
-			return Bin("<=", a, b)
-		elseif op == OP.JUMPIFLT then
-			return Bin("<", a, b)
-		elseif op == OP.JUMPIFNOTLE then
-			return Un("not", Bin("<=", a, b))
 		end
-		return Un("not", Bin("<", a, b))
+		-- v16k fix_close (DA): Luau compiles `x >= y` / `x > y` as LE / LT with swapped registers (A = y, aux = x) after
+		-- evaluating x first (`x <= y` / `x < y` keep A = x). When the aux operand's value ran first, print the source
+		-- orientation `x >= y` / `x > y`: it compiles to the same bytecode and evaluates left to right. `y <= x` evaluated
+		-- y first, so the order check wrote x out into a hoisted local, which also split condition chains (the block
+		-- failed Structurer:isCondOnly; ledger DA). Metamethods get the same arguments (`x >= y` runs __le(y, x), as
+		-- `y <= x` does) and the negations below stay unsimplified (NaN). Constants count by where they were loaded
+		-- When both positions are known the orientation is the source's: srcOrder keeps the printer from turning
+		-- `k <= x` into `x >= k` (Printer FLIP), which would evaluate x before the constant's load
+		local le = op == OP.JUMPIFLE or op == OP.JUMPIFNOTLE
+		local c
+		local sa, sb = Lifter.firstSeq(a, 0), Lifter.firstSeq(b, 0)
+		if sa and sb and sb < sa then
+			c = Bin(le and ">=" or ">", b, a)
+		else
+			c = Bin(le and "<=" or "<", a, b)
+		end
+		if sa and sb then
+			c.srcOrder = true
+		end
+		if op == OP.JUMPIFLE or op == OP.JUMPIFLT then
+			return c
+		end
+		return Un("not", c)
 	elseif op >= OP.JUMPXEQKNIL and op <= OP.JUMPXEQKS then
 		local a = self:get(i.a)
 		local k
@@ -4627,6 +4837,16 @@ function Lifter:liftPseudo(i)
 					rr.cqConst = ce
 				end
 			end
+			-- v16k fix_close (DA): a value region's comparison (Lifter:cond, operands read as regrefs) is built before its
+			-- operands have evaluation positions; they have them now: print the source orientation as Lifter:cond does
+			if e.op == "<=" or e.op == "<" then
+				local sl, sr = Lifter.firstSeq(l, 0), Lifter.firstSeq(rr, 0)
+				if sl and sr then
+					local c = sr < sl and Bin(e.op == "<=" and ">=" or ">", rr, l) or Bin(e.op, l, rr)
+					c.srcOrder = true
+					return c
+				end
+			end
 			return Bin(e.op, l, rr)
 		elseif e.t == "un" then
 			return Un(e.op, resolve(e.e, conditional))
@@ -4987,7 +5207,8 @@ local function eqExpr(a, b)
 		return false
 	end
 	for k, v in a do
-		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" and k ~= "srcOrder"
+			and k ~= "kseq" then -- v16k fix_close (DA): orientation marks, not values
 			local w = b[k]
 			if type(v) == "table" then
 				if not eqExpr(v, w) then
@@ -4999,7 +5220,8 @@ local function eqExpr(a, b)
 		end
 	end
 	for k in b do
-		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied"
+			and k ~= "srcOrder" and k ~= "kseq" then -- v16k fix_close (DA): both directions (review R8)
 			return false
 		end
 	end
@@ -5681,57 +5903,103 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		-- Keep instruction-order identities outside the AST, and refuse a value whose evaluation reverses
 		-- or duplicates them. Nested pseudo regions were checked before this one (regress CTOR_V12/V13).
 		local effectPc = {}
-		local function ordered(e, pc)
-			local last = -1
-			local function visit(x)
-				if not x then
-					return
+		-- v16k fix-f DB: the effect-order check is incremental. orderLo[x] / orderHi[x] = first / last effect pc of x's
+		-- children in evaluation order (orderLo[x] = false: none), computed once per node; x's own pc is read when x is
+		-- visited (a value gets its pc after its children were checked). The post-order pc sequence is strictly
+		-- increasing exactly when each next part starts after the running last pc -- the decision of the former full
+		-- walk, which made a region of N stores into one accumulator O(N^2) (`if c then acc = acc + T.a ... end`). Not
+		-- cached: subtrees with a table constructor or an IIFE (items are added after the node exists; the Lifter's
+		-- `exact` rule). A value that gets its pc although it is cached already (it was checked inside another value: a
+		-- copied initial target) drops every cache.
+		local orderLo, orderHi = {}, {}
+		local regionKnown = {} -- v16k fix-f DB: exact summaries of the region's values (summarize's `known`)
+		local function span(x)
+			if not x then
+				return nil, nil, false
+			end
+			local c = orderLo[x]
+			local lo, hi, mut = nil, nil, false
+			if c then
+				lo, hi = c, orderHi[x]
+			elseif c == nil then
+				local function add(y)
+					if not y then
+						return
+					end
+					local l2, h2, m2 = span(y)
+					if m2 then
+						mut = true
+					end
+					if l2 then
+						if hi and l2 <= hi then
+							error({ regionFail = "effect order" })
+						end
+						lo = lo or l2
+						hi = h2
+					end
 				end
 				local t = x.t
 				if t == "call" or t == "rawcall" then
-					visit(x.obj)
+					add(x.obj)
 					-- v16k fix-r4a: a builtin call (FASTCALL) loads its function after the arguments (see evalOrder)
 					if not x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 					for _, a in x.args do
-						visit(a)
+						add(a)
 					end
 					if x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 				elseif t == "index" then
-					visit(x.obj)
-					visit(x.key)
+					add(x.obj)
+					add(x.key)
 				elseif t == "bin" then
-					visit(x.l)
-					visit(x.r)
+					add(x.l)
+					add(x.r)
 				elseif t == "un" then
-					visit(x.e)
+					add(x.e)
 				elseif t == "ife" then
-					visit(x.c)
-					visit(x.a)
-					visit(x.b)
+					add(x.c)
+					add(x.a)
+					add(x.b)
 				elseif t == "table" then
+					mut = true
 					for _, it in x.items do
-						visit(it.k)
-						visit(it.v)
+						add(it.k)
+						add(it.v)
 					end
 				elseif t == "method" then
-					visit(x.obj)
+					add(x.obj)
+				elseif t == "iife" then
+					mut = true
 				end
-				local at = effectPc[x]
-				if at then
-					if at <= last then
-						error({ regionFail = "effect order" })
-					end
-					last = at
+				if not mut then
+					orderLo[x], orderHi[x] = lo or false, hi
 				end
 			end
-			visit(e)
-			local sum = summarize(e)
+			local at = effectPc[x]
+			if at then
+				if hi and at <= hi then
+					error({ regionFail = "effect order" })
+				end
+				lo = lo or at
+				hi = at
+			end
+			return lo, hi, mut
+		end
+		local function ordered(e, pc)
+			local cached = orderLo[e] ~= nil
+			local _, _, mut = span(e)
+			local sum = summarize(e, nil, regionKnown)
+			if not mut then
+				regionKnown[e] = sum
+			end
 			if (sum.side or sum.mem) and not effectPc[e] then
 				effectPc[e] = pc
+				if cached then
+					orderLo, orderHi = {}, {}
+				end
 			end
 			return sum
 		end
@@ -5747,7 +6015,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				return cur
 			end
 			local L = Lifter.new(chunk, p, "region")
-			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur) }
+			L.known = regionKnown -- v16k fix-f DB: the region's exact summaries (Lifter:set, Lifter:get)
+			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur, nil, regionKnown) }
 			L.regionRead = function(r, conditional)
 				if r == T then
 					-- v16k fix_k (BM): T's current value is kept outside `pending`, so a read that only some paths
@@ -10930,18 +11199,39 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 	end
 	-- repeat-until whose condition exits forward and falls into the back jump
+	-- v16k fix_gij: ... or into the scope close in front of it: when the body's locals are captured, Luau closes them
+	-- before the back jump (`CLOSEUPVALS; JUMPBACK`) and again at the exit; that block is the until-condition's "false"
+	-- target (read1's readability survey #2a, SV07: such loops printed as `while true do .. if c then break end end`)
 	local lb = p.blockOf[L]
-	if lb.start == L then
-		local prev = self:blockEndingAt(L)
-		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == L then
+	local Lb = L
+	if lb.start < L then
+		local onlyClose = true
+		for q = lb.start, L - 1 do
+			local qi = p.code[q]
+			if qi and qi.op ~= OP.CLOSEUPVALS then
+				onlyClose = false
+			end
+		end
+		for _, st in lb.stmts do
+			if st.t ~= "close" then
+				onlyClose = false
+			end
+		end
+		if onlyClose then
+			Lb = lb.start
+		end
+	end
+	if lb.start == Lb then
+		local prev = self:blockEndingAt(Lb)
+		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == Lb then
 			local cs = prev
 			local t0 = jumpTarget(prev.term)
-			if t0 == L or t0 == exit or (t0 >= cs.start and t0 < L) then
+			if t0 == Lb or t0 == exit or (t0 >= cs.start and t0 < Lb) then
 				while #cs.stmts == 0 do
 					local pp = self:blockEndingAt(cs.start)
 					if pp and pp.start >= h.start and pp.cond and (pp ~= h or #pp.stmts > 0) then
 						local t1, t2 = jumpTarget(pp.term), pp.term.pc + pp.term.size
-						if (t1 == L or t1 == exit or (t1 >= cs.start and t1 < L)) and (t2 == L or t2 == exit or (t2 >= cs.start and t2 < L)) then
+						if (t1 == Lb or t1 == exit or (t1 >= cs.start and t1 < Lb)) and (t2 == Lb or t2 == exit or (t2 >= cs.start and t2 < Lb)) then
 							cs = pp
 						else
 							break
@@ -10950,19 +11240,17 @@ function Structurer:loop(out, h, L, e, ctx)
 						break
 					end
 				end
-				cs = self:untilStart(h, cs, L)
+				cs = self:untilStart(h, cs, Lb)
 				local nodes = {}
 				local hasExit = false
-				for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L)
+				for k = self:firstBlockFrom(cs.start), #p.blocks do
 					local bb = p.blocks[k]
-					if bb.start >= L then
+					if bb.start >= Lb then
 						break
 					end
-					if bb.start >= cs.start and bb.start < L then
-						table.insert(nodes, bb)
-						if bb.term and jumpTarget(bb.term) == exit then
-							hasExit = true
-						end
+					table.insert(nodes, bb)
+					if bb.term and jumpTarget(bb.term) == exit then
+						hasExit = true
 					end
 				end
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
@@ -10972,7 +11260,7 @@ function Structurer:loop(out, h, L, e, ctx)
 					if bb.start >= cs.start then
 						break
 					end
-					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
+					if bb.term and (jumpTarget(bb.term) == L or jumpTarget(bb.term) == Lb) then
 						bypass = true
 					end
 				end
@@ -12190,7 +12478,8 @@ function Printer:expr(e, fctx, ctxPrec)
 		return e.code .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "bin" then
 		local op, l, r = e.op, e.l, e.r
-		if FLIP[op] and l.t == "k" and r.t ~= "k" then
+		-- v16k fix_close (DA): not a comparison whose orientation the lift took from the evaluation order (Lifter:cond)
+		if FLIP[op] and l.t == "k" and r.t ~= "k" and not e.srcOrder then
 			op = FLIP[op]
 			l, r = r, l
 		end
@@ -12275,14 +12564,35 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- on the indent. closure / iife raise Printer.SPEC_ABORT before any effect: the table is then rendered the
 		-- old way (copy with noSpec).
 		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 then
-			local errors0, indent0 = self.errors, fctx.indent
+			-- v16k perf_c1 (AYC): scopes too: a closure's dispatch wrapper pushes one on this context
+			local errors0, indent0, scopes0 = self.errors, fctx.indent, #fctx.scopes
+			-- v16k perf_c1 (AYC-k): fix_f's cast markers "\3id\4" / "\5id\4" carry id = #self.fixfSites (one registration
+			-- per render) and count in the width test below. The old render of a closure-containing table (abort at its
+			-- first closure, then the double render) registers each of its sites again: a speculation that entered a
+			-- closure keeps its single render only if it registered no site; else it ends where the old one aborted, at
+			-- its first closure, the sites truncated to that point (as Printer:functionBody drops a discarded attempt's)
+			local sites0 = #self.fixfSites
+			self.specSites, self.specClosure = sites0, nil
 			self.specTable = true
 			local ok, res = pcall(self.expr, self, e, fctx, ctxPrec)
 			self.specTable = nil
+			local entered = self.specClosure
+			self.specClosure = nil
+			if ok and entered and #self.fixfSites > sites0 then
+				ok, res = false, Printer.SPEC_ABORT
+			end
 			if ok then
 				return res
 			elseif res ~= Printer.SPEC_ABORT then
 				error(res, 0)
+			end
+			if entered then
+				for k = #self.fixfSites, sites0 + 1, -1 do
+					self.fixfSites[k] = nil
+				end
+			end
+			while #fctx.scopes > scopes0 do
+				fctx:popScope()
 			end
 			self.errors, fctx.indent = errors0, indent0
 			local copy = table.clone(e)
@@ -12568,8 +12878,22 @@ function Printer:expr(e, fctx, ctxPrec)
 		local ind = string.rep("\t", base + 1)
 		return "{\n" .. ind .. table.concat(out, ",\n" .. ind) .. "\n" .. string.rep("\t", base) .. "}"
 	elseif t == "closure" then
+		-- v16k perf_c1 (AYC): a closure renders inside a speculation (its effects are idempotent since ledger BD), unless
+		-- a function of its subtree is printed through functionBody's dispatch pcall, which would catch an abort
+		if self.specTable and self:specDispatch(self.chunk.protos[e.proto]) then
+			error(Printer.SPEC_ABORT)
+		end
 		if self.specTable then
-			error(Printer.SPEC_ABORT) -- v16k perf_c1 (AY): state effects: the enclosing table renders the old way
+			-- v16k perf_c1 (AYC-k): a site registered since the speculation started: the old render registers it again
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			self.specClosure = true
+			local s = self:closure(e, fctx, nil)
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			return s
 		end
 		return self:closure(e, fctx, nil)
 	elseif t == "method" then
@@ -12609,6 +12933,92 @@ function Printer:expr(e, fctx, ctxPrec)
 	end
 	self.errors += 1
 	return "--[[?" .. tostring(t) .. "]]nil"
+end
+
+-- v16k perf_c1 (AYC): would P or a function nested in it be printed through Printer:functionBody's dispatch pcall (the
+-- same condition)? Cached on P (structErrors / failed / options are fixed while printing)
+-- v16k perf_c1 (R6): the walk runs on an explicit stack, not on the Luau call stack: accepted, unused ACYCLIC child
+-- metadata may nest any number of protos (a chain of ~20k overflowed the recursion this replaces). Frames = 4 slots
+-- (proto, list, last key, stage 1 = its children P.p / 2 = its closure constants P.k); `next` visits a list in the
+-- order of the former `for _, x in list` (plain table: array part, then hash part). Same protos in the same order, same
+-- early exit on the first true, same in-progress mark (R5) and the same cache writes in the same sequence as before.
+function Printer:specDispatch(P)
+	if not P then
+		return false
+	end
+	local v = P.specDispatch
+	if v ~= nil then
+		return v
+	end
+	local o, protos = self.options, self.chunk.protos
+	local st, n = {}, 0
+	local Q, r = P, false -- Q = a proto to enter (no cached answer); r = the answer the last finished walk returned
+	while true do
+		if Q then
+			if not Q.failed and ((Q.structErrors or 0) > 0 or o.forceDispatch) and o.dispatchFallback ~= false then
+				Q.specDispatch = true
+				r = true
+			else
+				-- v16k perf_c1 (R5): in progress = true. Accepted child metadata may be cyclic (a proto listing itself,
+				-- an ancestor or a proto that lists it back): a walk that returns to a proto in progress answers true ->
+				-- the speculation aborts and the table renders the old way (the base's double render). Never read when
+				-- the child graph is acyclic (then every answer is the one before).
+				Q.specDispatch = true
+				st[n + 1], st[n + 2], st[n + 3], st[n + 4] = Q, Q.p or {}, nil, 1
+				n += 4
+				r = false
+			end
+			Q = nil
+		end
+		if n == 0 then
+			return r
+		end
+		local F = st[n - 3]
+		if r then
+			-- a nested walk answered true: so does F (the former loops' break)
+			F.specDispatch = true
+			st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+			n -= 4
+		else
+			local list, key, stage = st[n - 2], st[n - 1], st[n]
+			local C, more = nil, false
+			while true do
+				local x
+				key, x = next(list, key)
+				if key == nil then
+					if stage == 2 then
+						break
+					end
+					-- v16k perf_c1 (R5): then the functions F's closure constants create (DUPCLOSURE): the printer
+					-- reaches them too. Compiler output also lists each of them as a child (no change there); otherwise
+					-- this edge can only turn a speculation into the old render
+					stage = 2
+					list = F.k or {}
+				elseif stage == 1 then
+					C, more = protos[x], true
+					break
+				elseif x.type == "closure" then
+					C, more = protos[x.proto], true
+					break
+				end
+			end
+			if more then
+				st[n - 2], st[n - 1], st[n] = list, key, stage
+				if C then
+					local cv = C.specDispatch
+					if cv == nil then
+						Q = C
+					else
+						r = cv
+					end
+				end
+			else
+				F.specDispatch = false
+				st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+				n -= 4
+			end
+		end
+	end
 end
 
 function Printer:capNames(e, fctx, rename)
@@ -13152,6 +13562,47 @@ end
 -- it (the same statement: the values are evaluated and assigned the same way). Not recorded: an empty constructor
 -- (Luau sizes `local t = {}` from the stores that follow it), a global or global path (a never-assigned local
 -- holding a builtin is called as the builtin), closures, `_`, and the dispatch printer (its own variables).
+-- v16k read1 (C4 k-line port, #62): after the whole chunk is printed (wraps and hoists placed), a line that
+-- Printer:assign marked with \17 (a new local whose every value is a nil constant) drops ` = nil` / ` = nil, nil`
+-- while it is still a declaration: `local fib` for `local fib = nil` (Luau compiles both alike). A declaration that
+-- fix_scopes' D1 planner hoisted before a wrap (`fib = nil` stays in place: the reset on every pass) loses only the
+-- marker; so does any marked line of another shape (kept as printed)
+function Printer:nilDeclResolve(body)
+	-- v16k perf_c1 (c4lin): gsub(body, "([^\n]*)\17", resolve) retried its greedy line scan at every position (cost ~
+	-- sum of squared line lengths). Same result in linear time: per line holding a "\17", the text from the line start
+	-- through its LAST "\17" becomes resolve(the text before that "\17"); every other byte is kept
+	local function resolve(line)
+		local decl, rest = string.match(line, "^(\t*local .-) = nil(.*)$")
+		if decl and string.gsub(rest, ", nil", "") == "" then
+			return decl
+		end
+		return line
+	end
+	local i = string.find(body, "\17", 1, true)
+	if not i then
+		return body
+	end
+	local out, from = {}, 1
+	while i do
+		local s = i
+		while s > from and string.byte(body, s - 1) ~= 10 do
+			s -= 1
+		end
+		local e = string.find(body, "\n", i, true)
+		local j = string.find(body, "\17", i + 1, true)
+		while j and (not e or j < e) do
+			i = j
+			j = string.find(body, "\17", i + 1, true)
+		end
+		table.insert(out, string.sub(body, from, s - 1))
+		table.insert(out, resolve(string.sub(body, s, i - 1)))
+		from = i + 1
+		i = j
+	end
+	table.insert(out, string.sub(body, from))
+	return table.concat(out)
+end
+
 function Printer:noteHoistable(fctx, out, vars, values)
 	if fctx.dispatch then
 		return
@@ -15157,7 +15608,9 @@ function Printer:assign(s, fctx, out)
 			end
 			self:fixfAssign(var, v, fctx) -- v16k fix-f
 			if v.t == "bin" and COMPOUND[v.op] and v.l.t == "reg" and v.l.r == r then
-				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1)))
+				-- v16k read1 (C4, #62): Luau parses `x op= exp` with a whole expression on the right (x op (exp)): no
+				-- parentheses around it (`x += (a + b)` printed for `x += a + b`)
+				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0))
 				return
 			end
 			if v.t == "closure" then
@@ -15301,7 +15754,11 @@ function Printer:assign(s, fctx, out)
 			self:line(out, fctx, name .. " = " .. str)
 			return
 		end
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		-- v16k read1 (C4, #62): `local fib` for `local fib = nil` (the same LOADNIL / constant-nil local in Luau). The
+		-- line keeps ` = nil` plus the marker \17 until the chunk is printed, so fix_scopes' D1 planner records and
+		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration
+		local nilMark = (v.t == "k" and v.kind == "nil") and "\17" or ""
+		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str .. nilMark)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -15396,7 +15853,15 @@ function Printer:assign(s, fctx, out)
 			noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 			names[n] ..= self:fixfMark(vars[n], fxs[n])
 		end
-		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr)
+		-- v16k read1 (C4, #62): `local a, b` for `local a, b = nil, nil` (marker \17: see the single-target case)
+		local allNil = #values == #targets
+		for _, v in values do
+			if not (v.t == "k" and v.kind == "nil") then
+				allNil = false
+				break
+			end
+		end
+		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr .. (allNil and "\17" or ""))
 		self:noteHoistable(fctx, out, vars, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -15452,7 +15917,8 @@ function Printer:assign(s, fctx, out)
 			tgSide = false
 		end
 		if v.t == "bin" and COMPOUND[v.op] and eqExpr(v.l, tg1) and not tgSide then
-			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1))))
+			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above)
+			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
 			return
 		end
 	end
@@ -18035,6 +18501,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if prelude then
 		body = prelude .. body
 	end
+	body = printer:nilDeclResolve(body) -- v16k read1 (C4 k-line port, #62): `local x = nil` -> `local x` after planning
 	local structErrors = 0
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]

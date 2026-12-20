@@ -1753,6 +1753,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if prelude then
 		body = prelude .. body
 	end
+	body = printer:nilDeclResolve(body) -- v16k read1 (C4 k-line port, #62): `local x = nil` -> `local x` after planning
 	local structErrors = 0
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]
