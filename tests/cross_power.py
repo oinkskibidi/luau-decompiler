@@ -13,6 +13,7 @@ def compare(build):
     cases.extend(case for case in tables if case[0].startswith(("DG_CG1C_MV_", "DG_R19_")))
     cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
     cases.extend(load_cases("tests/regress.d/0069-stripped-table-order.luau"))
+    cases.extend(load_cases("tests/regress.d/0126-buffered-table-stores.luau"))
     keep, offsets = code_offsets(Path(build).read_text())
     plain = Decompiler(build)
     forced = Decompiler(build, ", forceDispatch=true")
@@ -27,6 +28,8 @@ def compare(build):
                                     ("roblox", plain, roblox_encode(bc, offsets(bc)))):
                 ok, text, errors = dec.decompile(data)
                 assert ok and not errors, (name, mode, source, text)
+                if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
+                    assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.
                 if name == "R19_VARIABLE_KEY_OPEN_LIST" and source in ((0, 0), (0, 1)) and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)

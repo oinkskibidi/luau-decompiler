@@ -4308,6 +4308,16 @@ function Lifter:lift1(i)
 					-- the item value regardless of the lookup's truthiness.
 					v = Bin("or", Bin("and", first.values[1], K(false)), v)
 				else
+					-- TableShape sees stores in this generated closure, but the
+					-- printer's statement scan and the original CAPTUREs do not.
+					for _, st in pend.ctorBuf do
+						for _, target in st.targets or {} do
+							if target.t == "index" and target.obj.r ~= nil then
+								p.bufferedStores = p.bufferedStores or {}
+								p.bufferedStores[target.obj.r] = true
+							end
+						end
+					end
 					v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				end
 				pend.ctorBuf = nil
@@ -13318,7 +13328,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 				end
-				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
+				local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
+					or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -17387,6 +17398,7 @@ end
 local PROFILE = nil
 
 local function analyzeProto(chunk, p)
+	p.bufferedStores = nil
 	for _, i in p.code do
 		if i.unsupported then
 			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)

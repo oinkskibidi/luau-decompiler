@@ -1746,6 +1746,16 @@ function Lifter:lift1(i)
 					-- the item value regardless of the lookup's truthiness.
 					v = Bin("or", Bin("and", first.values[1], K(false)), v)
 				else
+					-- TableShape sees stores in this generated closure, but the
+					-- printer's statement scan and the original CAPTUREs do not.
+					for _, st in pend.ctorBuf do
+						for _, target in st.targets or {} do
+							if target.t == "index" and target.obj.r ~= nil then
+								p.bufferedStores = p.bufferedStores or {}
+								p.bufferedStores[target.obj.r] = true
+							end
+						end
+					end
 					v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				end
 				pend.ctorBuf = nil
