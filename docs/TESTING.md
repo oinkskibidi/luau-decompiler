@@ -376,7 +376,9 @@ Each family doubles its size parameter in O2g0 and O1g2. The base determines
 the last size (target 2–4 seconds, stopping before a projected overshoot or
 at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
-The five inline seeds are separate series. Each runner uses a separate VM
+The five inline seeds are separate series. `nested_captures` grows the
+number of conditional breaks after a loop capture and the length of their
+shared tail together, keeping nesting depth fixed. Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
 stops), continue for six more rounds without another warm-up. The first

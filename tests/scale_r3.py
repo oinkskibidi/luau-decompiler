@@ -53,6 +53,17 @@ def dv(n):
     return "".join(f"{g} = {i}\n" for i, g in enumerate(names)) + "local x = " + " and ".join(names) + "\nprint(x)"
 
 
+def nested_captures(n):
+    # CY's folded initializer leaves the cell unnamed at loop entry. Each
+    # break reaches the same long tail without a write to the captured cell.
+    guards = "".join(f"if stops[{i}] then break end\n" for i in range(1, n + 1))
+    tail = "state.total += 1\n" * n
+    return ("local stops, state = ...\nlocal cell = {}\ncell.q = state.init()\n"
+            "print(next(cell))\nlocal readers = {}\nfor i = 1, 2 do\n"
+            "cell = {i}\nreaders[i] = function() return cell end\n"
+            + guards + "end\n" + tail + "return readers, state.total")
+
+
 def inline(n, seed=0):
     # Preserve scale2's template weights and PRNG order.
     templates = [
@@ -145,6 +156,7 @@ FAMILIES = {
     **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536, 97 if kind == "mixed" else None)
        for kind in ("array", "hash", "mixed")},
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
+    "nested_captures": Family(nested_captures, 64, 1024),
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
 LIMIT = {"linear": 1.3}
