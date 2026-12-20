@@ -2296,3 +2296,57 @@ local function pick(flag)
 end
 local g = pick(true)
 print(g(), g(), pick(false))
+
+--== R082_one_shot_different_exits
+-- A break skips the effectful until test, a continue runs it. The two
+-- exits cannot both be represented by a single relocated-arm follow.
+--@ configs: O1g0
+--@ present: state machine
+local function test(x)
+	print("test", x)
+	return x
+end
+local function run(a, b, c, d)
+	repeat
+		if test(a) then
+			print("owner")
+		elseif test(b) then
+			break
+		elseif test(c) and test(d) or false then
+			return "early"
+		else
+			continue
+		end
+		print("tail")
+	until test("until") or true
+	return "join"
+end
+print(run(true, false, false, false), run(false, true, false, false))
+print(run(false, false, true, true), run(false, false, false, false))
+
+--== R082_seed38_two_live_tail_predecessors
+-- Both siblings own the tail. A single-arm relocation would drop one
+-- write; leave this to the separate shared-tail recovery.
+--@ configs: O1g0
+--@ present: state machine
+local function test(x)
+	print("test", x)
+	return x
+end
+local function run(a, b, c, d)
+	repeat
+		if test(a) then
+			print("first")
+		elseif test(b) then
+			print("second")
+		elseif test(c) and test(d) or false then
+			return "early"
+		else
+			continue
+		end
+		print("tail")
+	until true
+	return "join"
+end
+print(run(true, false, false, false), run(false, true, false, false))
+print(run(false, false, true, true), run(false, false, false, false))
