@@ -92,6 +92,9 @@ function Printer:singleResultBoundary(e, text)
 end
 
 function Printer:resolveSingleResults(body)
+	if not string.find(body, "\6", 1, true) and not string.find(body, "\8", 1, true) then
+		return body
+	end
 	local function boundary(id, paren)
 		return self:libraryIsTrusted(self.singleResultSites[tonumber(id)]) and "" or paren
 	end
@@ -1361,7 +1364,9 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	local prefix = string.rep("\t", fctx.indent) .. "local " .. text .. " = "
 	local k = #out
 	-- v16k fix-f (k-line port): F's declaration markers ("\1id\2" after a name, Printer:fixfMark) are no source text
-	if string.sub((string.gsub(out[k] or "", "\1%d+\2", "")), 1, #prefix) ~= prefix then
+	local line = out[k] or ""
+	local _, last = string.find(line, " = ", fctx.indent + 7, true)
+	if not last or string.gsub(string.sub(line, 1, last), "\1%d+\2", "") ~= prefix then
 		return
 	end
 	local rec = { out = out, line = k, tabs = fctx.indent, names = text, list = names, n = #vars }
@@ -4167,7 +4172,23 @@ do
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
 		if #sites == 0 then
-			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+			if #vars == 0 then
+				return body
+			end
+			-- A long initializer can follow the last declaration. Only match patterns
+			-- through the last possible marker terminator, not through the literal.
+			if #body > 1024 then
+				local last = 0
+				local pos = string.find(body, "\2", 1, true)
+				while pos do
+					last = pos
+					pos = string.find(body, "\2", pos + 1, true)
+				end
+				if #body - last > 1024 then
+					return string.gsub(string.sub(body, 1, last), "\1%d+\2", "") .. string.sub(body, last + 1)
+				end
+			end
+			return (string.gsub(body, "\1%d+\2", ""))
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
