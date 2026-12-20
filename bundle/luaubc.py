@@ -102,8 +102,10 @@ class Chunk:
                 r.varint()
                 i = r.byte()
         self.protos = []
+        self.count_offset = r.p
         for pid in range(r.varint()):
             p = Proto()
+            p.start = r.p
             p.id = pid
             p.maxstack, p.numparams, p.nups, p.isvararg = r.byte(), r.byte(), r.byte(), r.byte()
             if self.version >= 4:
@@ -136,7 +138,9 @@ class Chunk:
                 else:
                     raise ValueError("unknown constant type %d" % t)
             p.k = ks
+            p.child_offset = r.p
             p.children = [r.varint() for _ in range(r.varint())]
+            p.child_end = r.p
             p.linedefined = r.varint()
             dn = r.varint()
             p.debugname = strings[dn] if dn else None
@@ -171,6 +175,7 @@ class Chunk:
                 pc += 2 if aux is not None else 1
             p.code = code
             self.protos.append(p)
+            p.end = r.p
         self.main = r.varint()
 
 
