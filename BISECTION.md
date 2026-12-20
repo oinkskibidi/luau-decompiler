@@ -47,4 +47,15 @@ The cost is k44's fix-f change, which matches the profile (`Printer.expr`, `fixf
   - Speed: q **0.9333** [0.9261, 0.9402] vs v17 ([run 50581826050](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50581826050)), about 6.7% faster.
   - Equivalence: 70,980 decompilations, 0 diffs ([run 50584263849](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584263849)).
 - **Next target:** k44's fix-f step (+4.5% vs k40), in progress.
-- **Merged:** #93 merged to main as `fcd05c3` (2026-12-20 05:34 UTC). Speed of main vs stable is being remeasured (run 50586651318).
+- **Merged:** #93 merged to main as `fcd05c3` (2026-12-20 05:34 UTC).
+
+## Main vs stable after #93
+
+Run [50586651318](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50586651318): 45 rounds, Xeon Platinum 8573C, A/A 1.0009 [0.9995, 1.0032], valid.
+
+| Build | q vs stable v16j [95% CI] |
+|---|---|
+| v17 before #93 (`d3b1258`) | 1.0766 [1.0743, 1.0804], 7.7% slower |
+| **v17 after #93 (`fcd05c3`)** | **1.0135** [1.0097, 1.0148], 1.35% slower |
+
+#93 closed about 80% of the gap. The k44 fix-f work targets most of the remaining 1.35%.
