@@ -1,0 +1,17 @@
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g0 # RD11 (issue 58)
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g1 # RD11 (issue 58)
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g2 # RD11 (issue 58)
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g0 # RD11 (issue 58)
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g1 # RD11 (issue 58)
+fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g2 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g0 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g1 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g2 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g0 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g1 # RD11 (issue 58)
+fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g2 # RD11 (issue 58)
+style S003_deinline_helpers O2g2 # v17split/50574910290: missing helper locals
+style S011_SN006_default_params_g0 O2g0 # v17split/50574910290: default parameter temporaries
+style S011_SN008_param_reassigned_from_call_g0 O2g0 # v17split/50574910290: parameter reassignment
+style S011_SN027_param_used_as_input_g0 O2g0 # v17split/50574910290: missing input name
+style S011_SN027_param_used_as_input_g0 O2g1 # v17split/50574910290: missing input name

@@ -42,9 +42,9 @@ jobs:
   gate:
     uses: ./.github/workflows/gate.yml
     with:
-      build: builds/LuauDecompiler_v16k_wip.luau
+      build: builds/LuauDecompiler_v17_wip.luau
       tag: pr
-      known: ${{ inputs.known || '' }}
+      known: ${{ github.event_name != 'workflow_dispatch' && 'tests/known/v17_wip.txt' || inputs.known }}
       suite_shards: '8'
       fuzz1: '5000:200'
       fuzz2: '350:100'
@@ -67,10 +67,14 @@ jobs:
         id: compare
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BUILD: builds/LuauDecompiler_v16k_wip.luau
+          BUILD: builds/LuauDecompiler_v17_wip.luau
         run: |
           mkdir -p .scratch
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if [[ -z "$(git ls-tree --name-only "$BASE_SHA" -- "$BUILD")" ]]; then
+            echo "No v17 build on the PR base; skipping speed screen." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git show "$BASE_SHA:$BUILD" > .scratch/base.luau
           if [[ "$(sha256sum .scratch/base.luau | cut -d' ' -f1)" == "$(sha256sum "$BUILD" | cut -d' ' -f1)" ]]; then
             echo "build unchanged" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -87,7 +91,7 @@ jobs:
       - name: Screen PR head against its base (informational)
         if: steps.compare.outputs.changed == 'true'
         run: |
-          python tests/cpugate_r1.py .scratch/base.luau builds/LuauDecompiler_v16k_wip.luau \
+          python tests/cpugate_r1.py .scratch/base.luau builds/LuauDecompiler_v17_wip.luau \
             --rounds 15 --aa > .scratch/speed.txt
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
           cat .scratch/speed.txt >> "$GITHUB_STEP_SUMMARY"
