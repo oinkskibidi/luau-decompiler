@@ -998,3 +998,30 @@ A/A: identical build bytes; relative timing differences are noise.
 | locals | O2g0 | 4096 | 2.259 | 2.156 | 2.021 | 2.021 |
 
 </details>
+
+## [Run 50637235232 · attempt 1](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637235232/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `9260118d560a77414ed14677e57216fbc1c19c36` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `9260118d560a77414ed14677e57216fbc1c19c36` (sha256 `d1769e7dec44`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| functions | O1g2 | 4096 | 1.174 | 1.134 | 0.923 | 1.026 | 1.024 | DIFF | PASS  |
+| functions | O2g0 | 4096 | 1.124 | 1.070 | 0.873 | 1.024 | 1.023 | DIFF | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| functions | O1g2 | 256 | 2.019 | 2.035 | 2.041 | 2.041 |
+| functions | O1g2 | 512 | 2.040 | 2.069 | 2.020 | 2.020 |
+| functions | O1g2 | 1024 | 2.084 | 2.033 | 2.272 | 2.454 |
+| functions | O1g2 | 2048 | 2.218 | 2.154 | 2.049 | 2.045 |
+| functions | O1g2 | 4096 | 2.297 | 2.237 | 2.024 | 2.022 |
+| functions | O2g0 | 256 | 2.022 | 2.012 | 2.035 | 2.034 |
+| functions | O2g0 | 512 | 2.053 | 2.082 | 2.017 | 2.017 |
+| functions | O2g0 | 1024 | 2.048 | 2.070 | 2.010 | 2.010 |
+| functions | O2g0 | 2048 | 2.235 | 2.132 | 2.044 | 2.044 |
+| functions | O2g0 | 4096 | 2.126 | 2.067 | 2.022 | 2.022 |
+
+</details>
