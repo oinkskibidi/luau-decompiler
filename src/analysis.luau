@@ -211,9 +211,56 @@ local function encHash(n)
 end
 -- mark stores that belong to a table constructor
 DI_CHUNK = nil -- chunk being decompiled (function names for constructor folding)
+-- A run of nested record literals allocates increasing registers, then fills them
+-- inside out. Each inner scan stops at the very next store (it reads the table
+-- as its value). Leave the outermost scan to handle any subsequent fields.
+local function nestedRecords(p, leaders, first)
+	local code = p.code
+	local last = first
+	local j = code[last.pc + last.size]
+	while j and j.op == OP.DUPTABLE and not j.dead and not leaders[j.pc] and j.a == last.a + 1 do
+		last = j
+		j = code[j.pc + j.size]
+	end
+	-- DUPTABLE occupies one word. Validate the entire run before marking
+	-- anything: an inner field must not read any of the still-open records.
+	if last == first or not j or j.op ~= OP.SETTABLEKS or (j.a >= first.a and j.a <= last.a) then
+		return first.pc
+	end
+	local store = j
+	for pc = last.pc, first.pc + 1, -1 do
+		local i = code[pc]
+		if j.dead or leaders[j.pc] or j.op ~= OP.SETTABLEKS or j.b ~= i.a then
+			return first.pc
+		end
+		local template, key = p.k[i.d], p.k[j.aux]
+		if not template or not template.keys or #template.keys ~= 1 or not key or key.type ~= "string" or not key.value
+			or template.keys[1] ~= j.aux then
+			return first.pc
+		end
+		j = code[j.pc + j.size]
+		if not j or j.dead or leaders[j.pc] or j.op ~= OP.SETTABLEKS or j.a ~= i.a or j.b ~= i.a - 1 then
+			return first.pc
+		end
+	end
+	for pc = last.pc, first.pc + 1, -1 do
+		store.ctor = true
+		code[pc].ctorEnd = store.pc
+		store = code[store.pc + store.size]
+	end
+	return last.pc
+end
+
 local function markConstructors(p, leaders)
+	local nestedEnd = -1
 	for i in eachInsn(p) do
 		if i.op == OP.NEWTABLE or i.op == OP.DUPTABLE then
+			if i.pc <= nestedEnd then
+				continue
+			end
+			if i.op == OP.DUPTABLE and p.code[i.pc + 1] and p.code[i.pc + 1].op == OP.DUPTABLE then
+				nestedEnd = nestedRecords(p, leaders, i)
+			end
 			local r = i.a
 			-- hash entries seen so far (NEWTABLE only): a store from a local register belongs to the constructor
 			-- only while the declared hash size still needs more entries
@@ -402,6 +449,11 @@ local function markConstructors(p, leaders)
 					break
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN) and j.b == r and j.a > r then
 					j.ctor = true
+					-- A computed key can fold to [1] at O1+. Track it even when
+					-- an open SETLIST tail disables overwrite tracking.
+					if op == OP.SETTABLEN and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -413,6 +465,9 @@ local function markConstructors(p, leaders)
 					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETTABLE and j.b == r and j.a > r and j.c > r then
 					j.ctor = true
+					if not regConst[j.c] and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -425,6 +480,10 @@ local function markConstructors(p, leaders)
 					-- key / value read from a local below the table register
 					-- v16k read2: an unfilled DUPTABLE template key fits independently of value register (RD5).
 					j.ctor = true
+					if (op == OP.SETTABLEN or (op == OP.SETTABLE and not regConst[j.c]))
+						and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)

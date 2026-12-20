@@ -619,8 +619,8 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
 				return false
 			end
-			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
-			local tbl = store.ctor and pending[store.b]
+			local store = if ui.op == OP.MOVE then p.code[u + ui.size] else ui
+			local tbl = store and store.ctor and blockOf[store.pc] == blockOf[i.pc] and pending[store.b]
 			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
 				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
 				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
@@ -937,7 +937,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local term = b.term
 		local insns = b.insns
 		if #blocks == 1 and not from and not strictOrder then
-			L:checkCallStack(insns)
+			L:checkInlineStack(insns)
 		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
