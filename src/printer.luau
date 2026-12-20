@@ -1377,6 +1377,7 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
+		frame.hoist = s.hoist
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
 		if n <= consumed then
@@ -2350,12 +2351,102 @@ function Printer:nested(stmts, fctx, out, beforePop)
 	fctx.indent -= 1
 end
 
+-- A write needs the same cell after leaving the construct or starting a new
+-- iteration. A forward store in the same iteration alone does not: repeat
+-- bodies can close their own locals just before the back edge.
+function Printer.captureNeedsHoist(p, s, r, pc)
+	-- Only crossing this loop's own header creates a new iteration of its
+	-- body. An inner loop can update a local of the outer body (R012).
+	local header = s.s
+	if s.t == "fornum" or s.t == "forin" then
+		header += 1
+	end
+	local function store(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		if table.find(writesOf(i), r) then
+			return true
+		end
+		return nil
+	end
+	return flowSearch(p, pc, function(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		local within = false
+		for _, target in i.succ do
+			if target >= s.s and target < s.m and not (s.body and target == header and target <= i.pc) then
+				within = true
+			elseif flowSearch(p, target, store) ~= false then
+				return true
+			end
+		end
+		if not within then return false end
+		return nil
+	end) ~= false
+end
+
+-- CY: a folded initializer can leave a captured register without a printed local.
+-- A later write through the same cell need not have any ordinary def-use edge
+-- across the construct, so hoistInfo alone cannot keep the closure and write together.
+function Printer.captureHoists(s, fctx)
+	local p = fctx.p
+	if fctx.dispatch or not p.refCaptured or not next(p.refCaptured)
+		or type(s.s) ~= "number" or type(s.m) ~= "number" then
+		return s.hoist
+	end
+	local first
+	for r in p.refCaptured do
+		if not fctx:activeVar(r) then
+			first = first or {}
+			first[r] = false
+		end
+	end
+	if not first then return s.hoist end
+	for _, h in s.hoist or EMPTY_LIST do
+		first[h.r] = nil
+	end
+	if not next(first) then return s.hoist end
+	local hoist = s.hoist
+	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
+		local i = p.insns[k]
+		if i.pc >= s.m then break end
+		if i.dead then continue end
+		for _, r in i.writes do
+			if first[r] == false then
+				first[r] = i.pc
+			end
+		end
+		for _, r in refCapsOf(i) or EMPTY_LIST do
+			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
+				if hoist == s.hoist then
+					hoist = table.clone(s.hoist or EMPTY_LIST)
+				end
+				table.insert(hoist, { r = r, pc = first[r] or i.pc })
+				first[r] = nil
+			end
+		end
+	end
+	if hoist ~= s.hoist then
+		table.sort(hoist, function(a, b) return a.r < b.r end)
+	end
+	return hoist
+end
+
 function Printer:hoist(s, fctx, out)
-	if not s.hoist then
+	local hoist = Printer.captureHoists(s, fctx)
+	-- Keep the entry decision while printing this construct. Once the local
+	-- is active, recomputing the list in carriesOut would omit it.
+	local frame = fctx.blockStack and fctx.blockStack[#fctx.blockStack]
+	if frame and frame.stmts[frame.index] == s then
+		frame.hoist = hoist
+	end
+	if not hoist then
 		return
 	end
 	local names = {}
-	for _, h in s.hoist do
+	for _, h in hoist do
 		if not fctx:activeVar(h.r) then
 			-- v16j names: only a debug local that holds the hoisted value (was: any later local of the register)
 			-- v16j fallback: synthetic condition flags have no debug local; retain collision-safe names (regress R047-R053).
@@ -2819,7 +2910,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		-- `elseif` too (`local kind` + `if .. then kind = .. elseif .. then kind = .. else kind = .. end`; style_names
 		-- SN021)
 		local function declaresNothing(st)
-			for _, h in st.hoist or {} do
+			for _, h in Printer.captureHoists(st, fctx) or EMPTY_LIST do
 				if not fctx:activeVar(h.r) then
 					return false
 				end
@@ -3284,8 +3375,7 @@ local function carriesOut(fctx, var, r)
 	end
 	for k = #frames - 1, 1, -1 do
 		local f = frames[k]
-		local st = f.stmts[f.index]
-		for _, h in (st and st.hoist) or EMPTY_LIST do
+		for _, h in f.hoist or EMPTY_LIST do
 			if h.r == r then
 				return true
 			end
