@@ -864,8 +864,9 @@ end
 -- search the control flow from pc on (each instruction once). visit(i) returns true (found: stop), false (this path
 -- ends at i) or nil (go on to i's successors). Result true / false, or nil (unknown) when more than `limit`
 -- instructions would be visited or a path reaches something that is not a live instruction start
-local function flowSearch(p, pc, visit, limit)
-	local seen = {}
+-- Reuse seen only after a false result with the same visitor: true and nil leave paths unexplored.
+local function flowSearch(p, pc, visit, limit, seen)
+	seen = seen or {}
 	local stack = { pc }
 	local n = 0
 	while #stack > 0 do

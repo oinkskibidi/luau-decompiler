@@ -381,6 +381,8 @@ use `concat_calls`, `fields`, `methods`, `comparisons`, `interpolation` or
 `nested_tables`. `upvalues` grows the captures of one closure, `selects`
 repeats vararg selection, and `repeat_break`, `elseif_locals` and `returns`
 grow loops with exits, arms with scoped locals and early returns respectively.
+`nested_captures` grows the number of conditional breaks after a loop capture
+and the length of their shared tail together, keeping nesting depth fixed.
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive

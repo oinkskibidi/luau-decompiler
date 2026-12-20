@@ -16,7 +16,7 @@ from typing import Callable
 
 import pluau
 import stress_r1 as stress
-from harness_r3 import compile_src
+from harness_r3 import compile_src, load_cases
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bundle.luaubc import Chunk
@@ -51,6 +51,19 @@ def dn(n):
 def dv(n):
     names = [f"g{i}" for i in range(n)]
     return "".join(f"{g} = {i}\n" for i, g in enumerate(names)) + "local x = " + " and ".join(names) + "\nprint(x)"
+
+
+def nested_captures(n):
+    # Keep CY's folded initializer but remove its final store: each break
+    # must exhaust the same tail. Separate guards to avoid one long or-chain.
+    path = Path(__file__).parent / "regress.d/0026-capture-lifetime.luau"
+    [(_, source)] = load_cases(path, "CY_loop_capture_after_folded_initializer")
+    marker = "\nend\nacc = {3, 2, 1}\n"
+    assert source.count(marker) == 1, "Expected one final store in CY_loop_capture_after_folded_initializer"
+    loop, suffix = source.split(marker)
+    guards = "G.n += 1\nif G.stop then break end\n" * n
+    tail = "G.n += 1\n" * n
+    return loop + "\n" + guards + "end\n" + tail + suffix
 
 
 def inline(n, seed=0):
@@ -171,6 +184,7 @@ FAMILIES = {
     "elseif_locals": Family(elseif_locals, 32, 512),
     "returns": Family(lambda n: "local x = ...\n" + "".join(
         f"if x == {i} then return {i} end\n" for i in range(n)) + "return -1", 64, 1024),
+    "nested_captures": Family(nested_captures, 64, 1024),
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
 LIMIT = {"linear": 1.3}
