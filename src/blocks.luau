@@ -2,8 +2,8 @@
 -- Blocks + per-block lifting
 ----------------------------------------------------------------------------------------------------
 -- debug locals grouped by register (original order kept within each register)
-local EMPTY_LIST = {}
-local EMPTY_LOCVAR_INDEX = { lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end }
+local EMPTY_LIST = table.freeze({})
+local EMPTY_LOCVAR_INDEX = table.freeze({ lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end })
 -- v16k perf: sorted = true returns the sorted index of register r instead: rec.lvs = r's debug locals ordered by
 -- (startpc, position in the original list), rec.orig[n] = that position, rec.maxEnd[n] = the largest endpc of
 -- lvs[1..n], rec.from(x) = the first n with lvs[n].startpc >= x (#lvs + 1 if none). Built once per register and
@@ -614,7 +614,18 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			return false
 		end
 		if isLocalDef(p, i.pc, r, u) then
-			return false
+			-- O2g2 names an inlined parameter even when its only use is returning
+			-- it straight into a constructor item (sometimes through a MOVE).
+			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
+				return false
+			end
+			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
+			local tbl = store.ctor and pending[store.b]
+			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
+				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
+				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
+				return false
+			end
 		end
 		-- v16j: a write while a debug local of r is live assigns that local (`x = x or 1`, `s = tostring(s)`, `y = x`
 		-- in a swap): an assignment of the source, never a temporary to fold into its only read (style_names
