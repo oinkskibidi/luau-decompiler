@@ -1005,6 +1005,11 @@ local function markConstructors(p, leaders)
 				else
 					key, num = regConst[j.c], regNum[j.c]
 				end
+				-- At O0 even a computed key can become [1] after folding at O1+.
+				-- Keep ambiguous empty locals on the same endpoint as that constructor.
+				if not key and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+					DI_CHUNK.dgVariableKey = true
+				end
 				if key ~= nil then
 					ctorKeys[key] = true
 					-- printed as a record `name = v` (a reserved word counts as one here: refusing a fold is always safe)
@@ -12083,6 +12088,27 @@ function Printer.scalarCtorKey(k)
 		or (k.kind == "number" and k.v == k.v))
 end
 
+-- An explicit [1] is hashed at O0. A single positional field reserves the
+-- input's array slot at every level. SETLIST can run after the other stores
+-- only when none of them could overwrite that slot.
+function Printer.singleArrayField(e)
+	local index
+	for n, it in e.items do
+		if it.positional or it.k.t ~= "k" then
+			return nil
+		elseif it.k.kind ~= "string" then
+			if index or it.k.v ~= 1 or it.v.multret then
+				return nil
+			end
+			index = n
+		end
+	end
+	if index and encodedHashSize(#e.items - 1) == e.ntB then
+		return index
+	end
+	return nil
+end
+
 -- v16k read2: a split prefix may reserve its first following store's key only before any
 -- observable use. Stay within the straight-line block and exclude shared by-reference locals (R5).
 function Printer:seedConstructors(stmts, p)
@@ -12438,6 +12464,7 @@ function Printer:expr(e, fctx, ctxPrec)
 		end
 		-- v16k read2: NEWTABLE inserts keys sequentially, unlike a prepopulated DUPTABLE (Y).
 		local keepNewTable = e.ntB and e.ntB > 0 and e.ntAux == 0 and recordsOnly
+		local arrayField = intKeys and e.ntAux == 1 and e.ntB > 0 and Printer.singleArrayField(e)
 		local seedKey = seedAt and e.items[seedAt].k or e.seedKey
 		-- v16k read2: without a real prefix store or a proven unobserved first-store seed,
 		-- retain the predecessor's empty-literal layout. Reads, captures, branches and
@@ -12543,7 +12570,7 @@ function Printer:expr(e, fctx, ctxPrec)
 				reserveKey()
 			end
 			local vs = self:expr(it.v, fctx, 0)
-			if it.positional then
+			if it.positional or n == arrayField then
 				-- v16k fix_wx: constructor tails must also retain the bytecode's result truncation.
 				if n == #items and (it.v.t == "call" or it.v.t == "vararg") and not it.v.multret then
 					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
@@ -15314,7 +15341,11 @@ function Printer:assign(s, fctx, out)
 		if not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0 and not tbl.dgBare then
 			local p = fctx.p
 			local i = s.pc and p.code[s.pc]
-			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+			-- Stripped O0 cannot distinguish one local from a split declaration.
+			-- Both accept the input's unpredicted size unless a keyed constructor
+			-- elsewhere may follow the target level instead (R19).
+			if (not p.locvars and not self.chunk.dgVariableKey) or optimizedInput(self.chunk)
+				or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
 				str = "(" .. str .. ")"
 			end
 		end

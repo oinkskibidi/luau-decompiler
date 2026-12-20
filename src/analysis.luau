@@ -300,6 +300,11 @@ local function markConstructors(p, leaders)
 				else
 					key, num = regConst[j.c], regNum[j.c]
 				end
+				-- At O0 even a computed key can become [1] after folding at O1+.
+				-- Keep ambiguous empty locals on the same endpoint as that constructor.
+				if not key and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+					DI_CHUNK.dgVariableKey = true
+				end
 				if key ~= nil then
 					ctorKeys[key] = true
 					-- printed as a record `name = v` (a reserved word counts as one here: refusing a fold is always safe)
