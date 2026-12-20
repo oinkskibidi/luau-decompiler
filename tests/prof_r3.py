@@ -58,15 +58,27 @@ if wrapped then
 else
     times = DEC._profile(true)
 end
+local failures, firstFailure = 0, nil
 collectgarbage("collect")
 local start = os.clock()
-for i = 1, #chunks do DEC.decompile(chunks[i], {header = false}) end
+for i = 1, #chunks do
+    local ok, source, detail = pcall(DEC.decompile, chunks[i], {header = false})
+    if not ok or type(source) ~= "string" then
+        failures += 1
+        if not firstFailure then
+            firstFailure = "chunk " .. i .. ": " .. tostring(detail or source)
+        end
+    end
+end
 local total = os.clock() - start
 if not wrapped then
     DEC._profile(false)
     local rest = total
     for _, v in times do rest -= v end
     times["print+rest"] = rest
+end
+if failures > 0 then
+    error(string.format("%d/%d decompiles failed; first failure at %s", failures, #chunks, firstFailure))
 end
 local rows = {}
 for name, value in times do
@@ -112,7 +124,10 @@ def profile(sources, corpus, reps, wrapped):
     for name in names:
         changes, noise = [], []
         for a, b, c in zip(*samples):
-            scale = 200 / (sum(t for t, _ in a.values()) + sum(t for t, _ in b.values()))
+            total = sum(t for t, _ in a.values()) + sum(t for t, _ in b.values())
+            if total <= 0:
+                raise ValueError("cannot scale profile: non-positive combined base time")
+            scale = 200 / total
             x, y, z = (r.get(name, (0, 0))[0] for r in (a, b, c))
             changes.append((z - (x + y) / 2) * scale)
             noise.append((y - x) * scale)
@@ -128,7 +143,7 @@ def main():
     parser.add_argument("base", type=Path)
     parser.add_argument("candidate", type=Path, nargs="?")
     parser.add_argument("--reps", type=int, default=5)
-    parser.add_argument("--frozen", type=Path, default=Path(__file__).parent / "frozen/v16j3_suite")
+    parser.add_argument("--frozen", type=Path, default=Path(__file__).resolve().parent / "frozen/v16j3_suite")
     parser.add_argument("--fuzz", type=int, default=40)
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:

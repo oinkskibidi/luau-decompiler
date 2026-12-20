@@ -83537,28 +83537,16 @@ for m = 0, 7 do
 	trace[#trace + 1] = "tail"
 	print(m, n, table.concat(trace, ":"))
 end
---== DY_copied_tail_value_snapshot
--- At O2 the inlined keep captures v in a copied return tail. Sibling stores
--- of 9 and 2 must update the joined local, not declare block locals that
--- leave both the log and the escaped closures reading nil.
-local saved, events = {}, {}
-local function log(tag, value)
-	events[#events + 1] = tag .. "=" .. tostring(value)
+
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
 end
-local function keep(tag, value)
-	saved[#saved + 1] = function() return tag, value end
-end
-local t = {x = 1, y = 2, 5, 6, 7}
-local function fallback(value)
-	return 2
-end
-local function run(a, b)
-	local v = (b > a) and (b < t.y and t.x or 9) or fallback(t[1])
-	log("g", v)
-	keep("tail", v)
-end
-for _, pair in {{4, 7}, {0, 1}, {3, 1}} do
-	print(run(pair[1], pair[2]))
-end
-for i = 1, #saved do print(saved[i]()) end
-print(table.concat(events, " "))

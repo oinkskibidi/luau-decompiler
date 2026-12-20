@@ -201,7 +201,12 @@ def roblox_encode(bc, offs):
 
 
 def load_cases(path, filt=None):
-    parts = re.split(r"^--== (.+)$", open(path).read(), flags=re.M)
+    with open(path) as f:
+        return parse_cases(f.read(), filt)
+
+
+def parse_cases(text, filt=None):
+    parts = re.split(r"^--== (.+)$", text, flags=re.M)
     out = []
     for k in range(1, len(parts), 2):
         name = parts[k].strip()
