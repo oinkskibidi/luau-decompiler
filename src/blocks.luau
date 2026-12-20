@@ -572,7 +572,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 	p.blocks, p.blockAt, p.blockOf = blocks, blockAt, blockOf
 
-	local function inlinable(i, r)
+	local function inlinable(i, r, pending)
 		-- v16j: even a single use inside a collapsed value region must not absorb a closure referenced
 		-- by another function (regress R3B_B1a_deinlined_outer_local_function_not_declared)
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
@@ -637,10 +637,25 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				end
 			end
 			if cp and cp.debugname then
+				-- A NEWTABLE prefix made entirely of named functions needs one separate binding.
+				if p.ctorSkip and p.ctorSkip[ui.pc] then
+					return false
+				end
 				-- v16: `function name()` / `function t.name()`: the only use stores it under its own name
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.ctor and ui.c ~= r then
+					-- DK: only a literal record field names the closure. Check this lift's actual pending
+					-- operands (including capture and order-retry refusals), not just the key's definition.
+					local tbl, key = pending[ui.b], pending[ui.c]
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					if tbl and tbl.e.t == "table" and not tbl.ctorBuf and key and ki and key.pc == ki.pc
+						and (ki.op == OP.LOADK or ki.op == OP.LOADKX) and key.e.t == "k" and isIdent(key.e.v)
+						and ui.pc == i.pc + i.size + cp.nups then
+						kname = key.e.v
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals
@@ -894,7 +909,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if captureOpenAt(r, i.pc) or (anyNoInline and noInline[i.pc .. ":" .. r]) then
 				return false
 			end
-			return inlinable(i, r)
+			return inlinable(i, r, L.pending)
 		end
 		-- v16k read2: preserve a complete constructor on the first order retry (N). It has no
 		-- allocation-time seq: only its children point to it. Internal violations still retry a

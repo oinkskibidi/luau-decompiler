@@ -452,7 +452,22 @@ function Printer:expr(e, fctx, ctxPrec)
 				x = x.parent
 			end
 		end
-		if v and table.find(c.scopes, v.scope) and not hidden then
+		-- v16k read1 (DK2): nor may the owner itself have declared the name again after v (Printer:assign keeps a named
+		-- function's debug name for a new local of the same register: FuncCtx:canShadow with reg)
+		local at = v and not hidden and table.find(c.scopes, v.scope)
+		if at and (c.counts[v.name] or 0) > 1 then
+			local after = false
+			for n = at, #c.scopes do
+				for _, w in c.scopes[n].list or EMPTY_LIST do
+					if w == v then
+						after = true
+					elseif w.name == v.name and (after or n > at) then
+						hidden = true
+					end
+				end
+			end
+		end
+		if at and not hidden then
 			v.lastUse = c.seq
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
 			return v.name
@@ -711,6 +726,30 @@ function Printer:expr(e, fctx, ctxPrec)
 		if #items == 0 and pad == 0 and hpad == 0 then
 			return "{}"
 		end
+		-- DK: a bracketed field forces sequential NEWTABLE insertion, but also removes a
+		-- function's debug name. Padding or more than 32 fields already rule out DUPTABLE.
+		local bracket
+		if keepNewTable and hpad == 0 and #items <= 32 then
+			for n, it in items do
+				if it.v.t ~= "closure" or self.chunk.protos[it.v.proto].debugname ~= it.k.v then
+					bracket = n
+					break
+				end
+			end
+			if not bracket then
+				-- Every field needs its name. Retry with the first closure bound to a local.
+				local pc = items[1].v.ctorStore
+				if pc then
+					local skip = self.chunk.ctorSkip
+					skip[fctx.p.id] = skip[fctx.p.id] or {}
+					if not skip[fctx.p.id][pc] then
+						skip[fctx.p.id][pc] = true
+						self.retryCtor = true
+					end
+				end
+				bracket = 1
+			end
+		end
 		local out = {}
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
@@ -737,7 +776,7 @@ function Printer:expr(e, fctx, ctxPrec)
 					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
 				end
 				table.insert(out, vs)
-			elseif not (keepNewTable and n == 1) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
+			elseif n ~= bracket and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
 				-- v16k read1 (CP): `name = function` names the function name; an anonymous one keeps `["name"] =`, which
 				-- names nothing (`t.b = function` absorbed into the constructor at -O1+)
 				and not (it.v.t == "closure" and not self:namedDef(self.chunk.protos[it.v.proto], it.k.v)) then
@@ -1151,24 +1190,40 @@ function Printer:functionBody(p, fctx)
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
-		local flat = {}
-		local function walk(list)
+		local flat, lastStore, uncertainStore = {}, {}, {}
+		local function walk(list, loop)
 			for _, st in list do
 				table.insert(flat, st)
+				if st.t == "assign" then
+					for _, target in st.targets do
+						if target.t == "index" and target.obj.r ~= nil then
+							local r = target.obj.r
+							lastStore[r] = #flat
+							-- A loop index may predict a range. The padding scan also
+							-- skips parallel assignments and non-register receivers.
+							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+								uncertainStore[r] = #flat
+							end
+						end
+					end
+				end
 				for _, k in { "thenB", "elseB", "body" } do
 					if type(st[k]) == "table" then
-						walk(st[k])
+						walk(st[k], loop or st.t == "fornum" or st.t == "forin")
 					end
 				end
 			end
 		end
 		walk(stmts)
+		local captured
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
-			-- initializer. A local/shadowed/dynamic callee does not establish that identity (RD7).
+			-- initializer. Only trust imports for sized tables (RD7). For an unsized
+			-- argument we also need to know if the emitted syntax could enable prediction.
 			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-				and tv.fn.import and not ENV_DYNAMIC and #tv.args == 2 and tv.args[1].t == "table" then
+				and #tv.args == 2 and tv.args[1].t == "table"
+				and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
 				tv = tv.args[1]
 			end
 			if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
@@ -1180,6 +1235,18 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local nk = 0
+				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+				-- TableShape also visits nested functions. A capture by value or
+				-- reference makes this register's local-only count inconclusive.
+				if unsized and not captured then
+					captured = {}
+					for _, i in p.origCode or p.code do
+						if i.op == OP.CAPTURE and i.a ~= 2 then
+							captured[i.b] = true
+						end
+					end
+				end
+				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -1189,6 +1256,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 					if stop then
+						-- A register write need not end the printed local's lifetime.
+						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
 					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -1208,6 +1277,11 @@ function Printer:functionBody(p, fctx)
 					na += 1
 				end
 				tv.predHash, tv.predArr = nk, na
+				if unsized then
+					-- One hash node has no collision chain. Even one array slot
+					-- changes the sizearray+1 rehash trigger for a write to t[2].
+					tv.dgBare = not incomplete and na == 0 and nk <= 1
+				end
 			end
 		end
 	end
@@ -3176,6 +3250,40 @@ local function carriesOut(fctx, var, r)
 	return false
 end
 
+-- DG: only optimized bytecode tells us that a zero-sized NEWTABLE was not
+-- predicted. At O0 even a single local has zero operands. In particular R19's
+-- folded key and its second table must both follow the target optimization.
+-- Use positive evidence, not the absence of imports or integer literals.
+local optimizedOps = {}
+for _, name in { "GETIMPORT", "GETTABLEN", "SETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK", "POWK", "IDIVK",
+	"ANDK", "ORK", "SUBRK", "DIVRK", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FASTCALL", "FASTCALL1",
+	"FASTCALL2", "FASTCALL2K", "FASTCALL3", "FORGPREP_NEXT", "FORGPREP_INEXT", "DUPCLOSURE" } do
+	optimizedOps[OP[name]] = true
+end
+
+local function optimizedInput(chunk)
+	if chunk.dgOptimized ~= nil then
+		return chunk.dgOptimized
+	end
+	for _, p in chunk.protos do
+		local code = p.origCode or p.code
+		for _, i in code do
+			local optimized = optimizedOps[i.op]
+			if i.op == OP.LOADN then
+				-- O0 also emits LOADN 1 for a numeric for's default step.
+				local nextOp = code[i.pc + i.size]
+				optimized = not (i.d == 1 and nextOp and nextOp.op == OP.FORNPREP and nextOp.a == i.a - 1)
+			end
+			if optimized then
+				chunk.dgOptimized = true
+				return true
+			end
+		end
+	end
+	chunk.dgOptimized = false
+	return false
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -3341,7 +3449,12 @@ function Printer:assign(s, fctx, out)
 			end
 			local p = self.chunk.protos[v.proto]
 			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			name = fctx:uniqueName(name or "fn", name == nil)
+			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
+			-- only when the declaration cannot hide a binding still needed by the body or later code.
+			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
+				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
+				name = fctx:uniqueName(name or "fn", name == nil)
+			end
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
 			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
@@ -3412,6 +3525,21 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local str = self:expr(v, fctx, 0)
+		-- TableShape counts later stores only for a single bare initializer.
+		-- Group the RHS rather than rejoining unrelated locals or changing scope.
+		-- functionBody records prediction on the table, including setmetatable's
+		-- first argument. At O0 a shared debug start proves either local order.
+		local tbl = v
+		if v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable" and #v.args == 2 then
+			tbl = v.args[1]
+		end
+		if not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0 and not tbl.dgBare then
+			local p = fctx.p
+			local i = s.pc and p.code[s.pc]
+			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				str = "(" .. str .. ")"
+			end
+		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)

@@ -42,7 +42,7 @@
 	        converging condition exits keep their effects and skip only dead code / bare jumps (regress RF09-RF11)
 ]]
 
-local Decompiler = {} --[[shared: names several modules assign; see src/README.md]] local ASSIGNS_LOCAL, CLOSURE_WRITTEN, CUR_BLOCK, DI_CHUNK, ENV_DYNAMIC, MENTIONS_REG, REF_CAPTURED, REJOIN_CTORS, encodedHashSize, parseAuto, simplify
+local Decompiler = {} --[[shared: names several modules assign; see src/README.md]] local ASSIGNS_LOCAL, CLOSURE_WRITTEN, CUR_BLOCK, DI_CHUNK, ENV_DYNAMIC, MENTIONS_REG, REF_CAPTURED, REJOIN_CTORS, encodedHashSize, isIdent, parseAuto, simplify
 
 do (function(...) ----------------------------------------------------------------------------------------------------
 -- Opcodes
@@ -4161,6 +4161,10 @@ function Lifter:lift1(i)
 		if pend and pend.e.t == "table" then
 			local key = stmtKey(p, op, i, self)
 			local v = self:get(A)
+			if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
+				-- The printer may need this store kept separate to preserve NEWTABLE allocation.
+				v.ctorStore = i.pc
+			end
 			if pend.ctorBuf then
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
@@ -8463,7 +8467,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 	p.blocks, p.blockAt, p.blockOf = blocks, blockAt, blockOf
 
-	local function inlinable(i, r)
+	local function inlinable(i, r, pending)
 		-- v16j: even a single use inside a collapsed value region must not absorb a closure referenced
 		-- by another function (regress R3B_B1a_deinlined_outer_local_function_not_declared)
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
@@ -8528,10 +8532,25 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				end
 			end
 			if cp and cp.debugname then
+				-- A NEWTABLE prefix made entirely of named functions needs one separate binding.
+				if p.ctorSkip and p.ctorSkip[ui.pc] then
+					return false
+				end
 				-- v16: `function name()` / `function t.name()`: the only use stores it under its own name
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.ctor and ui.c ~= r then
+					-- DK: only a literal record field names the closure. Check this lift's actual pending
+					-- operands (including capture and order-retry refusals), not just the key's definition.
+					local tbl, key = pending[ui.b], pending[ui.c]
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					if tbl and tbl.e.t == "table" and not tbl.ctorBuf and key and ki and key.pc == ki.pc
+						and (ki.op == OP.LOADK or ki.op == OP.LOADKX) and key.e.t == "k" and isIdent(key.e.v)
+						and ui.pc == i.pc + i.size + cp.nups then
+						kname = key.e.v
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals
@@ -8785,7 +8804,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if captureOpenAt(r, i.pc) or (anyNoInline and noInline[i.pc .. ":" .. r]) then
 				return false
 			end
-			return inlinable(i, r)
+			return inlinable(i, r, L.pending)
 		end
 		-- v16k read2: preserve a complete constructor on the first order retry (N). It has no
 		-- allocation-time seq: only its children point to it. Internal violations still retry a
@@ -10967,7 +10986,7 @@ end
 -- Printer:expr "outerlocal" (review R1, R2)
 local AVOID = { continue = true, export = true, type = true, typeof = true }
 
-local function isIdent(s)
+isIdent = function(s)
 	-- v16j: identifiers are ASCII only (regress R061)
 	return type(s) == "string" and string.match(s, "^[A-Za-z_][A-Za-z0-9_]*$") ~= nil and not RESERVED[s]
 end
@@ -11224,9 +11243,30 @@ end
 -- its upvalues (upNames, which also carry every capture of its nested closures) and, for calls the de-inliner
 -- restored, by the name of an enclosing closure variable (Printer:expr "outerlocal"); globals are printed by name.
 -- Used for `argN` parameters without a debug name (RD14: `local function inner(arg12)` inside `outer(arg1, arg2)`)
-function FuncCtx:canShadow(name)
-	if not isIdent(name) or AVOID[name] or self.printer.globals[name] or (self.counts[name] or 0) > 0 then
+-- DK2: for a function's exact debug name, reg is the register being redeclared. Contextual keywords are legal
+-- here. Earlier names must be replaced by this declaration or already hidden from lookup; reject unlisted aliases.
+function FuncCtx:canShadow(name, debugName, reg)
+	if not isIdent(name) or (AVOID[name] and not debugName) or self.printer.globals[name] then
 		return false
+	end
+	local count = self.counts[name] or 0
+	if count > 0 then
+		if not reg then
+			return false
+		end
+		for _, sc in self.scopes do
+			for _, v in sc.list or EMPTY_LIST do
+				if v.name == name then
+					if v.r == nil or (v.r ~= reg and self:lookup(v.r) == v) then
+						return false
+					end
+					count -= 1
+				end
+			end
+		end
+		if count ~= 0 then
+			return false
+		end
 	end
 	for _, u in self.upNames do
 		if u == name then
@@ -11376,7 +11416,7 @@ end
 -- lead rule 2026-11-03)
 do
 	local MULTI_STOP = {}
-	function FuncCtx.multiLocalStart(p, r, from)
+	function FuncCtx.multiLocalStart(p, r, from, anyPosition)
 		if not next(MULTI_STOP) then
 			for _, n in { "JUMPBACK", "FORNPREP", "FORNLOOP", "FORGLOOP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT",
 				"RETURN", "CLOSEUPVALS" } do
@@ -11400,7 +11440,7 @@ do
 				for _, reg in at do
 					if reg == r then
 						mine = true
-					elseif reg > r then
+					elseif reg > r or anyPosition then
 						above = true
 					end
 				end
@@ -12072,7 +12112,22 @@ function Printer:expr(e, fctx, ctxPrec)
 				x = x.parent
 			end
 		end
-		if v and table.find(c.scopes, v.scope) and not hidden then
+		-- v16k read1 (DK2): nor may the owner itself have declared the name again after v (Printer:assign keeps a named
+		-- function's debug name for a new local of the same register: FuncCtx:canShadow with reg)
+		local at = v and not hidden and table.find(c.scopes, v.scope)
+		if at and (c.counts[v.name] or 0) > 1 then
+			local after = false
+			for n = at, #c.scopes do
+				for _, w in c.scopes[n].list or EMPTY_LIST do
+					if w == v then
+						after = true
+					elseif w.name == v.name and (after or n > at) then
+						hidden = true
+					end
+				end
+			end
+		end
+		if at and not hidden then
 			v.lastUse = c.seq
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
 			return v.name
@@ -12331,6 +12386,30 @@ function Printer:expr(e, fctx, ctxPrec)
 		if #items == 0 and pad == 0 and hpad == 0 then
 			return "{}"
 		end
+		-- DK: a bracketed field forces sequential NEWTABLE insertion, but also removes a
+		-- function's debug name. Padding or more than 32 fields already rule out DUPTABLE.
+		local bracket
+		if keepNewTable and hpad == 0 and #items <= 32 then
+			for n, it in items do
+				if it.v.t ~= "closure" or self.chunk.protos[it.v.proto].debugname ~= it.k.v then
+					bracket = n
+					break
+				end
+			end
+			if not bracket then
+				-- Every field needs its name. Retry with the first closure bound to a local.
+				local pc = items[1].v.ctorStore
+				if pc then
+					local skip = self.chunk.ctorSkip
+					skip[fctx.p.id] = skip[fctx.p.id] or {}
+					if not skip[fctx.p.id][pc] then
+						skip[fctx.p.id][pc] = true
+						self.retryCtor = true
+					end
+				end
+				bracket = 1
+			end
+		end
 		local out = {}
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
@@ -12357,7 +12436,7 @@ function Printer:expr(e, fctx, ctxPrec)
 					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
 				end
 				table.insert(out, vs)
-			elseif not (keepNewTable and n == 1) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
+			elseif n ~= bracket and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
 				-- v16k read1 (CP): `name = function` names the function name; an anonymous one keeps `["name"] =`, which
 				-- names nothing (`t.b = function` absorbed into the constructor at -O1+)
 				and not (it.v.t == "closure" and not self:namedDef(self.chunk.protos[it.v.proto], it.k.v)) then
@@ -12771,24 +12850,40 @@ function Printer:functionBody(p, fctx)
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
-		local flat = {}
-		local function walk(list)
+		local flat, lastStore, uncertainStore = {}, {}, {}
+		local function walk(list, loop)
 			for _, st in list do
 				table.insert(flat, st)
+				if st.t == "assign" then
+					for _, target in st.targets do
+						if target.t == "index" and target.obj.r ~= nil then
+							local r = target.obj.r
+							lastStore[r] = #flat
+							-- A loop index may predict a range. The padding scan also
+							-- skips parallel assignments and non-register receivers.
+							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+								uncertainStore[r] = #flat
+							end
+						end
+					end
+				end
 				for _, k in { "thenB", "elseB", "body" } do
 					if type(st[k]) == "table" then
-						walk(st[k])
+						walk(st[k], loop or st.t == "fornum" or st.t == "forin")
 					end
 				end
 			end
 		end
 		walk(stmts)
+		local captured
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
-			-- initializer. A local/shadowed/dynamic callee does not establish that identity (RD7).
+			-- initializer. Only trust imports for sized tables (RD7). For an unsized
+			-- argument we also need to know if the emitted syntax could enable prediction.
 			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-				and tv.fn.import and not ENV_DYNAMIC and #tv.args == 2 and tv.args[1].t == "table" then
+				and #tv.args == 2 and tv.args[1].t == "table"
+				and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
 				tv = tv.args[1]
 			end
 			if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
@@ -12800,6 +12895,18 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local nk = 0
+				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+				-- TableShape also visits nested functions. A capture by value or
+				-- reference makes this register's local-only count inconclusive.
+				if unsized and not captured then
+					captured = {}
+					for _, i in p.origCode or p.code do
+						if i.op == OP.CAPTURE and i.a ~= 2 then
+							captured[i.b] = true
+						end
+					end
+				end
+				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -12809,6 +12916,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 					if stop then
+						-- A register write need not end the printed local's lifetime.
+						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
 					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -12828,6 +12937,11 @@ function Printer:functionBody(p, fctx)
 					na += 1
 				end
 				tv.predHash, tv.predArr = nk, na
+				if unsized then
+					-- One hash node has no collision chain. Even one array slot
+					-- changes the sizearray+1 rehash trigger for a write to t[2].
+					tv.dgBare = not incomplete and na == 0 and nk <= 1
+				end
 			end
 		end
 	end
@@ -14796,6 +14910,40 @@ local function carriesOut(fctx, var, r)
 	return false
 end
 
+-- DG: only optimized bytecode tells us that a zero-sized NEWTABLE was not
+-- predicted. At O0 even a single local has zero operands. In particular R19's
+-- folded key and its second table must both follow the target optimization.
+-- Use positive evidence, not the absence of imports or integer literals.
+local optimizedOps = {}
+for _, name in { "GETIMPORT", "GETTABLEN", "SETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK", "POWK", "IDIVK",
+	"ANDK", "ORK", "SUBRK", "DIVRK", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FASTCALL", "FASTCALL1",
+	"FASTCALL2", "FASTCALL2K", "FASTCALL3", "FORGPREP_NEXT", "FORGPREP_INEXT", "DUPCLOSURE" } do
+	optimizedOps[OP[name]] = true
+end
+
+local function optimizedInput(chunk)
+	if chunk.dgOptimized ~= nil then
+		return chunk.dgOptimized
+	end
+	for _, p in chunk.protos do
+		local code = p.origCode or p.code
+		for _, i in code do
+			local optimized = optimizedOps[i.op]
+			if i.op == OP.LOADN then
+				-- O0 also emits LOADN 1 for a numeric for's default step.
+				local nextOp = code[i.pc + i.size]
+				optimized = not (i.d == 1 and nextOp and nextOp.op == OP.FORNPREP and nextOp.a == i.a - 1)
+			end
+			if optimized then
+				chunk.dgOptimized = true
+				return true
+			end
+		end
+	end
+	chunk.dgOptimized = false
+	return false
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -14961,7 +15109,12 @@ function Printer:assign(s, fctx, out)
 			end
 			local p = self.chunk.protos[v.proto]
 			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			name = fctx:uniqueName(name or "fn", name == nil)
+			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
+			-- only when the declaration cannot hide a binding still needed by the body or later code.
+			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
+				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
+				name = fctx:uniqueName(name or "fn", name == nil)
+			end
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
 			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
@@ -15032,6 +15185,21 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local str = self:expr(v, fctx, 0)
+		-- TableShape counts later stores only for a single bare initializer.
+		-- Group the RHS rather than rejoining unrelated locals or changing scope.
+		-- functionBody records prediction on the table, including setmetatable's
+		-- first argument. At O0 a shared debug start proves either local order.
+		local tbl = v
+		if v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable" and #v.args == 2 then
+			tbl = v.args[1]
+		end
+		if not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0 and not tbl.dgBare then
+			local p = fctx.p
+			local i = s.pc and p.code[s.pc]
+			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				str = "(" .. str .. ")"
+			end
+		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
@@ -17664,7 +17832,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 					end
 				end
 				if loops then
-					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table" } do
+					-- DK2: exact function names may otherwise shadow type / typeof in dispatch loop checks.
+					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table",
+						"type", "typeof" } do
 						printer.globals[n] = true
 					end
 					break
@@ -17999,7 +18169,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 			roots[n] = name and string.match(name, "^[^.]+")
 		end
-		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName) then
+		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName, true) then
 			djName = nil
 		end
 	end
