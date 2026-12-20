@@ -29,6 +29,33 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare held guard results with earlier builds
+        run: |
+          PYTHONPATH=tests python - <<'PY' > guards.txt
+          import harness_r3 as h
+          cases = [(n,s) for n,s in h.load_cases("tests/regress.luau") if n.startswith(("G04_if_", "G05_ifelse_", "G06_elseif_", "G07_return_", "G11_while_", "G14_if_", "G15_if_", "DLR", "DL_", "R4A_NEW23", "RV_AOD_PRNL_142"))]
+          for k in range(55,77):
+              path = f"builds/chain/k{k}.luau" if k<=75 else "builds/LuauDecompiler_v17_wip.luau"
+              d = h.Decompiler(path)
+              forced = h.Decompiler(path, ", forceDispatch=true")
+              for name,src in cases:
+                  if name.startswith("G"):
+                      if k not in (55,66,67,75,76): continue
+                      print(k,name,[f"O{o}g{g}" for o,g in h.CONFIGS if "state machine" in d.decompile(h.compile_src(src,o,g))[1]])
+                      continue
+                  for mode,dec in (("normal",d),("forced",forced)):
+                      failures = []
+                      for o,g in h.CONFIGS:
+                          st,det,text = h.check(dec,src,o,g)
+                          if st != "pass":
+                              failures.append(f"O{o}g{g}:{st}")
+                              if k==76 and len(failures)==1: print(name,mode,det,text[:2000] if text else "")
+                      print(k,name,mode,failures)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: held-guards
+          path: guards.txt
       - name: Rebuild and report module budgets
         run: |
           mkdir -p .scratch
