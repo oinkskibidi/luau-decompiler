@@ -98,7 +98,8 @@ class WorkflowTools(unittest.TestCase):
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
 
     def test_r5_reference(self):
-        seeds = range(5 * len(fuzz_r5.FAMILIES))
+        tuned = fuzz_r5.TUNED_START
+        seeds = [*range(5 * len(fuzz_r5.FAMILIES)), *range(tuned, tuned + 8 * len(fuzz_r5.TUNED))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r5", seed)
             self.assertEqual(src, fuzz_r5.gen(seed))
