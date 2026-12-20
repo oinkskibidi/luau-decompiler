@@ -452,7 +452,22 @@ function Printer:expr(e, fctx, ctxPrec)
 				x = x.parent
 			end
 		end
-		if v and table.find(c.scopes, v.scope) and not hidden then
+		-- v16k read1 (DK2): nor may the owner itself have declared the name again after v (Printer:assign keeps a named
+		-- function's debug name for a new local of the same register: FuncCtx:canShadow with reg)
+		local at = v and not hidden and table.find(c.scopes, v.scope)
+		if at and (c.counts[v.name] or 0) > 1 then
+			local after = false
+			for n = at, #c.scopes do
+				for _, w in c.scopes[n].list or EMPTY_LIST do
+					if w == v then
+						after = true
+					elseif w.name == v.name and (after or n > at) then
+						hidden = true
+					end
+				end
+			end
+		end
+		if at and not hidden then
 			v.lastUse = c.seq
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
 			return v.name
@@ -711,6 +726,30 @@ function Printer:expr(e, fctx, ctxPrec)
 		if #items == 0 and pad == 0 and hpad == 0 then
 			return "{}"
 		end
+		-- DK: a bracketed field forces sequential NEWTABLE insertion, but also removes a
+		-- function's debug name. Padding or more than 32 fields already rule out DUPTABLE.
+		local bracket
+		if keepNewTable and hpad == 0 and #items <= 32 then
+			for n, it in items do
+				if it.v.t ~= "closure" or self.chunk.protos[it.v.proto].debugname ~= it.k.v then
+					bracket = n
+					break
+				end
+			end
+			if not bracket then
+				-- Every field needs its name. Retry with the first closure bound to a local.
+				local pc = items[1].v.ctorStore
+				if pc then
+					local skip = self.chunk.ctorSkip
+					skip[fctx.p.id] = skip[fctx.p.id] or {}
+					if not skip[fctx.p.id][pc] then
+						skip[fctx.p.id][pc] = true
+						self.retryCtor = true
+					end
+				end
+				bracket = 1
+			end
+		end
 		local out = {}
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
@@ -737,7 +776,7 @@ function Printer:expr(e, fctx, ctxPrec)
 					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
 				end
 				table.insert(out, vs)
-			elseif not (keepNewTable and n == 1) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
+			elseif n ~= bracket and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
 				-- v16k read1 (CP): `name = function` names the function name; an anonymous one keeps `["name"] =`, which
 				-- names nothing (`t.b = function` absorbed into the constructor at -O1+)
 				and not (it.v.t == "closure" and not self:namedDef(self.chunk.protos[it.v.proto], it.k.v)) then
@@ -3403,7 +3442,12 @@ function Printer:assign(s, fctx, out)
 			end
 			local p = self.chunk.protos[v.proto]
 			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			name = fctx:uniqueName(name or "fn", name == nil)
+			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
+			-- only when the declaration cannot hide a binding still needed by the body or later code.
+			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
+				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
+				name = fctx:uniqueName(name or "fn", name == nil)
+			end
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
 			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)

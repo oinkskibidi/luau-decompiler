@@ -1670,6 +1670,10 @@ function Lifter:lift1(i)
 		if pend and pend.e.t == "table" then
 			local key = stmtKey(p, op, i, self)
 			local v = self:get(A)
+			if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
+				-- The printer may need this store kept separate to preserve NEWTABLE allocation.
+				v.ctorStore = i.pc
+			end
 			if pend.ctorBuf then
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
