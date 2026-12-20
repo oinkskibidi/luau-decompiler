@@ -2904,3 +2904,45 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | upvalues | O2g0 | 192 | 2.271 | 1.957 | 2.494 | 2.153 |
 
 </details>
+
+## [Run 50677239193 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50677239193/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `6d4f3133e9d464c0bc82abde6b2841bbeb47405d` (sha256 `9f81ae725d84`)
+- Candidate: `b26cb6d1302bb45a44a90927fcd0169f390eae02:builds/LuauDecompiler_v17_wip.luau` @ `b26cb6d1302bb45a44a90927fcd0169f390eae02` (sha256 `48fdb316ab0e`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| nested_tables #160 | O1g2 | 24 | 4.196 | 0.547 | 0.005 | 1.144 | 0.843 | DIFF | XPASS  |
+| nested_tables #160 | O2g0 | 24 | 4.217 | 0.609 | 0.005 | 1.215 | 0.922 | DIFF | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| nested_tables | O1g2 | 12 | 1.776 | 1.336 | 1.654 | 1.747 |
+| nested_tables | O1g2 | 24 | 189.142 | 1.598 | 2.953 | 1.841 |
+| nested_tables | O2g0 | 12 | 1.907 | 1.428 | 1.739 | 1.873 |
+| nested_tables | O2g0 | 24 | 181.277 | 1.630 | 3.100 | 1.917 |
+
+</details>
+
+## [Run 50677251359 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50677251359/attempts/1)
+
+- Base: `f354d0c87e96b24cfdb0153ae4dd397c4148793a:builds/LuauDecompiler_v17_wip.luau` @ `f354d0c87e96b24cfdb0153ae4dd397c4148793a` (sha256 `82ac4271431e`)
+- Candidate: `b26cb6d1302bb45a44a90927fcd0169f390eae02:builds/LuauDecompiler_v17_wip.luau` @ `b26cb6d1302bb45a44a90927fcd0169f390eae02` (sha256 `48fdb316ab0e`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| nested_tables #160 | O1g2 | 24 | 1.264 | 0.592 | 0.298 | 1.321 | 0.843 | DIFF | XPASS  |
+| nested_tables #160 | O2g0 | 24 | 1.325 | 0.595 | 0.285 | 1.417 | 0.922 | DIFF | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| nested_tables | O1g2 | 12 | 2.056 | 1.456 | 1.904 | 1.747 |
+| nested_tables | O1g2 | 24 | 2.806 | 1.561 | 3.278 | 1.841 |
+| nested_tables | O2g0 | 12 | 2.191 | 1.399 | 2.056 | 1.873 |
+| nested_tables | O2g0 | 24 | 2.863 | 1.631 | 3.466 | 1.917 |
+
+</details>
