@@ -1,7 +1,13 @@
 # Testing the decompiler
 
-Use Python 3.12 with `python -m pip install -r requirements.txt` from the
-repository root. Unless marked **root**, run the commands below from `tests/`.
+**Project agents: no local tests on the owner's laptop.** Reserve its CPU
+for agents. Use Git, `gh`, file editing and the read-only capacity helpers
+locally. Run every check on GitHub Actions, including actionlint, Python
+compilation, bundle tests, gates, hunts, reductions and benchmarks. Push a
+branch, open a PR and inspect `gh pr checks` and `gh run view --log-failed`.
+The Python examples below describe commands on a runner, not local validation.
+Runners use Python 3.12 and `python -m pip install -r requirements.txt` from
+the repository root. Unless marked **root**, run Python examples from `tests/`.
 
 ## Modular build and identity checks (root)
 
@@ -57,7 +63,7 @@ For a standalone tool, create it with `cat hand_r1.luau hand_r2.luau regress.lua
 that directory's source snapshot for style, leaving the live suite untouched.
 See [the historical v16j command](../builds/BUILDS.md) for all four seed ranges.
 
-The default local gate runs up to nine parts adaptively (`--jobs N` sets
+The default standalone gate runs up to nine parts adaptively (`--jobs N` sets
 the ceiling). `--fixed` uses a fixed pool instead. The suite runs as one part
 unless split with `--suite-shards N`. Robustness runs in six shards by default.
 `--robust-shards N --robust-subset K` runs only shards 0 through K−1 of N;
@@ -151,6 +157,9 @@ job merges groups, publishes the summary and uploads the log even on failure.
 runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
 CI dispatch is strict unless `known` is supplied. The `pr` profile uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
+Before the gate, lint checks the workflows, tracked Python, shell syntax,
+changed lines, workflow helpers and bundle tests. The bundle job verifies
+the generated file, globals and loading in all nine configurations.
 
 ## CI capacity
 
@@ -165,6 +174,53 @@ see running and queued jobs and estimated free slots. The script only reads
 this repository. Queued jobs do not yet occupy slots. Matrix caps apply per
 run; they cannot enforce the account-wide reserve across independent runs.
 
+### Waiting before dispatch
+
+From the repository root, run `python3 tools/ci_jobs.py` and then
+`python3 tools/ci_wait.py N --timeout 3600` before starting CI. Use the
+maximum simultaneous job count for N: 5 for PRs, 8 for a full gate, up to
+8 for a hunt, or 1 for a reduction. The waiter polls `gh` every 60 seconds
+until at least N + 3 slots are free. Timeout is in seconds (default 3600);
+zero checks once. A timeout or API error exits nonzero: do not dispatch.
+This is a snapshot, not a reservation; coordinate concurrent launches.
+
+## Hunting new failures (`hunt.yml`)
+
+Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
+`fuzz_r3b` or `fuzz_r3a2`), `seeds` as `start:count`, 1–8 `shards`,
+comma-separated `modes`, and optionally a `known` file. For example:
+
+```sh
+python3 tools/ci_wait.py 4 && gh workflow run hunt.yml \
+  -f generator=fuzz_r1 -f seeds=80000:100 -f shards=4 \
+  -f modes=normal,forced,roblox -f known=tests/known/v16k_wip.txt
+```
+
+Shards cover contiguous, non-overlapping ranges. Download `new-failures`
+for all keys (`generator [mode] seed config kind`); the step summary shows
+up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
+results are excluded. Finding a bug does not fail a hunt; invalid inputs,
+failed workers and missing or incomplete logs do.
+
+## Reducing a failure (`reduce.yml`)
+
+Select exactly one source: `case_file` with an exact `case_name`, or
+`generator` with `seed`. Supply `config` (O0g0 through O2g2), `mode` and
+`kind`. Both workflows default to the v16k WIP build. For example:
+
+```sh
+python3 tools/ci_wait.py 1 && gh workflow run reduce.yml \
+  -f case_file=tests/regress.luau \
+  -f case_name=R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped \
+  -f config=O1g0 -f mode=normal -f kind=fbcount
+```
+
+For a hunt finding, replace the case arguments with `-f generator=fuzz_r1
+-f seed=80001` and use the finding's actual config, mode and kind. The
+reducer checks reproduction, deletes progressively smaller line ranges, then
+verifies the result again. A non-reproducing input fails the job. Copy the
+Luau source from the summary or download `reduced-case/reduced.luau`.
+
 ## Relative speed
 
 Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
@@ -173,7 +229,7 @@ default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
 the table in the summary and the text and JSON in the `speed` artifact.
-To reproduce from `tests/` on an otherwise idle machine:
+Equivalent command from `tests/` on the dedicated runner:
 
 ```sh
 python cpugate_r1.py ../builds/LuauDecompiler_v16j_verified.luau \
@@ -237,6 +293,10 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | --- | --- |
 | `decompile_r1.py BUILD INPUT [OUTPUT] [--opts 'header=false']` | Decompile one binary and check compilation. |
 | `gate_r1.py BUILD TAG [--jobs N]` | Run and judge the correctness gate. |
+| `hunt_r1.py plan` / `collect` | Workflow range planning and failure collection; see `hunt.yml` for arguments. |
+| `reduce_ci.py --build BUILD --case-file TESTS --case-name NAME --config O1g0 --mode normal --kind fbcount` | Reproduce and minimize one failure. |
+| `failure_keys.py` | Shared parser for gate and hunt keys; imported, not a CLI. |
+| `tests/test_ci_tools.py` (**root**) | Hosted smoke checks for workflow helpers. |
 | `tier_r1.py BUILD TIER [--ref REF]` | Escalate through smoke, quick, merge and gate; compare optimizations with a reference. |
 | `harness_r3.py BUILD TESTS MODES [--shard K/N]` | Differential execution oracle. |
 | `fuzz_r1.py BUILD S N MODES` | Closures, loops, sparse tables and multiple returns. |
