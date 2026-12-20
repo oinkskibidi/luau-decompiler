@@ -118,7 +118,11 @@ robust basic_arith nonstring 123 # BUG-108
 robust basic_arith flip # BUG-109
 ```
 
-Suite and fuzz keys use the failure kind before the colon, not the diagnostic
+`modules` uses the same key format as `suite`, and `style_forced` uses the
+same format as `style`, with the respective part name as the first word.
+See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
+
+Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
 text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
