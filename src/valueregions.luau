@@ -256,6 +256,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 	local M = t
 	local pc = f
 	local openMulti = false
+	local direct = true
 	while pc < M do
 		local i = p.code[pc]
 		if not i or i.dead then
@@ -291,11 +292,20 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		if (i.op == OP.SETTABLE or i.op == OP.SETTABLEKS or i.op == OP.SETTABLEN or i.op == OP.SETLIST) and not i.ctor then
 			return false, pc
 		end
+		if pc == t then
+			direct = true
+		end
 		local tt = jumpTarget(i)
 		if tt then
 			if tt <= pc or tt < f then
 				return false, pc
 			end
+			-- With the same merge, the first jump reached straight from f or t
+			-- contributes at least its suffix's call count, even within a block.
+			if direct and pc == budgetPc and M == budgetEnd then
+				return false, nil, M
+			end
+			direct = false
 			if tt > M then
 				M = tt
 				-- calls(j.pc) includes calls(t). Extending a valid forward DAG cannot
