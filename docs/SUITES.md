@@ -9,10 +9,13 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 222 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 216 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
-The counts above describe the import. The live `regress.luau` also retains
+The counts above track the imported sections. Six of the original 222 ledger
+cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
+The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
 For each new fix, add a new file under `tests/regress.d/`, for example
@@ -21,6 +24,19 @@ Names must be unique across the two hand suites, `regress.luau` and all
 new files because they identify failures. `tests/suite_files.py` reads the
 hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
 order. Existing cases stay in place. Frozen snapshots do not read live files.
+
+## Non-gating behaviour triage
+
+Dispatch `equiv.yml` with `triage=true`, `new=builds/LuauDecompiler_v17_wip.luau`
+and `tests=tests/open_bugs.luau` or `tests=tests/triage/issues.luau` (#68 and #69).
+This replaces equivalence checking with two fixed shards. Read both `triage-*`
+artifacts through `# TRIAGE COMPLETE`: success means the run finished, not that
+all cases passed. `CASE` names with no `FAIL` passed the applicable checks;
+`badtest` indicates an unusable original, not a decompiler failure. Readability,
+scaling and module fixtures are reported as `not-applicable`. In addition to
+the same-config harness, selected ledger families in `tests/triage_cases.py`
+compare across optimization levels at fixed debug level, accepting either
+complete original trace.
 
 ## Running the extra gates
 
@@ -51,6 +67,22 @@ Both are optional and independently applicable. Modes are whitespace-separated `
 - R075_RR1O_01–02: custom constructor; 03–07: disable de-inlining.
 - R077/R100 spilled-frame cases: 16 forced only. R092: 19 normal/Roblox only.
 - `fbcount_r2` and `same_output_r1` filter by their selected mode. `equiv_r2` treats strict as a normal-output variant; forced encoded comparisons require both forced and Roblox. `robust_r2` keeps ordinary malformed-input checks for undirected tests, uses forced dispatch for forced-only plain cases and omits disallowed encoded/plain test variants. `seeds_r1` takes generator seed numbers rather than suite files; no change required.
+
+## Held guards (ungated)
+
+`tests/held_guards.luau` preserves 32 cases from after the k55 snapshot:
+five RV_AOD register-pressure cases (k62), twelve large control-flow cases
+G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
+[`HELD_GUARDS.tsv`](HELD_GUARDS.tsv) maps each case to its step, merge,
+producer filename and SHA-256 of the entire original producer file.
+
+Like `open_bugs.luau`, this file runs only on request. It adds no gate
+exceptions. The `held-guards` artifact from the [k55 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50614168325)
+records failures for a subset of the cases, not all 32.
+
+```sh
+python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/held_guards.luau normal forced roblox
+```
 
 ## Separate R19N2 checks
 
