@@ -557,11 +557,21 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
 			return false
 		end
-		local uses = i.defUses and i.defUses[r]
-		if not uses or #uses ~= 1 then
-			return false
+		local du = i.defUses
+		local single = p.duLazy and du and du.single
+		local u
+		if single then
+			u = single(i, r)
+			if not u then
+				return false
+			end
+		else
+			local uses = du and du[r]
+			if not uses or #uses ~= 1 then
+				return false
+			end
+			u = uses[1]
 		end
-		local u = uses[1]
 		if u <= i.pc or blockOf[u] ~= blockOf[i.pc] then
 			return false
 		end
