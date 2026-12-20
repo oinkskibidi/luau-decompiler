@@ -827,3 +827,51 @@ A/A: identical build bytes; relative timing differences are noise.
 | straight | O2g0 | 1024 | 2.041 | 2.004 | 1.996 | 1.996 |
 
 </details>
+
+## [Run 50630327291 · attempt 1](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630327291/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `7c7df58f69ac9f35b3100770ddd0e28c3d987e3b` (sha256 `9f81ae725d84`)
+- Candidate: `1f2116c0c23e0f938ab1d5a6fe8c061e273d9847:builds/LuauDecompiler_v17_wip.luau` @ `1f2116c0c23e0f938ab1d5a6fe8c061e273d9847` (sha256 `b8b1b5f888ae`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dq #44 | O1g2 | 64000 | 0.707 | 0.811 | 2.348 | 0.998 | 0.998 | same | FAIL time |
+| dq #44 | O2g0 | 64000 | 0.734 | 0.784 | 1.705 | 0.999 | 0.999 | DIFF | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dq | O1g2 | 8000 | 1.216 | 1.382 | 1.989 | 1.989 |
+| dq | O1g2 | 16000 | 1.405 | 1.513 | 1.994 | 1.994 |
+| dq | O1g2 | 32000 | 1.567 | 1.701 | 1.997 | 1.997 |
+| dq | O1g2 | 64000 | 1.700 | 1.810 | 1.999 | 1.999 |
+| dq | O2g0 | 8000 | 1.270 | 1.311 | 1.992 | 1.991 |
+| dq | O2g0 | 16000 | 1.448 | 1.497 | 1.996 | 1.996 |
+| dq | O2g0 | 32000 | 1.579 | 1.662 | 1.998 | 1.998 |
+| dq | O2g0 | 64000 | 1.751 | 1.784 | 1.999 | 1.999 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `7c7df58f69ac9f35b3100770ddd0e28c3d987e3b` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `7c7df58f69ac9f35b3100770ddd0e28c3d987e3b` (sha256 `ea61e6613a99`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dq #44 | O1g2 | 64000 | 0.707 | 0.636 | 1.078 | 0.998 | 0.998 | same | XPASS  |
+| dq #44 | O2g0 | 64000 | 0.734 | 0.786 | 1.715 | 0.999 | 0.999 | DIFF | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dq | O1g2 | 8000 | 1.216 | 1.166 | 1.989 | 1.989 |
+| dq | O1g2 | 16000 | 1.405 | 1.316 | 1.994 | 1.994 |
+| dq | O1g2 | 32000 | 1.567 | 1.470 | 1.997 | 1.997 |
+| dq | O1g2 | 64000 | 1.700 | 1.644 | 1.999 | 1.999 |
+| dq | O2g0 | 8000 | 1.270 | 1.320 | 1.992 | 1.991 |
+| dq | O2g0 | 16000 | 1.448 | 1.498 | 1.996 | 1.996 |
+| dq | O2g0 | 32000 | 1.579 | 1.687 | 1.998 | 1.998 |
+| dq | O2g0 | 64000 | 1.751 | 1.762 | 1.999 | 1.999 |
+
+</details>
