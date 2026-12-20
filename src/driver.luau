@@ -402,10 +402,18 @@ local function joinMultiAssign(list, p)
 				return nil
 			end
 		end
-		local uses = di and di.defUses and di.defUses[t]
-		local ui = uses and #uses == 1 and p.code[uses[1]]
-		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
-			return uses[1]
+		local du = di and di.defUses
+		local single = p.duLazy and du and du.single
+		local u1
+		if single then
+			u1 = single(di, t)
+		else
+			local uses = du and du[t]
+			u1 = uses and #uses == 1 and uses[1]
+		end
+		local ui = u1 and p.code[u1]
+		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and u1 > x.pc then
+			return u1
 		end
 		return nil
 	end
@@ -558,34 +566,47 @@ local function analyzeProto(chunk, p)
 	lap("regions")
 	markConstructors(p, leaders)
 	linkMultret(p)
-	computeDefUse(p, leaders)
+	computeDefUse(p, leaders, true)
 	-- v16: variable webs -- definitions of a register that some read can see together form one variable;
 	-- a register reused for an unrelated value (no read sees both) starts a new local when printed
 	do
+		-- Only store links between distinct roots. Most definitions are singletons.
 		local parent = {}
 		local function find(x)
-			while parent[x] and parent[x] ~= x do
-				parent[x] = parent[parent[x]] or parent[x]
-				x = parent[x]
+			local nextKey = parent[x]
+			while nextKey do
+				local grand = parent[nextKey]
+				if not grand then
+					return nextKey
+				end
+				parent[x] = grand
+				x = grand
+				nextKey = parent[x]
 			end
 			return x
 		end
 		local function key(pc, r)
 			return r * 1048576 + pc + 1
 		end
-		for _, j in p.insns do
+		-- v16k perf_c1 (CB): a lazily analyzed function has no useDefs lists to join: its run joins the same partition
+		local duRun = p.duLazy
+		if duRun and duRun.insns ~= p.insns then
+			duRun = nil
+		end
+		if duRun then
+			duRun.webs(parent, find)
+		end
+		for _, j in (not duRun and p.insns) or NO_REGS do
 			for r, defs in j.useDefs do
-				local first = nil
-				for _, d in defs do
-					local k = r * 1048576 + d + 1 -- v16k perf_c1 (r12): key(d, r) inline (same value)
-					parent[k] = parent[k] or k
-					if first then
-						local a, b = find(first), find(k)
+				if #defs > 1 then
+					local base = r * 1048576
+					local a = find(base + defs[1] + 1)
+					for k = 2, #defs do
+						local b = find(base + defs[k] + 1)
 						if a ~= b then
 							parent[a] = b
+							a = b
 						end
-					else
-						first = k
 					end
 				end
 			end
@@ -598,36 +619,37 @@ local function analyzeProto(chunk, p)
 		local back = {}
 		for _, j in p.insns do
 			local jpc = j.pc
-			-- v16k perf_c1 (r12): the union loop above put every def of (j, r) into one web, so one find per (j, r)
-			-- (it was two per def); lo / hi of that web get the min / max over j.pc and every max(d, 0), the values the
-			-- former span() updates (one per pc, order-independent) produced
-			for r, defs in j.useDefs do
-				local w, mn, mx = nil, jpc, jpc
-				for _, d in defs do
-					if w == nil then
-						w = find(r * 1048576 + d + 1)
-					end
-					local dp = math.max(d, 0)
-					if dp < mn then
-						mn = dp
-					end
-					if dp > mx then
-						mx = dp
-					end
-				end
-				if w ~= nil then
-					local l, h = lo[w], hi[w]
-					if not l or mn < l then
-						lo[w] = mn
-					end
-					if not h or mx > h then
-						hi[w] = mx
+			-- v16k perf_c1 (CB): lazily analyzed: each read's web gets the read's pc (the definitions' pcs come from the
+			-- writes below, the parameter's 0 after the loop) -- what the two loops below give from the lists
+			if duRun then
+				for _, r in j.reads do
+					local w = duRun.readWeb(j, r, find)
+					if w ~= nil then
+						local l, h = lo[w], hi[w]
+						if not l or jpc < l then
+							lo[w] = jpc
+						end
+						if not h or jpc > h then
+							hi[w] = jpc
+						end
 					end
 				end
 			end
-			for r in j.defUses do
+			-- All reaching definitions share a web. Their writes contribute their own
+			-- pcs below; only the parameter (-1, appended last) has no write.
+			for r, defs in (not duRun and j.useDefs) or NO_REGS do
+				local w = find(r * 1048576 + defs[1] + 1)
+				local mn = defs[#defs] == -1 and 0 or jpc
+				local l, h = lo[w], hi[w]
+				if not l or mn < l then
+					lo[w] = mn
+				end
+				if not h or jpc > h then
+					hi[w] = jpc
+				end
+			end
+			for _, r in j.writes do -- v16k perf_c1 (CB): = the keys of j.defUses (a lazy table has none yet)
 				local k = r * 1048576 + jpc + 1
-				parent[k] = parent[k] or k
 				local w = find(k)
 				local l, h = lo[w], hi[w]
 				if not l or jpc < l then
@@ -642,6 +664,19 @@ local function analyzeProto(chunk, p)
 				table.insert(back, { t, j.pc })
 			end
 		end
+		if duRun then
+			for r = 0, p.numparams - 1 do
+				if duRun.paramLive(r) then
+					local w = find(r * 1048576)
+					if not lo[w] or 0 < lo[w] then
+						lo[w] = 0
+					end
+					if not hi[w] or 0 > hi[w] then
+						hi[w] = 0
+					end
+				end
+			end
+		end
 		p.webOf = function(pc, r)
 			if not pc then
 				return nil
@@ -653,14 +688,44 @@ local function analyzeProto(chunk, p)
 			return lo[w], hi[w]
 		end
 		-- the old web is over before the new one starts, and no loop contains both
+		-- v16k perf_c1 (CB, r18): `back` sorted by target with the prefix maximum of the sources (built on the first call):
+		-- some back jump has target <= hi[old] and source >= lo[new] iff the largest source among the targets <= hi[old]
+		-- is >= lo[new] -- the scan of every back jump per call was O(#loops) per assignment
+		local backT, backMax = nil, nil
 		p.websSequential = function(old, new)
 			if not (hi[old] and lo[new]) or hi[old] >= lo[new] then
 				return false
 			end
-			for _, b in back do
-				if b[1] <= hi[old] and b[2] >= lo[new] then
-					return false
+			if #back == 0 then
+				return true
+			end
+			if not backT then
+				local sorted = table.clone(back)
+				table.sort(sorted, function(a, b)
+					return a[1] < b[1]
+				end)
+				backT, backMax = {}, {}
+				local m = nil
+				for k, b in sorted do
+					backT[k] = b[1]
+					if m == nil or b[2] > m then
+						m = b[2]
+					end
+					backMax[k] = m
 				end
+			end
+			local h = hi[old]
+			local lo2, hi2 = 1, #backT
+			while lo2 <= hi2 do
+				local mid = (lo2 + hi2) // 2
+				if backT[mid] <= h then
+					lo2 = mid + 1
+				else
+					hi2 = mid - 1
+				end
+			end
+			if hi2 >= 1 and backMax[hi2] >= lo[new] then
+				return false
 			end
 			return true
 		end
@@ -1151,6 +1216,50 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 			end
 			return L
 		end
+		local function noFallthrough(i)
+			local op = i.op
+			return op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
+				or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0)
+		end
+		-- Only index protos that actually need a long walk. A block starts at a target or after a non-fallthrough.
+		local function indexWrites(P, L)
+			local defs, starts = {}, table.create(#L.list)
+			local first = 1
+			for n, pc in L.list do
+				local i = P.code[pc]
+				if L.tgt[pc] then
+					first = n
+				end
+				starts[n] = first
+				if noFallthrough(i) then
+					first = n + 1
+				else
+					for _, r in writesOf(i) do
+						defs[r] = defs[r] or {}
+						table.insert(defs[r], n)
+					end
+				end
+			end
+			L.defs, L.starts = defs, starts
+		end
+		-- Resume the walk just after the last strictly earlier write, or at the block start.
+		local function resumeAt(L, r, n)
+			local defs = L.defs[r]
+			local first = L.starts[n]
+			if not defs then
+				return first
+			end
+			local a, b = 1, #defs + 1
+			while a < b do
+				local mid = (a + b) // 2
+				if defs[mid] < n then
+					a = mid + 1
+				else
+					b = mid
+				end
+			end
+			return a > 1 and math.max(first, defs[a - 1] + 1) or first
+		end
 		-- register r just before the n-th instruction of P holds a harmless value: the definition that reaches it on
 		-- straight-line code (back to the nearest jump target; there, every write of r: freshReg)
 		local function harmlessAt(P, r, n, depth)
@@ -1158,7 +1267,14 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				return false
 			end
 			local L = lay(P)
+			local limit = n - 64
 			while true do
+				if L.defs then
+					n = resumeAt(L, r, n)
+				elseif n == limit then
+					indexWrites(P, L)
+					n = resumeAt(L, r, n)
+				end
 				if L.tgt[L.list[n]] then
 					return freshReg(P, r, depth + 1)
 				end
@@ -1168,8 +1284,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				end
 				local i = P.code[L.list[n]]
 				local op = i.op
-				if op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
-					or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0) then
+				if noFallthrough(i) then
 					return true -- no fallthrough: the code after it is reached only through a jump target (none): dead
 				end
 				for _, w in writesOf(i) do

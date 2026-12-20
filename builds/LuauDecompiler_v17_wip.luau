@@ -1240,7 +1240,7 @@ local function computeLeaders(p)
 end
 
 -- reaching definitions / def-use chains at instruction granularity
-local function computeDefUse(p, knownLeaders)
+local function computeDefUse(p, knownLeaders, lazyOk)
 	local insns = {}
 	local nIns = 0
 	for i in eachInsn(p) do
@@ -1351,12 +1351,14 @@ local function computeDefUse(p, knownLeaders)
 	-- visitMark[pc] == walkId means the current walk already visited pc
 	-- block-level liveness: liveIn[b][r] = r may be read on some path from the start of b before being written
 	local liveIn = {}
+	local duKill, duPreds -- v16k perf_c1 (CB): the liveness pass's kill sets and block predecessors (lazy mode)
 	do
 		-- v16k perf_c1: the least fixpoint of liveIn[b] = gen[b] + (liveIn[s] - kill[b]) over b's successor blocks s, by
 		-- delta propagation: each register added to liveIn[b] (gen first) is pushed once along every edge into b
 		-- (unless the predecessor kills it). Before: round-robin passes over all blocks re-scanning every successor's
 		-- whole set until nothing changed. Same gen / kill, same fixpoint; liveIn is only used for membership.
 		local kill, preds, delta, pending = {}, {}, {}, {}
+		duKill, duPreds = kill, preds
 		for _, b in blockAt do
 			local g, k, d = {}, {}, {}
 			for _, j in b.insns do
@@ -1471,7 +1473,7 @@ local function computeDefUse(p, knownLeaders)
 	local chainMark, visitMark = {}, {}
 	local defId, walkId = 0, 0
 	local stack = {}
-	local function walkDef(startPcs, reg, defPc, uses, seenId)
+	local function walkDef(startPcs, reg, defPc, uses, seenId, addUD)
 		walkId += 1
 		local wid = walkId
 		local n = #startPcs
@@ -1490,12 +1492,14 @@ local function computeDefUse(p, knownLeaders)
 					for _, j in sm.reads do
 						-- v16k perf_c1: addUse inlined
 						uses[#uses + 1] = j.pc
-						local ud = j.useDefs[reg]
-						if not ud then
-							ud = {}
-							j.useDefs[reg] = ud
+						if addUD then -- v16k perf_c1 (CB): the reverse list only in the eager mode
+							local ud = j.useDefs[reg]
+							if not ud then
+								ud = {}
+								j.useDefs[reg] = ud
+							end
+							ud[#ud + 1] = defPc
 						end
-						ud[#ud + 1] = defPc
 					end
 					if not sm.writes then
 						for _, sp in b.insns[#b.insns].succ do
@@ -1507,6 +1511,21 @@ local function computeDefUse(p, knownLeaders)
 			end
 		end
 	end
+	-- v16k perf_c1 (CB): the lazy mode needs (G1) every non-last instruction of a block has the next one as its only
+	-- successor (at a higher pc, the same object in p.code), (G2) every successor pc of a block's last instruction
+	-- starts a block (whose first instruction is p.code's object there) or holds no live instruction, (G3) no
+	-- instruction writes a register twice. Then the chain steps exactly through the blocks' instruction sequences and
+	-- block edges, so a definition's uses are the reads reachable from it without passing a write of the register
+	-- (standard reaching definitions on the block graph; chainMark / visitMark / liveIn only dedup or prune), which
+	-- the searches below compute. The eager loop (the old one) runs first and counts the uses it builds; past a budget
+	-- of 8 per instruction + 4096 (functions of >= 256 instructions; one local updated conditionally N times has N^2/2
+	-- uses) and with the guard holding, its partial lists are dropped and the lazy mode takes over.
+	local lazy = false
+	-- v16k perf_c1 (CB r18ec3; rev_perf_c1 R7): the lazy mode's web keys pack (pc, r) as r * 1048576 + pc + 1 and
+	-- -(r * 1048576 + block start + 2): distinct only while every pc + 2 < 1048576 (insns ascend by pc: the last one has
+	-- the largest) -- a longer function keeps the eager mode (the base's lists)
+	local budget = (lazyOk and nIns >= 256 and insns[nIns].pc + 2 < 1048576) and 8 * nIns + 4096 or math.huge
+	local nUses = 0
 	for _, i in insns do
 		local ipc = i.pc
 		for _, r in i.writes do
@@ -1618,17 +1637,586 @@ local function computeDefUse(p, knownLeaders)
 				cur = j
 			end
 			if rest and #rest > 0 then
-				walkDef(rest, r, ipc, uses, chained and id or nil)
+				walkDef(rest, r, ipc, uses, chained and id or nil, true)
 			end
 			i.defUses[r] = uses
+			nUses += #uses -- v16k perf_c1 (CB): the use budget (see above)
+		end
+		if nUses > budget then
+			lazy = true
+			for _, b in blockAt do
+				local ins = b.insns
+				local n = #ins
+				for t = 1, n - 1 do
+					local x, y = ins[t], ins[t + 1]
+					local s = x.succ
+					if #s ~= 1 or s[1] ~= y.pc or y.pc <= x.pc or code[y.pc] ~= y then
+						lazy = false
+						break
+					end
+				end
+				if not lazy then
+					break
+				end
+				for _, sp in ins[n].succ do
+					local sb, o = blockAt[sp], code[sp]
+					if (sb and o ~= sb.insns[1]) or (not sb and o and not o.dead) then
+						lazy = false
+						break
+					end
+				end
+				if not lazy then
+					break
+				end
+			end
+			for _, x in insns do
+				local w = x.writes
+				for c = 1, #w do
+					for d = c + 1, #w do
+						if w[c] == w[d] then
+							lazy = false
+						end
+					end
+				end
+			end
+			if lazy then
+				break
+			end
+			budget = math.huge
 		end
 	end
-	for r = 0, p.numparams - 1 do
-		walk({ 0 }, r, function(j)
-			j.useDefs[r] = j.useDefs[r] or {}
-			table.insert(j.useDefs[r], -1)
-		end)
+	if not lazy then
+		for r = 0, p.numparams - 1 do
+			walk({ 0 }, r, function(j)
+				j.useDefs[r] = j.useDefs[r] or {}
+				table.insert(j.useDefs[r], -1)
+			end)
+		end
+		p.duLazy = nil
+		p.insns = insns
+		return
 	end
+	-- v16k perf_c1 (CB): nothing has read the eager lists built so far: drop them (fresh tables as in the first loop)
+	for _, x in insns do
+		x.defUses = #x.writes > 0 and {} or NO_REGS
+		x.useDefs = #x.reads > 0 and {} or NO_REGS
+	end
+	-- v16k perf_c1 (CB): LAZY mode. The searches read this snapshot of p.code and the run's own tables (blocks,
+	-- liveIn, kill, preds, instruction fields set above, which nothing changes later in the pass)
+	code = table.clone(code)
+	-- v16k perf_c1 (CB): the lazy mode's search for one definition: a copy of the eager loop's body below without its
+	-- reverse appends (the lazy mode builds useDefs by its own search); same uses in the same order. r17e: created only here, in the lazy mode (the eager mode never calls it; a closure
+	-- per computeDefUse call cost it)
+	local function defUsesOf(i, r)
+		local ipc = i.pc
+		do
+			local uses = {}
+			defId += 1
+			local id = defId
+			local chained = false
+			local cur = i
+			local rest = nil
+			while true do
+				-- v16j perf: through a long regular block in one jump (see longPos)
+				local t = longPos[cur]
+				if t then
+					local b = longBlockOf[cur]
+					local ins = b.insns
+					local n = #ins
+					if t < n then
+						chained = true
+						local lst = accessesIn(b)[r]
+						local stop = false
+						if lst then
+							-- first access after position t
+							local lo, hi = 1, #lst
+							while lo <= hi do
+								local mid = (lo + hi) // 2
+								if lst[mid] <= t then
+									lo = mid + 1
+								else
+									hi = mid - 1
+								end
+							end
+							for e = lo, #lst do
+								local j = ins[lst[e]]
+								-- v16k perf_c1: inList / addUse inlined (as in the step below)
+								local jr = j.reads
+								for k = 1, #jr do
+									if jr[k] == r then
+										uses[#uses + 1] = j.pc
+										break
+									end
+								end
+								local jw = j.writes
+								for k = 1, #jw do
+									if jw[k] == r then
+										stop = true
+										break
+									end
+								end
+								if stop then
+									break
+								end
+							end
+						end
+						if stop then
+							break
+						end
+						cur = ins[n]
+					end
+				end
+				local succ = cur.succ
+				if #succ ~= 1 then
+					rest = succ
+					break
+				end
+				local npc = succ[1]
+				local j = code[npc]
+				if npc <= cur.pc or not j or j.dead or chainMark[npc] == id then
+					rest = succ
+					break
+				end
+				local nb = blockAt[npc]
+				if nb and not liveIn[nb][r] then
+					-- dead from here on: no read of this value can follow
+					rest = nil
+					break
+				end
+				chained = true
+				chainMark[npc] = id
+				-- v16k perf_c1: inList / addUse inlined (same tests, same appends in the same order)
+				local jr = j.reads
+				for k = 1, #jr do
+					if jr[k] == r then
+						uses[#uses + 1] = j.pc
+						break
+					end
+				end
+				local jw, written = j.writes, false
+				for k = 1, #jw do
+					if jw[k] == r then
+						written = true
+						break
+					end
+				end
+				if written then
+					break
+				end
+				cur = j
+			end
+			if rest and #rest > 0 then
+				walkDef(rest, r, ipc, uses, chained and id or nil, false)
+			end
+			return uses
+		end
+	end
+	local run = { insns = insns }
+	local LIVE, BLK, POS = {}, {}, {}
+	for k, x in insns do
+		LIVE[x] = k
+	end
+	for _, b in blockAt do
+		for t, x in b.insns do
+			BLK[x], POS[x] = b, t
+		end
+	end
+	local b0 = blockAt[0]
+	local np = p.numparams
+	-- ascending positions in block b of the instructions reading (rd) / writing (wr) each register
+	local rwPos = {}
+	local function posOf(b)
+		local m = rwPos[b]
+		if not m then
+			m = {}
+			for t, x in b.insns do
+				for _, r in x.reads do
+					local e = m[r]
+					if not e then
+						e = { rd = {}, wr = {} }
+						m[r] = e
+					end
+					local l = e.rd
+					if l[#l] ~= t then
+						l[#l + 1] = t
+					end
+				end
+				for _, r in x.writes do
+					local e = m[r]
+					if not e then
+						e = { rd = {}, wr = {} }
+						m[r] = e
+					end
+					local l = e.wr
+					if l[#l] ~= t then
+						l[#l + 1] = t
+					end
+				end
+			end
+			rwPos[b] = m
+		end
+		return m
+	end
+	-- first index of ascending list a holding a value > t (#a + 1 if none)
+	local function after(a, t)
+		local lo, hi = 1, #a
+		while lo <= hi do
+			local mid = (lo + hi) // 2
+			if a[mid] <= t then
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+		return lo
+	end
+	-- the reads of r a definition at position t of block b sees before leaving b: rd[k1 .. k2] (positions after t up to
+	-- and including the next instruction writing r); open = no later write in b (its value leaves through b's end)
+	local function localUses(b, t, r)
+		local e = posOf(b)[r]
+		if not e then
+			return nil, 1, 0, true
+		end
+		local rd, wr = e.rd, e.wr
+		local nw = wr[after(wr, t)]
+		local k2 = #rd
+		if nw then
+			k2 = after(rd, nw) - 1
+		end
+		return rd, after(rd, t), k2, nw == nil
+	end
+	-- registers -> live blocks (liveIn), built once
+	local lbOf = nil
+	local function liveBlocks()
+		if not lbOf then
+			lbOf = {}
+			for _, b in blockAt do
+				for r in liveIn[b] do
+					local l = lbOf[r]
+					if not l then
+						l = {}
+						lbOf[r] = l
+					end
+					l[#l + 1] = b
+				end
+			end
+		end
+		return lbOf
+	end
+	-- the definitions reaching read j of r (useDefs[r] of the eager mode): the last write of r before j in its block,
+	-- else the last writes of the predecessor blocks reached backwards through blocks that do not write r, in insns
+	-- order, then -1 if that search enters the entry block and r is a parameter
+	local function reachingDefs(j, r)
+		local b, t = BLK[j], POS[j]
+		local e = posOf(b)[r]
+		local wr = e and e.wr
+		if wr and #wr > 0 and wr[1] < t then
+			return { b.insns[wr[after(wr, t - 1) - 1]].pc }
+		end
+		local found, param = {}, false
+		local seen = { [b] = true }
+		local stack, n = { b }, 1
+		while n > 0 do
+			local c = stack[n]
+			stack[n] = nil
+			n -= 1
+			if c == b0 and r < np then
+				param = true
+			end
+			for _, pb in duPreds[c] or NO_REGS do
+				if duKill[pb][r] then
+					local pw = posOf(pb)[r].wr
+					found[pb.insns[pw[#pw]]] = true
+				elseif not seen[pb] then
+					seen[pb] = true
+					n += 1
+					stack[n] = pb
+				end
+			end
+		end
+		local lst = {}
+		for x in found do
+			lst[#lst + 1] = x
+		end
+		table.sort(lst, function(a, c)
+			return LIVE[a] < LIVE[c]
+		end)
+		for k, x in lst do
+			lst[k] = x.pc
+		end
+		if param then
+			lst[#lst + 1] = -1
+		end
+		return lst
+	end
+	-- Stop at the second use. Only zero- and one-use lists are complete enough to cache.
+	local function single(i, r)
+		if not inList(i.writes, r) then
+			return nil
+		end
+		local b, t = BLK[i], POS[i]
+		local rd, k1, k2, open = localUses(b, t, r)
+		local n, u = 0, nil
+		if rd and k2 >= k1 then
+			n = k2 - k1 + 1
+			u = b.insns[rd[k1]].pc
+		end
+		if n < 2 and open then
+			local seen = {}
+			local queue, qh = {}, 1
+			for _, sp in b.insns[#b.insns].succ do
+				queue[#queue + 1] = sp
+			end
+			while qh <= #queue and n < 2 do
+				local c = blockAt[queue[qh]]
+				qh += 1
+				if c and not seen[c] then
+					seen[c] = true
+					if liveIn[c][r] then
+						local sm = summary(c, r)
+						local rs = sm.reads
+						if #rs > 0 then
+							n += #rs
+							u = rs[1].pc
+						end
+						if not sm.writes then
+							for _, sp in c.insns[#c.insns].succ do
+								queue[#queue + 1] = sp
+							end
+						end
+					end
+				end
+			end
+		end
+		if n >= 2 then
+			return nil
+		end
+		i.defUses[r] = n == 1 and { u } or {}
+		return n == 1 and u or nil
+	end
+	-- per register: block -> min / max pc of the reads reachable from the block's start before a write of r (flood fill
+	-- backwards from each prefix read, reads in ascending / descending pc order: the first mark is the min / max)
+	local fMN, fMX = {}, {}
+	local function flood(r)
+		local MN = fMN[r]
+		if MN then
+			return MN, fMX[r]
+		end
+		MN = {}
+		local MX = {}
+		local pcs, blk = {}, {}
+		for _, b in liveBlocks()[r] or NO_REGS do
+			for _, j in summary(b, r).reads do
+				pcs[#pcs + 1] = j.pc
+				blk[j.pc] = b
+			end
+		end
+		table.sort(pcs)
+		local stack = {}
+		local function fill(marks, k0, k1, step)
+			for k = k0, k1, step do
+				local v = pcs[k]
+				local b = blk[v]
+				if marks[b] == nil then
+					marks[b] = v
+					stack[1] = b
+					local n = 1
+					while n > 0 do
+						local c = stack[n]
+						stack[n] = nil
+						n -= 1
+						for _, pb in duPreds[c] or NO_REGS do
+							if marks[pb] == nil and not duKill[pb][r] then
+								marks[pb] = v
+								n += 1
+								stack[n] = pb
+							end
+						end
+					end
+				end
+			end
+		end
+		fill(MN, 1, #pcs, 1)
+		fill(MX, #pcs, 1, -1)
+		fMN[r], fMX[r] = MN, MX
+		return MN, MX
+	end
+	-- min / max pc of the uses of definition (i, r) (nil, nil without uses)
+	run.span = function(i, r)
+		local b, t = BLK[i], POS[i]
+		local rd, k1, k2, open = localUses(b, t, r)
+		local mn, mx = nil, nil
+		if rd and k2 >= k1 then
+			mn, mx = b.insns[rd[k1]].pc, b.insns[rd[k2]].pc
+		end
+		if open then
+			local MN, MX = flood(r)
+			for _, sp in b.insns[#b.insns].succ do
+				local c = blockAt[sp]
+				local v = c and MN[c]
+				if v then
+					if mn == nil or v < mn then
+						mn = v
+					end
+					local w = MX[c]
+					if mx == nil or w > mx then
+						mx = w
+					end
+				end
+			end
+		end
+		return mn, mx
+	end
+	-- variable webs: every live block s whose start some definition reaches (reached) gets a node X(s, r) (key
+	-- -(r * 1048576 + s.start + 2), never a definition key) joined with what its predecessors pass on: a predecessor's
+	-- last write of r, or the node of a predecessor that does not write r (if reached); the entry block's node also
+	-- joins the parameter. All definitions reaching a live block's start reach one read together, and every read's
+	-- definitions reach its block's start or are one write: the same partition as joining every useDefs list.
+	local reachedOf = {}
+	run.webs = function(parent, find)
+		local succB = {}
+		for r, blocks in liveBlocks() do
+			local reached = {}
+			local stack, n = {}, 0
+			for _, s in blocks do
+				local rch = s == b0 and r < np
+				if not rch then
+					for _, pb in duPreds[s] or NO_REGS do
+						if duKill[pb][r] then
+							rch = true
+							break
+						end
+					end
+				end
+				if rch then
+					reached[s] = true
+					n += 1
+					stack[n] = s
+				end
+			end
+			while n > 0 do
+				local s = stack[n]
+				stack[n] = nil
+				n -= 1
+				if not duKill[s][r] then
+					local sl = succB[s]
+					if not sl then
+						sl = {}
+						for _, sp in s.insns[#s.insns].succ do
+							local sb = blockAt[sp]
+							if sb then
+								sl[#sl + 1] = sb
+							end
+						end
+						succB[s] = sl
+					end
+					for _, c in sl do
+						if not reached[c] and liveIn[c][r] then
+							reached[c] = true
+							n += 1
+							stack[n] = c
+						end
+					end
+				end
+			end
+			reachedOf[r] = reached
+			local base = r * 1048576
+			for _, s in blocks do
+				if reached[s] then
+					local xs = -(base + s.start + 2)
+					if s == b0 and r < np then
+						local a, c = find(xs), find(base)
+						if a ~= c then
+							parent[a] = c
+						end
+					end
+					for _, pb in duPreds[s] or NO_REGS do
+						local k = nil
+						if duKill[pb][r] then
+							local pw = posOf(pb)[r].wr
+							k = base + pb.insns[pw[#pw]].pc + 1
+						elseif reached[pb] then
+							k = -(base + pb.start + 2)
+						end
+						if k then
+							local a, c = find(xs), find(k)
+							if a ~= c then
+								parent[a] = c
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	-- the web of read j of r's reaching definitions (nil if none reach it); after run.webs
+	run.readWeb = function(j, r, find)
+		local b, t = BLK[j], POS[j]
+		local e = posOf(b)[r]
+		local wr = e and e.wr
+		if wr and #wr > 0 and wr[1] < t then
+			return find(r * 1048576 + b.insns[wr[after(wr, t - 1) - 1]].pc + 1)
+		end
+		local reached = reachedOf[r]
+		if reached and reached[b] then
+			return find(-(r * 1048576 + b.start + 2))
+		end
+		return nil
+	end
+	-- the parameter r reaches some read (its -1 is in some useDefs list)
+	run.paramLive = function(r)
+		return r < np and b0 ~= nil and liveIn[b0][r] == true
+	end
+	-- the lazy tables: defUses[r] (r written) = defUsesOf without reverse appends; useDefs[r] (r read) = reachingDefs
+	-- (nil when empty)
+	local duOwner, udOwner, udNone = {}, {}, {}
+	local DU_MT = {}
+	DU_MT.__index = function(tb, r)
+		-- Bind the query to this table's analysis, even if p.duLazy is replaced.
+		if r == "single" then
+			return single
+		end
+		local x = duOwner[tb]
+		if x and inList(x.writes, r) then
+			local uses = defUsesOf(x, r)
+			tb[r] = uses
+			return uses
+		end
+		return nil
+	end
+	local UD_MT = {}
+	UD_MT.__index = function(tb, r)
+		local j = udOwner[tb]
+		if not (j and inList(j.reads, r)) then
+			return nil
+		end
+		local none = udNone[tb]
+		if none and none[r] then
+			return nil
+		end
+		local lst = reachingDefs(j, r)
+		if #lst == 0 then
+			if not none then
+				none = {}
+				udNone[tb] = none
+			end
+			none[r] = true
+			return nil
+		end
+		tb[r] = lst
+		return lst
+	end
+	for _, x in insns do
+		if x.defUses ~= NO_REGS then
+			duOwner[x.defUses] = x
+			setmetatable(x.defUses, DU_MT)
+		end
+		if x.useDefs ~= NO_REGS then
+			udOwner[x.useDefs] = x
+			setmetatable(x.useDefs, UD_MT)
+		end
+	end
+	p.duLazy = run
 	p.insns = insns
 end
 
@@ -6727,11 +7315,21 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
 			return false
 		end
-		local uses = i.defUses and i.defUses[r]
-		if not uses or #uses ~= 1 then
-			return false
+		local du = i.defUses
+		local single = p.duLazy and du and du.single
+		local u
+		if single then
+			u = single(i, r)
+			if not u then
+				return false
+			end
+		else
+			local uses = du and du[r]
+			if not uses or #uses ~= 1 then
+				return false
+			end
+			u = uses[1]
 		end
-		local u = uses[1]
 		if u <= i.pc or blockOf[u] ~= blockOf[i.pc] then
 			return false
 		end
@@ -7815,9 +8413,23 @@ local function hoistDefs(p)
 	end
 	local DI, DW, DPC, DMN, DMX = {}, {}, {}, {}, {}
 	local n = 0
+	-- v16k perf_c1 (CB): a lazily analyzed function gives each definition's min / max use pc without its use list
+	local run = p.duLazy
+	if run and run.insns ~= insns then
+		run = nil
+	end
 	for idx, i in insns do
 		for _, w in i.writes do
-			local uses = i.defUses[w]
+			local uses = nil
+			if run then
+				local mn, mx = run.span(i, w)
+				if mn ~= nil then
+					n += 1
+					DI[n], DW[n], DPC[n], DMN[n], DMX[n] = idx, w, i.pc, mn, mx
+				end
+			else
+				uses = i.defUses[w]
+			end
 			if uses and #uses > 0 then
 				local mn, mx = uses[1], uses[1]
 				for k = 2, #uses do
@@ -8838,9 +9450,32 @@ end
 -- v14: a repeat body can jump past the presumed start of the until-condition (cs) into the condition itself;
 -- then cs's statements are conditional, not the end of the body. The condition starts at the furthest such
 -- target (all blocks from there to L were already accepted as condition blocks by the caller's walk).
+-- v16k perf_c1 (CB): index in p.blocks of the first block whose start is >= pc (#p.blocks + 1 if none). buildBlocks
+-- appends the blocks in pc order (ascending starts) and nothing changes p.blocks afterwards, so a scan of the blocks
+-- with start in a range can begin there and stop at the first start past the range: the same blocks in the same order
+-- as a scan of all blocks with that range test (one such scan per loop made repeat-until chains quadratic)
+function Structurer:firstBlockFrom(pc)
+	local blocks = self.p.blocks
+	local lo, hi = 1, #blocks
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		if blocks[mid].start < pc then
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	return lo
+end
+
 function Structurer:untilStart(h, cs, L)
 	local far = nil
-	for _, bb in self.p.blocks do
+	local blocks = self.p.blocks
+	for k = self:firstBlockFrom(h.start), #blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+		local bb = blocks[k]
+		if bb.start >= cs.start then
+			break
+		end
 		if bb.start >= h.start and bb.start < cs.start and bb.term and self.reachable[bb] then
 			local t = jumpTarget(bb.term)
 			if t and t > cs.start and t <= L and (not far or t > far) then
@@ -8878,7 +9513,11 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 		cs = self:untilStart(h, cs, L)
 		local nodes = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= cs.start and bb.start <= L then
 				table.insert(nodes, bb)
 			end
@@ -8914,7 +9553,11 @@ function Structurer:loop(out, h, L, e, ctx)
 	-- into a tail is printed as `if cond then <tail> break end` inside `while true`.
 	if not brk2 then
 		local loopJumps = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= h.start and bb.start <= L and bb.term then
 				local jt = jumpTarget(bb.term)
 				if jt then
@@ -9011,7 +9654,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				cs = self:untilStart(h, cs, L)
 				local nodes = {}
 				local hasExit = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L)
+					local bb = p.blocks[k]
+					if bb.start >= L then
+						break
+					end
 					if bb.start >= cs.start and bb.start < L then
 						table.insert(nodes, bb)
 						if bb.term and jumpTarget(bb.term) == exit then
@@ -9021,7 +9668,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				end
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
 				local bypass = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+					local bb = p.blocks[k]
+					if bb.start >= cs.start then
+						break
+					end
 					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
 						bypass = true
 					end
@@ -12066,9 +12717,10 @@ function Printer:freshLoopRegs(body, fctx, extraMin, s0, m0)
 					break
 				end
 				if not i.dead then
-					for ur, defs in i.useDefs do
+					-- Lazy useDefs only contains cached entries; query each read explicitly.
+					for _, ur in i.reads do
 						if ur > top then
-							for _, d in defs do
+							for _, d in i.useDefs[ur] or EMPTY_LIST do
 								if d < s0 then
 									top = ur
 									break
@@ -14424,10 +15076,18 @@ local function joinMultiAssign(list, p)
 				return nil
 			end
 		end
-		local uses = di and di.defUses and di.defUses[t]
-		local ui = uses and #uses == 1 and p.code[uses[1]]
-		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
-			return uses[1]
+		local du = di and di.defUses
+		local single = p.duLazy and du and du.single
+		local u1
+		if single then
+			u1 = single(di, t)
+		else
+			local uses = du and du[t]
+			u1 = uses and #uses == 1 and uses[1]
+		end
+		local ui = u1 and p.code[u1]
+		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and u1 > x.pc then
+			return u1
 		end
 		return nil
 	end
@@ -14580,34 +15240,47 @@ local function analyzeProto(chunk, p)
 	lap("regions")
 	markConstructors(p, leaders)
 	linkMultret(p)
-	computeDefUse(p, leaders)
+	computeDefUse(p, leaders, true)
 	-- v16: variable webs -- definitions of a register that some read can see together form one variable;
 	-- a register reused for an unrelated value (no read sees both) starts a new local when printed
 	do
+		-- Only store links between distinct roots. Most definitions are singletons.
 		local parent = {}
 		local function find(x)
-			while parent[x] and parent[x] ~= x do
-				parent[x] = parent[parent[x]] or parent[x]
-				x = parent[x]
+			local nextKey = parent[x]
+			while nextKey do
+				local grand = parent[nextKey]
+				if not grand then
+					return nextKey
+				end
+				parent[x] = grand
+				x = grand
+				nextKey = parent[x]
 			end
 			return x
 		end
 		local function key(pc, r)
 			return r * 1048576 + pc + 1
 		end
-		for _, j in p.insns do
+		-- v16k perf_c1 (CB): a lazily analyzed function has no useDefs lists to join: its run joins the same partition
+		local duRun = p.duLazy
+		if duRun and duRun.insns ~= p.insns then
+			duRun = nil
+		end
+		if duRun then
+			duRun.webs(parent, find)
+		end
+		for _, j in (not duRun and p.insns) or NO_REGS do
 			for r, defs in j.useDefs do
-				local first = nil
-				for _, d in defs do
-					local k = r * 1048576 + d + 1 -- v16k perf_c1 (r12): key(d, r) inline (same value)
-					parent[k] = parent[k] or k
-					if first then
-						local a, b = find(first), find(k)
+				if #defs > 1 then
+					local base = r * 1048576
+					local a = find(base + defs[1] + 1)
+					for k = 2, #defs do
+						local b = find(base + defs[k] + 1)
 						if a ~= b then
 							parent[a] = b
+							a = b
 						end
-					else
-						first = k
 					end
 				end
 			end
@@ -14620,36 +15293,37 @@ local function analyzeProto(chunk, p)
 		local back = {}
 		for _, j in p.insns do
 			local jpc = j.pc
-			-- v16k perf_c1 (r12): the union loop above put every def of (j, r) into one web, so one find per (j, r)
-			-- (it was two per def); lo / hi of that web get the min / max over j.pc and every max(d, 0), the values the
-			-- former span() updates (one per pc, order-independent) produced
-			for r, defs in j.useDefs do
-				local w, mn, mx = nil, jpc, jpc
-				for _, d in defs do
-					if w == nil then
-						w = find(r * 1048576 + d + 1)
-					end
-					local dp = math.max(d, 0)
-					if dp < mn then
-						mn = dp
-					end
-					if dp > mx then
-						mx = dp
-					end
-				end
-				if w ~= nil then
-					local l, h = lo[w], hi[w]
-					if not l or mn < l then
-						lo[w] = mn
-					end
-					if not h or mx > h then
-						hi[w] = mx
+			-- v16k perf_c1 (CB): lazily analyzed: each read's web gets the read's pc (the definitions' pcs come from the
+			-- writes below, the parameter's 0 after the loop) -- what the two loops below give from the lists
+			if duRun then
+				for _, r in j.reads do
+					local w = duRun.readWeb(j, r, find)
+					if w ~= nil then
+						local l, h = lo[w], hi[w]
+						if not l or jpc < l then
+							lo[w] = jpc
+						end
+						if not h or jpc > h then
+							hi[w] = jpc
+						end
 					end
 				end
 			end
-			for r in j.defUses do
+			-- All reaching definitions share a web. Their writes contribute their own
+			-- pcs below; only the parameter (-1, appended last) has no write.
+			for r, defs in (not duRun and j.useDefs) or NO_REGS do
+				local w = find(r * 1048576 + defs[1] + 1)
+				local mn = defs[#defs] == -1 and 0 or jpc
+				local l, h = lo[w], hi[w]
+				if not l or mn < l then
+					lo[w] = mn
+				end
+				if not h or jpc > h then
+					hi[w] = jpc
+				end
+			end
+			for _, r in j.writes do -- v16k perf_c1 (CB): = the keys of j.defUses (a lazy table has none yet)
 				local k = r * 1048576 + jpc + 1
-				parent[k] = parent[k] or k
 				local w = find(k)
 				local l, h = lo[w], hi[w]
 				if not l or jpc < l then
@@ -14664,6 +15338,19 @@ local function analyzeProto(chunk, p)
 				table.insert(back, { t, j.pc })
 			end
 		end
+		if duRun then
+			for r = 0, p.numparams - 1 do
+				if duRun.paramLive(r) then
+					local w = find(r * 1048576)
+					if not lo[w] or 0 < lo[w] then
+						lo[w] = 0
+					end
+					if not hi[w] or 0 > hi[w] then
+						hi[w] = 0
+					end
+				end
+			end
+		end
 		p.webOf = function(pc, r)
 			if not pc then
 				return nil
@@ -14675,14 +15362,44 @@ local function analyzeProto(chunk, p)
 			return lo[w], hi[w]
 		end
 		-- the old web is over before the new one starts, and no loop contains both
+		-- v16k perf_c1 (CB, r18): `back` sorted by target with the prefix maximum of the sources (built on the first call):
+		-- some back jump has target <= hi[old] and source >= lo[new] iff the largest source among the targets <= hi[old]
+		-- is >= lo[new] -- the scan of every back jump per call was O(#loops) per assignment
+		local backT, backMax = nil, nil
 		p.websSequential = function(old, new)
 			if not (hi[old] and lo[new]) or hi[old] >= lo[new] then
 				return false
 			end
-			for _, b in back do
-				if b[1] <= hi[old] and b[2] >= lo[new] then
-					return false
+			if #back == 0 then
+				return true
+			end
+			if not backT then
+				local sorted = table.clone(back)
+				table.sort(sorted, function(a, b)
+					return a[1] < b[1]
+				end)
+				backT, backMax = {}, {}
+				local m = nil
+				for k, b in sorted do
+					backT[k] = b[1]
+					if m == nil or b[2] > m then
+						m = b[2]
+					end
+					backMax[k] = m
 				end
+			end
+			local h = hi[old]
+			local lo2, hi2 = 1, #backT
+			while lo2 <= hi2 do
+				local mid = (lo2 + hi2) // 2
+				if backT[mid] <= h then
+					lo2 = mid + 1
+				else
+					hi2 = mid - 1
+				end
+			end
+			if hi2 >= 1 and backMax[hi2] >= lo[new] then
+				return false
 			end
 			return true
 		end
@@ -15173,6 +15890,50 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 			end
 			return L
 		end
+		local function noFallthrough(i)
+			local op = i.op
+			return op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
+				or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0)
+		end
+		-- Only index protos that actually need a long walk. A block starts at a target or after a non-fallthrough.
+		local function indexWrites(P, L)
+			local defs, starts = {}, table.create(#L.list)
+			local first = 1
+			for n, pc in L.list do
+				local i = P.code[pc]
+				if L.tgt[pc] then
+					first = n
+				end
+				starts[n] = first
+				if noFallthrough(i) then
+					first = n + 1
+				else
+					for _, r in writesOf(i) do
+						defs[r] = defs[r] or {}
+						table.insert(defs[r], n)
+					end
+				end
+			end
+			L.defs, L.starts = defs, starts
+		end
+		-- Resume the walk just after the last strictly earlier write, or at the block start.
+		local function resumeAt(L, r, n)
+			local defs = L.defs[r]
+			local first = L.starts[n]
+			if not defs then
+				return first
+			end
+			local a, b = 1, #defs + 1
+			while a < b do
+				local mid = (a + b) // 2
+				if defs[mid] < n then
+					a = mid + 1
+				else
+					b = mid
+				end
+			end
+			return a > 1 and math.max(first, defs[a - 1] + 1) or first
+		end
 		-- register r just before the n-th instruction of P holds a harmless value: the definition that reaches it on
 		-- straight-line code (back to the nearest jump target; there, every write of r: freshReg)
 		local function harmlessAt(P, r, n, depth)
@@ -15180,7 +15941,14 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				return false
 			end
 			local L = lay(P)
+			local limit = n - 64
 			while true do
+				if L.defs then
+					n = resumeAt(L, r, n)
+				elseif n == limit then
+					indexWrites(P, L)
+					n = resumeAt(L, r, n)
+				end
 				if L.tgt[L.list[n]] then
 					return freshReg(P, r, depth + 1)
 				end
@@ -15190,8 +15958,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				end
 				local i = P.code[L.list[n]]
 				local op = i.op
-				if op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
-					or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0) then
+				if noFallthrough(i) then
 					return true -- no fallthrough: the code after it is reached only through a jump target (none): dead
 				end
 				for _, w in writesOf(i) do
@@ -16431,6 +17198,43 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 		end
 		return open
 	end dispatchRefOpenShared = dispatchRefOpen end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- DW: an open capture can observe the old table without mentioning its register.
+	-- Only cross instructions that cannot call Lua (including metamethods), raise or exit.
+	local function dispatchRefMayRun(cb, cpc, region, user, fillAt)
+		local safe = {}
+		for _, n in { "NOP", "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETUPVAL", "SETUPVAL", "CLOSEUPVALS",
+			"NEWTABLE", "DUPTABLE", "SETLIST", "NEWCLOSURE", "DUPCLOSURE", "CAPTURE", "JUMP", "JUMPBACK", "JUMPX", "JUMPIF",
+			"JUMPIFNOT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "NOT", "AND", "OR", "ANDK", "ORK", "COVERAGE",
+			"FORNLOOP", "GETVARARGS", "PREPVARARGS" } do
+			safe[OP[n]] = true
+		end
+		local function runs(x, from, upto)
+			for _, ii in x.insns do
+				if not ii.dead and (from == nil or ii.pc > from) and (upto == nil or ii.pc <= upto) and not safe[ii.op] then
+					return true
+				end
+			end
+			return false
+		end
+		if runs(cb, cpc, nil) then
+			return true
+		end
+		for x in region do
+			if x ~= cb and x ~= user and runs(x, nil, nil) then
+				return true
+			end
+		end
+		-- A statement's pc is its last defining instruction. The filler itself stays after the creation.
+		local last = nil
+		for k = 1, fillAt - 1 do
+			local pc = user.stmts[k].pc
+			if not pc then
+				return runs(user, nil, nil)
+			end
+			last = math.max(last or pc, pc)
+		end
+		return last ~= nil and runs(user, nil, last)
+	end
 	-- v16k fix_62127 (review R6, AB11): the temporaries split (= splitDispatchCtors) makes in one statement list (all blocks if list
 	-- is nil). AB12 (speed): the pass treats each statement on its own (its temporaries are fresh registers that only that
 	-- statement's rewrite reads, its scratch insertions are deduplicated only on those), so the count of a list is the sum
@@ -16660,6 +17464,9 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 					-- v16k fix_62127 (bug AB): the filling statement may be a SETLIST-emulation call and need not be the
 					-- block's first statement (dispatchCtorFillAt); the creation goes right before it
 					local fillAt = ok and user and dispatchCtorFillAt(user, R)
+					if fillAt and refOpen and dispatchRefMayRun(b, st.pc or -1, region, user, fillAt) then
+						fillAt = nil
+					end
 					if fillAt and not budget and not canSpill then -- v16k fix_62127 (AB14): no local budget when P spills
 						-- v16k fix_62127 (review R6, AB11): splitDispatchCtors' temporaries reserved exactly (see above)
 						budget = math.min(MAX_DISPATCH_LOCALS, 240 - p.maxstack) - dispatchUsedCount(p) - splitNeed(p)
