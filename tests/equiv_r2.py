@@ -30,8 +30,8 @@ _k, offs = H.code_offsets(open(ref_b).read())
 keep = []
 def mk(build):
     L = pluau.Lua(); L.globals().set("DEC", L.load_chunk(open(build).read(), name="=dec")()[0])
-    f = L.load_chunk("""local bc, mode = ...
-local o = {}
+    f = L.load_chunk("""local bc, mode, ctor, deinline = ...
+local o = {vectorCtor = ctor, deinline = deinline}
 if mode == 1 then o.forceDispatch = true elseif mode == 2 then o.strict = true end
 local ok, r = pcall(DEC.decompile, bc, o)
 r = tostring(r)
@@ -40,16 +40,16 @@ r = string.gsub(r, "dec:%d+:", "dec:N:")
 local i = DEC.lastInfo or {}
 return ok, r, tostring(DEC.lastErrorCount), tostring(i.detection), tostring(i.trailingBytes), tostring(i.opcodeKey)""")
     keep.append((L, f))
-    def run(bc, mode):
-        return tuple(x.as_bytes().decode(errors="replace") if hasattr(x, "as_bytes") else x for x in f(L.create_string(bc), mode))
+    def run(bc, mode, opts):
+        return tuple(x.as_bytes().decode(errors="replace") if hasattr(x, "as_bytes") else x for x in f(L.create_string(bc), mode, *opts))
     return run
 ref, new = mk(ref_b), mk(new_b)
 n = diff = 0
-def cmp(tag, bc, modes=(0, 1, 2)):
+def cmp(tag, bc, modes, opts):
     global n, diff
     for m in modes:
         n += 1
-        a, b = ref(bc, m), new(bc, m)
+        a, b = ref(bc, m, opts), new(bc, m, opts)
         if a != b:
             diff += 1; print("DIFF", tag, "mode", m, repr(a)[:160], "|", repr(b)[:160], "@@",
                              f"in={h16(bc)} ref={h16(repr(a))} new={h16(repr(b))}", flush=True)
@@ -63,17 +63,21 @@ if nf3:
 programs = [x for n_, x in enumerate(programs) if n_ % shard_n == shard_k]
 rng = random.Random(7)
 for name, src in programs:
+    allowed, opts = H.case_directives(src)
+    # Strict is a plain-output check; encoded forced output requires both modes.
+    modes = [m for m, kind in enumerate(("normal", "forced", "normal")) if kind in allowed]
     for O, g in (CASE_CONFIGS if not name.startswith("fuzz") else [(0, 0), (2, 2)]):
         bc = H.compile_src(src, O, g)
         if bc[:1] == b"\x00": continue
-        cmp(f"{name}/O{O}g{g}/plain", bc)
-        cmp(f"{name}/O{O}g{g}/roblox", H.roblox_encode(bc, offs(bc)))
-    if nm and not name.startswith("fuzz"):
+        cmp(f"{name}/O{O}g{g}/plain", bc, modes, opts)
+        if "roblox" in allowed:
+            cmp(f"{name}/O{O}g{g}/roblox", H.roblox_encode(bc, offs(bc)), modes, opts)
+    if nm and "normal" in allowed and not name.startswith("fuzz"):
         bc = H.compile_src(src, 1, 1)
         if bc[:1] == b"\x00": continue
         for _ in range(nm):
-            cmp(f"{name}/trunc", bc[:rng.randrange(1, len(bc))], (0,))
+            cmp(f"{name}/trunc", bc[:rng.randrange(1, len(bc))], (0,), opts)
             b = bytearray(bc)
             for _ in range(rng.randint(1, 4)): b[rng.randrange(1, len(b))] = rng.randrange(256)
-            cmp(f"{name}/corrupt", bytes(b), (0,))
+            cmp(f"{name}/corrupt", bytes(b), (0,), opts)
 print(f"compared {n} results, {diff} differ"); print("# COMPLETE", flush=True)
