@@ -32,7 +32,45 @@ jobs:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
+          PYTHONPATH=tests python -u - "$BASE" "$CANDIDATE" <<'PY' | tee profile.txt
+          import math, sys, statistics, pathlib
+          from cpugate_r1 import Runner
+          from harness_r3 import compile_src
+          from prof_r3 import profile
+          sources = [pathlib.Path(p).read_text() for p in sys.argv[1:]]
+          marker = "local arrayCount = tbl.arrayCount\n\t\t\tif not arrayCount then\n\t\t\t\tarrayCount = 0\n\t\t\t\tfor _, it in tbl.items do"
+          for o,g in [(1,2),(2,0)]:
+              times = [[],[]]
+              for n in [8192,16384,32768]:
+                  bc = compile_src("local x = ...; return {" + ",".join(f"k{i}=x" if i%2 else "x" for i in range(n)) + "}",o,g)
+                  assert bc[0]
+                  print(f"O{o}g{g} n={n}")
+                  runners = []
+                  outputs = []
+                  for src in sources:
+                      assert src.count(marker)==1
+                      counted = src.replace(marker, marker + " Decompiler.visits = (Decompiler.visits or 0) + 1")
+                      r = Runner(counted.encode(), [bc])
+                      r.run()
+                      print("SETLIST visits",r.vm.load_chunk("return DEC.visits or 0")()[0])
+                      r = Runner(src.encode(), [bc])
+                      out,errors = r.vm.load_chunk("local t=... local s=DEC.decompile(t[1],{header=false}) return s, DEC.lastErrorCount")(r.chunks)
+                      assert errors==0
+                      outputs.append(out.as_bytes() if hasattr(out,"as_bytes") else str(out).encode())
+                      runners.append(r)
+                  assert outputs[0]==outputs[1]
+                  print("identical bytes",len(outputs[0]))
+                  samples = [[],[]]
+                  for k in range(7):
+                      for j in [k%2,1-k%2]:
+                          samples[j].append(runners[j].run())
+                  for j in range(2):
+                      times[j].append(statistics.median(samples[j]))
+                  if o==1 and n!=16384:
+                      profile(sources[:1],[bc],2,True)
+              for series in times:
+                  print(f"O{o}g{g}",series,"exponent",math.log2(series[-1]/series[0])/2)
+          PY
           {
             echo '```text'
             cat profile.txt
