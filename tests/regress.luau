@@ -17042,3 +17042,16 @@ local v7, v8 = m3((select('#', m3(v6))))
 local t56 = {[3] = -3, k2 = h2(3), nil, v7}
 log(#t56, t56.k1, t56[2])
 print(table.concat(Lg, '\n'))
+
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
+end

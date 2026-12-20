@@ -186,7 +186,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	fctx.indent += 1
 	local capRecord = nil
 	if packed then
-		capRecord = fctx:uniqueName("__caps")
+		capRecord = fctx:uniqueName("_caps")
 		fctx:declare(-4, capRecord)
 		table.insert(params, capRecord)
 	end
@@ -1336,7 +1336,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 		if reuseParams then
 			frame, reusedPc = fctx:lookup(0).name, fctx:lookup(1).name
 		else
-			frame = fctx:uniqueName("__regs")
+			frame = fctx:uniqueName("_regs")
 		end
 		fctx:declare(-3, frame)
 		fctx:lookup(-3).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 0's local, already counted.
@@ -1773,7 +1773,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 				error("generic for exceeds the dispatch helper's local-variable limit", 0)
 			end
 			local packedIter = nvars > 100
-			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("__iter")
+			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("_iter")
 			fctx:declare(-2, iterHelper)
 			fctx:lookup(-2).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution; fix_p audit): a frame field there.
 			if not reuseParams then -- v16k fix_p: a frame field adds no local at the parameter limit.
@@ -1845,7 +1845,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			end
 		end
 	end
-	local pcVar = reusedPc or fctx:uniqueName("__pc") -- v16k fix_p: reuse copied parameter storage.
+	local pcVar = reusedPc or fctx:uniqueName("_pc") -- v16k fix_p: reuse copied parameter storage.
 	fctx:declare(-1, pcVar)
 	fctx:lookup(-1).field = reusedPc and true or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 1's local, already counted.
 	self:line(out, fctx, (reusedPc and "" or "local ") .. pcVar .. " = 0")
