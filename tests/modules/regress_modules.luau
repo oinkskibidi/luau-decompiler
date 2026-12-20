@@ -202,4 +202,3 @@ end
 add(2)
 add(5)
 print(Counter.n, LazyCount())
-

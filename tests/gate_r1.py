@@ -15,6 +15,7 @@ Verdict PASS only if every part printed '# COMPLETE' and there is no new failure
 program itself fails to run, e.g. a non-terminating generated program); badtests are listed separately."""
 import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
 from pathlib import Path
+from failure_keys import differential_key, read_known
 
 SEEDS = "5 26 62 65 67 74 78 93 96 125 142 147 162 194 200 203 208 226 234 297 300 329 422 425 436 469 486 496 597 " \
         "832 1045 1215 1242 1427 1462 1529 1566 2361".split()
@@ -52,20 +53,10 @@ if args.robust_subset is not None and not 0 <= args.robust_subset <= args.robust
 f1, f2, f3b, f3a2 = args.fuzz1, args.fuzz2, args.fuzz3b, args.fuzz3a2
 build, tag = os.path.abspath(args.build), args.tag
 source = args.frozen.resolve() if args.frozen else Path(".")
-known = {}
-if args.known:
-    try:
-        lines = args.known.read_text().splitlines()
-    except OSError as e:
-        parser.error(str(e))
-    for lineno, line in enumerate(lines, 1):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        key, _, ref = line.strip().partition(" #")
-        key = " ".join(key.split())
-        if not key or not ref.strip():
-            parser.error(f"{args.known}:{lineno}: expected KEY # BUG_REFERENCE")
-        known[key] = ref.strip()
+try:
+    known = read_known(args.known)
+except (OSError, ValueError) as e:
+    parser.error(str(e))
 os.chdir(Path(__file__).resolve().parent)
 py = sys.executable
 logdir = Path(f"gate_{tag}")
@@ -236,13 +227,8 @@ completed = set()
 
 def failure_key(name, line):
     if name == "modules" or name.startswith(("suite", "fuzz_")):
-        m = re.match(r"FAIL (\[\w+\]) (.+?) (O\dg\d) (\w+):", line)
-        if m:
-            mode, case, config, status = m.groups()
-            family = "suite" if name.startswith("suite") else name.rsplit("_", 1)[0]
-            if family.startswith("fuzz_"):
-                case = case.removeprefix("seed=")
-            return f"{family} {mode} {case} {config} {status}"
+        family = "suite" if name.startswith("suite") else name.rsplit("_", 1)[0]
+        return differential_key(family, line)
     elif name in ("style", "style_forced"):
         m = re.match(r"FAIL (.+? O\dg\d) ", line)
         if m:

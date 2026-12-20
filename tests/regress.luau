@@ -83392,4 +83392,3 @@ local outer = function(v)
 	return r
 end
 print(name(p), name(q), name(x), name(outer), p() + q() + x(), outer(1), "[" .. tostring(seen) .. "]", y)
-

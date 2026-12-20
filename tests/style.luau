@@ -2296,4 +2296,3 @@ local function pick(flag)
 end
 local g = pick(true)
 print(g(), g(), pick(false))
-

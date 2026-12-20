@@ -194,4 +194,3 @@ print(3 * (v + w).Y)
 local v = vector.create(1, 2, 3)
 local w = vector.create(4, 5, 6)
 print(3 * (v + w).Y)
-

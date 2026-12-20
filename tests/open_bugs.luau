@@ -17739,7 +17739,7 @@ end
 -- survey COMPOUND_temp (fuzz_r4b seed 15): at O0 a compound field assignment through an UPVALUE table copies the
 -- table into a register; k23 prints `local v1 = self` / `v1.status ..= self.name`
 --@ configs: O0g2 O0g1
---@ present: .status ..= 
+--@ present: .status ..=
 --@ absent: local v1 = self
 --@ absent: v1.status ..=
 local Obj = {}
@@ -17819,4 +17819,3 @@ local function tag(id)
 	return if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
 end
 print(tag(5), tag(nil))
-

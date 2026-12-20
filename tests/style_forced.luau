@@ -118,4 +118,3 @@ local handlers = {{function(capbox1)
 end}}
 print(handlers[1][1](3))
 print(handlers[1][1](4))
-

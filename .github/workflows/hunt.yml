@@ -1,0 +1,120 @@
+name: Hunt generator failures
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Repository-relative build
+        type: string
+        default: builds/LuauDecompiler_v16k_wip.luau
+      generator:
+        description: Program generator
+        type: choice
+        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2]
+        required: true
+      seeds:
+        description: 'Seed range (start:count)'
+        type: string
+        required: true
+      shards:
+        description: Parallel jobs (1–8)
+        type: string
+        default: '4'
+      modes:
+        description: Comma-separated modes
+        type: string
+        default: normal,forced,roblox
+      known:
+        description: Optional repository-relative known failure file
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hunt-${{ github.ref }}-${{ inputs.build }}-${{ inputs.generator }}-${{ inputs.seeds }}-${{ inputs.modes }}-${{ inputs.known }}
+  cancel-in-progress: true
+
+env:
+  GENERATOR: ${{ inputs.generator }}
+  SEEDS: ${{ inputs.seeds }}
+  SHARDS: ${{ inputs.shards }}
+  MODES: ${{ inputs.modes }}
+  KNOWN: ${{ inputs.known }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ranges: ${{ steps.plan.outputs.ranges }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          ranges=$(python3 tests/hunt_r1.py plan --generator "$GENERATOR" --seeds "$SEEDS" \
+            --shards "$SHARDS" --modes "$MODES" --known "$KNOWN")
+          echo "ranges=$ranges" >> "$GITHUB_OUTPUT"
+
+  hunt:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.ranges) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run generator
+        shell: bash
+        env:
+          BUILD: ${{ inputs.build }}
+          START: ${{ matrix.start }}
+          COUNT: ${{ matrix.count }}
+          ID: ${{ matrix.id }}
+        run: |
+          IFS=, read -ra modes <<< "$MODES"
+          python "tests/$GENERATOR.py" "./$BUILD" "$START" "$COUNT" "${modes[@]}" > "hunt-$ID.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hunt-${{ matrix.id }}
+          path: hunt-${{ matrix.id }}.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  collect:
+    needs: [plan, hunt]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hunt-*
+          merge-multiple: true
+          path: logs
+      - name: Report new keys and require complete shards
+        shell: bash
+        env:
+          STATUS: ${{ needs.hunt.result }}
+        run: |
+          python3 tests/hunt_r1.py collect --generator "$GENERATOR" --seeds "$SEEDS" \
+            --shards "$SHARDS" --modes "$MODES" --known "$KNOWN" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$STATUS" == success ]]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-failures
+          path: failures.txt
+          if-no-files-found: error
+          overwrite: true
