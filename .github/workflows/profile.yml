@@ -26,74 +26,21 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: oinkskibidi/luau-decompiler
-          ref: 09a8285319d78e123d8c9f2a68a03880abaf143e
-          path: port
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Compare RD11 R9 behavior and state machines on both pinned builds
+      - name: Rank pass and function changes on the speed corpus
+        env:
+          BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
+          CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
           set -o pipefail
-          build=builds/LuauDecompiler_v17_wip.luau
-          test "$(git rev-parse HEAD^)" = 9a2968c54fa6d781057cbc187ddbc2139d3f0cd2
-          test "$(git -C port rev-parse HEAD)" = 09a8285319d78e123d8c9f2a68a03880abaf143e
-          git diff --exit-code HEAD^ -- "$build" tests/open_bugs.luau tests/harness_r3.py
-          test "$(git hash-object "$build")" = 4aaff9abe599059008775d026133ec56dae82e95
-          test "$(git hash-object "port/$build")" = bd98ac26a4d88184aeda358ff7556f72a58ab56e
-          {
-            git rev-parse HEAD HEAD^
-            git -C port rev-parse HEAD
-            git hash-object "$build" "port/$build"
-            PYTHONPATH=tests python -u - <<'PY'
-          from pathlib import Path
-          import harness_r3 as H
-
-          case = "RD11_r9_inlined_early_return"
-          [(name, src)] = H.load_cases("tests/open_bugs.luau", case)
-          assert name == case and H.load_cases("port/tests/open_bugs.luau", case) == [(name, src)]
-          print(case, H.VERSIONS)
-          allowed, opts = H.case_directives(src)
-          assert allowed == H.CASE_MODES and len(set(H.CONFIGS)) == 9
-          for label, root in [("main", Path(".")), ("pr128", Path("port"))]:
-              path = root / "builds/LuauDecompiler_v17_wip.luau"
-              keep, offsets = H.code_offsets(path.read_text())
-              dec = {m: H.Decompiler(path, ", forceDispatch=true" if m == "forced" else "")
-                     for m in ("normal", "forced", "roblox")}
-              for o, g in H.CONFIGS:
-                  ok, trace, bc = H.run_program(src, o, g)
-                  assert ok, trace
-                  print(label, f"O{o}g{g}", "original", repr(trace))
-                  for mode, d in dec.items():
-                      data = H.roblox_encode(bc, offsets(bc)) if mode == "roblox" else bc
-                      status, detail, text = H.check(d, src, o, g, bc=bc, decomp_input=data, opts=opts)
-                      if mode == "normal":
-                          plain = text
-                      if mode == "roblox" and status == "pass":
-                          if text.removeprefix("-- note: 24 trailing bytes after the chunk were ignored\n") != plain:
-                              status = "roblox_diff"
-                      machines = text.count("emitted as a state machine") if text is not None else "unknown"
-                      print("RESULT", label, f"O{o}g{g}", mode, status, f"machines={machines}", detail)
-                      if mode == "normal" and (o == 2 or machines) or status != "pass":
-                          print(text)
-                  if o == 2 and g == 2:
-                      vm = dec["normal"].L
-                      listing = vm.load_chunk("return DEC.disassemble(...)")(vm.create_string(bc))[0]
-                      print(listing.as_bytes().decode() if hasattr(listing, "as_bytes") else str(listing))
-          PY
-          } | tee profile.txt
-          test "$(grep -c '^RESULT ' profile.txt)" = 54
+          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
           {
             echo '```text'
-            grep '^RESULT ' profile.txt
+            cat profile.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
         shell: bash
