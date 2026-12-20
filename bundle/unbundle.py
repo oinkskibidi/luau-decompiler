@@ -109,7 +109,8 @@ def main():
         text = strip(text, json.load(open(mp)))
     flat = os.path.join(HERE, "out", f"unbundled_{label}.luau")
     os.makedirs(os.path.dirname(flat), exist_ok=True)
-    open(flat, "w", newline="").write(text)
+    with open(flat, "w", newline="") as f:
+        f.write(text)
     src = src or os.path.join(HERE, "out", f"src_{label}")
     sys.exit(subprocess.call([sys.executable, os.path.join(HERE, "split.py"), flat, "--src", src, "--label", label]))
 
