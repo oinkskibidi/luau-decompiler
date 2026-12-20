@@ -16,7 +16,9 @@ build, path = argv[0], argv[1]
 nflip = int(argv[2]) if len(argv) > 2 else 300
 src_dec = open(build).read()
 L = pluau.Lua(); L.globals().set("DEC", L.load_chunk(src_dec, name="=dec")()[0])
-f = L.load_chunk("""local bc, key = ... local o = {header=false}
+f = L.load_chunk("""local bc, key, forced, ctor, deinline = ...
+local o = {header=false, vectorCtor=ctor, deinline=deinline}
+if forced then o.forceDispatch = true end
 if key == 1 then o.opcodeKey = false elseif key == 2 then o.opcodeKey = 227 end
 local ok, r = pcall(DEC.decompile, bc, o)
 return ok, type(r), tostring(r)""")
@@ -26,8 +28,8 @@ local b, pb = pcall(DEC.parseChunk, bc, {opcodeKey = 227})
 local function bad(c) local n = 0 for id = 0, #c.protos do for _, i in c.protos[id].code do if i.unsupported then n += 1 end end end return n end
 return a and bad(pa) == 0 and b and bad(pb) == 0""")
 _k, offs = H.code_offsets(src_dec)
-def dec(bc, key=0):
-    ok, ty, r = f(L.create_string(bc), key)
+def dec(bc, opts, forced=False):
+    ok, ty, r = f(L.create_string(bc), 0, forced, *opts)
     return ok, ty, (r.as_bytes().decode(errors="replace") if hasattr(r, "as_bytes") else str(r))
 cases = [c for i, c in enumerate(H.load_cases(path)) if i % shard_n == shard_k]
 FULL, EDGE = 4096, 2048
@@ -35,26 +37,34 @@ trunc_acc = trunc_n = flips = flip_err = flip_ok = badtype = 0; ambig = 0; total
 rng = random.Random(1234)
 t0 = time.time()
 for name, src in cases:
+    allowed, opts = H.case_directives(src)
+    force_plain = "normal" not in allowed and "forced" in allowed
     for O, g in ((0, 0), (2, 2), (1, 1)):
         bc = H.compile_src(src, O, g)
         if bc[:1] == b"\x00": continue
         total += 1
-        enc = H.roblox_encode(bc, offs(bc))[:-24]
-        if amb(L.create_string(enc))[0]: ambig += 1; print("AMBIGUOUS", name, O, g, flush=True)
-        for variant in (bc, enc):
+        variants = []
+        if "normal" in allowed or force_plain:
+            variants.append((bc, force_plain))
+        if "roblox" in allowed:
+            enc = H.roblox_encode(bc, offs(bc))[:-24]
+            if amb(L.create_string(enc))[0]: ambig += 1; print("AMBIGUOUS", name, O, g, flush=True)
+            variants.append((enc, False))
+        for variant, forced in variants:
             vlen = len(variant)
             points = range(1, vlen) if vlen <= FULL else sorted(set(range(1, EDGE)) | set(range(vlen - EDGE, vlen)) | set(range(EDGE, vlen - EDGE, 7)))
             for n in points:
                 trunc_n += 1
-                ok, ty, r = dec(variant[:n])
+                ok, ty, r = dec(variant[:n], opts, forced)
                 if ok: trunc_acc += 1; print("TRUNC ACCEPTED", name, f"O{O}g{g}", n, "/", len(variant), flush=True)
                 elif ty != "string": badtype += 1; print("NONSTRING ERROR", name, n, r[:100], flush=True)
+        flip_input, flip_forced = variants[0]
         for _ in range(nflip // 10):
-            b = bytearray(bc)
+            b = bytearray(flip_input)
             for _ in range(rng.randint(1, 4)):
                 b[rng.randrange(1, len(b))] = rng.randrange(256)
             flips += 1
-            ok, ty, r = dec(bytes(b))
+            ok, ty, r = dec(bytes(b), opts, flip_forced)
             if ok: flip_ok += 1
             elif ty != "string": badtype += 1; print("NONSTRING ERROR flip", name, r[:100], flush=True)
             else: flip_err += 1
