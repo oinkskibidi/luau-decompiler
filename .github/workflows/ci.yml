@@ -7,6 +7,7 @@ on:
         type: string
         default: ''
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -76,6 +77,7 @@ jobs:
         run: |
           git ls-files -z '*.py' | xargs -0 python -m py_compile
           bash -n .github/gate.sh
+          shellcheck .github/gate.sh
           if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
             git diff --check "$BASE_SHA" HEAD
           fi
@@ -94,16 +96,18 @@ jobs:
       tag: pr
       known: ${{ github.event_name != 'workflow_dispatch' && 'tests/known/v17_wip.txt' || inputs.known }}
       suite_shards: '8'
-      fuzz1: '5000:200'
-      fuzz2: '350:100'
+      fuzz1: ${{ github.event.pull_request.draft && '0' || '5000:200' }}
+      fuzz2: ${{ github.event.pull_request.draft && '0' || '350:100' }}
+      robust: ${{ !github.event.pull_request.draft }}
       robust_shards: '24'
       robust_subset: '4'
-      groups: '5'
-      max_parallel: '5'
+      skip: ${{ github.event.pull_request.draft && 'stress' || '' }}
+      groups: ${{ github.event.pull_request.draft && '2' || '5' }}
+      max_parallel: ${{ github.event.pull_request.draft && '2' || '5' }}
 
   speed:
     needs: gate
-    if: github.event_name == 'pull_request' && needs.gate.result == 'success'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.gate.result == 'success'
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 180
