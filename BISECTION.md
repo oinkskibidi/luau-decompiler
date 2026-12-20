@@ -87,3 +87,22 @@ Re-check after the next merges (run [50617333636](https://github.com/oinkskibidi
 | + #80 DJ (`103fb37`) | 0.9927 [0.9913, 0.9952] |
 
 Correctness fixes landing on top keep v17 faster than stable. Promotion still requires a full strict gate with no known-failure exceptions (81 fallback keys remain, #58/#86) and the scaling gate.
+
+## Hardware check and k63 (2026-12-20 14:20 UTC)
+
+A 90-round rerun of the post-#111 measurement (run [50633434618](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50633434618), Intel Xeon 6975P-C, A/A 0.9991 [0.9963, 1.0011], valid):
+
+| main | q vs stable v16j [95% CI] |
+|---|---|
+| `1f2116c` (+ #111) | 1.0019 [0.9994, 1.0054] |
+| `c7cbfd4` (+ #85) | 1.0025 [1.0009, 1.0038] |
+
+The same `c7cbfd4` build measured 0.9934 on an AMD EPYC 7763 runner ([50619161552](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50619161552)). So before k63, v17 was at parity with stable, within about ±0.5% depending on the runner CPU, rather than clearly faster. #111 did not move the median.
+
+k63 (#124, merged as `788b1c8`) removes the redundant per-chunk purity table, its write scan and the harmlessAt index:
+
+| Build | q [95% CI] | Run |
+|---|---|---|
+| `d9854ae` (k63) vs `1f2116c` | **0.9630** [0.9614, 0.9656], A/A 0.9992 [0.9974, 1.0022] | [50630614725](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630614725) |
+
+That is about 3.7% faster than the previous main. A fresh v17-vs-stable measurement on main follows when CI capacity allows.
