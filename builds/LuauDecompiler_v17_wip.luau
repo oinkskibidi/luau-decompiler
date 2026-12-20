@@ -13476,6 +13476,22 @@ local function optimizedInput(chunk)
 	return false
 end
 
+-- A fresh table used only as the receiver of named field accesses cannot
+-- expose its layout (e.g. an inlined `b = b or {}; b.n = ...`).
+local function namedFieldsOnly(p, i, r)
+	local uses = i and i.op == OP.NEWTABLE and i.defUses and i.defUses[r]
+	if not uses or #uses == 0 or (p.captureOpenAt and p.captureOpenAt(r, i.pc)) then
+		return false
+	end
+	for _, pc in uses do
+		local u = p.code[pc]
+		if u.b ~= r or (u.op ~= OP.GETTABLEKS and u.op ~= OP.SETTABLEKS) then
+			return false
+		end
+	end
+	return true
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -13674,7 +13690,8 @@ function Printer:assign(s, fctx, out)
 			and ((tbl.predHash or 0) > 0 or (tbl.predArr or 0) > 0) then
 			local p = fctx.p
 			local i = s.pc and p.code[s.pc]
-			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+			if not namedFieldsOnly(p, i, r)
+				and (optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true))) then
 				str = "(" .. str .. ")"
 			end
 		end
