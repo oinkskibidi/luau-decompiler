@@ -596,6 +596,11 @@ local ESCAPES = { ["\a"] = "\\a", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n"
 -- v16j: explicit ASCII classes: %c / %a / %w / %u depend on the C locale (e.g. Latin-1 letters, or bytes 128-159
 -- as control characters, which split UTF-8 sequences: regress R060)
 local fmtStringEsc local function fmtString(s) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- Printable ASCII is already valid UTF-8 and needs only quote and backslash checks.
+	if #s > 1024 and not string.find(s, '"', 1, true) and not string.find(s, "\\", 1, true)
+		and not string.find(s, "[^ -~]") then
+		return '"' .. s .. '"'
+	end
 	local pattern = utf8.len(s) and '[\0-\31\127\\"]' or '[\0-\31\127\\"\128-\255]'
 	local out = string.gsub(s, pattern, fmtStringEsc or (function() fmtStringEsc = function(ch)
 		local e = ESCAPES[ch]
@@ -11688,19 +11693,34 @@ function Printer:singleResultBoundary(e, text)
 	return "\6" .. id .. "\7" .. text .. "\8" .. id .. "\7"
 end
 
-function Printer:resolveSingleResults(body)
-	if not string.find(body, "\6", 1, true) and not string.find(body, "\8", 1, true) then
+-- Jump between marker starts with a plain search. A pattern scan over the whole
+-- body would also visit every byte of every string literal twice.
+local function resolveBoundary(printer, body, marker, paren)
+	local pos = string.find(body, marker, 1, true)
+	if not pos then
 		return body
 	end
-	local function boundary(id, paren)
-		return self:libraryIsTrusted(self.singleResultSites[tonumber(id)]) and "" or paren
+	local pattern = marker .. "(%d+)\7"
+	local parts, start = {}, 1
+	while pos do
+		local first, last, id = string.find(body, pattern, pos)
+		if not first then
+			break
+		end
+		table.insert(parts, string.sub(body, start, first - 1))
+		if not printer:libraryIsTrusted(printer.singleResultSites[tonumber(id)]) then
+			table.insert(parts, paren)
+		end
+		start = last + 1
+		pos = string.find(body, marker, start, true)
 	end
-	body = string.gsub(body, "\6(%d+)\7", function(id)
-		return boundary(id, "(")
-	end)
-	return (string.gsub(body, "\8(%d+)\7", function(id)
-		return boundary(id, ")")
-	end))
+	table.insert(parts, string.sub(body, start))
+	return table.concat(parts)
+end
+
+function Printer:resolveSingleResults(body)
+	body = resolveBoundary(self, body, "\6", "(")
+	return resolveBoundary(self, body, "\8", ")")
 end
 
 -- v16k fix-r4a: the printed code's helpers (a stored multi-value result: table.pack / table.unpack; a SETLIST that
@@ -15769,23 +15789,7 @@ do
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
 		if #sites == 0 then
-			if #vars == 0 then
-				return body
-			end
-			-- A long initializer can follow the last declaration. Only match patterns
-			-- through the last possible marker terminator, not through the literal.
-			if #body > 1024 then
-				local last = 0
-				local pos = string.find(body, "\2", 1, true)
-				while pos do
-					last = pos
-					pos = string.find(body, "\2", pos + 1, true)
-				end
-				if #body - last > 1024 then
-					return string.gsub(string.sub(body, 1, last), "\1%d+\2", "") .. string.sub(body, last + 1)
-				end
-			end
-			return (string.gsub(body, "\1%d+\2", ""))
+			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
