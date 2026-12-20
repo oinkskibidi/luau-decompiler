@@ -21,6 +21,6 @@ def differential_key(family, line):
     if not match:
         return None
     mode, case, config, status = match.groups()
-    if family != "suite":
+    if family not in ("suite", "modules"):
         case = case.removeprefix("seed=")
     return f"{family} {mode} {case} {config} {status}"
