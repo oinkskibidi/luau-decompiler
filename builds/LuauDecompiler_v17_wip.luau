@@ -11898,12 +11898,72 @@ function Printer:nested(stmts, fctx, out, beforePop)
 	fctx.indent -= 1
 end
 
+-- CY: a folded initializer can leave a captured register without a printed local.
+-- A later write through the same cell need not have any ordinary def-use edge
+-- across the construct, so hoistInfo alone cannot keep the closure and write together.
+function Printer.captureHoists(s, fctx)
+	local p = fctx.p
+	if fctx.dispatch or not p.refCaptured or not next(p.refCaptured)
+		or type(s.s) ~= "number" or type(s.m) ~= "number" then
+		return s.hoist
+	end
+	local first
+	for r in p.refCaptured do
+		if not fctx:activeVar(r) then
+			first = first or {}
+			first[r] = false
+		end
+	end
+	if not first then return s.hoist end
+	for _, h in s.hoist or EMPTY_LIST do
+		first[h.r] = nil
+	end
+	if not next(first) then return s.hoist end
+	local exits = {}
+	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
+		local i = p.insns[k]
+		if i.pc >= s.m then break end
+		if i.dead then continue end
+		for _, r in i.writes do
+			if first[r] == false then
+				first[r] = i.pc
+			end
+		end
+		for _, pc in i.succ do
+			if pc < s.s or pc >= s.m then
+				table.insert(exits, i)
+				break
+			end
+		end
+	end
+	local hoist = s.hoist
+	for r, pc in first do
+		if pc then
+			for _, i in exits do
+				-- captureOpenAt includes a capture at this pc, but precedes a close.
+				if not (i.op == OP.CLOSEUPVALS and i.a <= r) and p.captureOpenAt(r, i.pc) then
+					if hoist == s.hoist then
+						hoist = table.clone(s.hoist or EMPTY_LIST)
+					end
+					table.insert(hoist, { r = r, pc = pc })
+					break
+				end
+			end
+		end
+	end
+	if hoist ~= s.hoist then
+		table.sort(hoist, function(a, b) return a.r < b.r end)
+	end
+	return hoist
+end
+
 function Printer:hoist(s, fctx, out)
-	if not s.hoist then
+	local hoist = Printer.captureHoists(s, fctx)
+	if not hoist then
 		return
 	end
 	local names = {}
-	for _, h in s.hoist do
+	for _, h in hoist do
 		if not fctx:activeVar(h.r) then
 			-- v16j names: only a debug local that holds the hoisted value (was: any later local of the register)
 			-- v16j fallback: synthetic condition flags have no debug local; retain collision-safe names (regress R047-R053).
