@@ -32,12 +32,11 @@ jobs:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
-          {
-            echo '```text'
-            cat profile.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          git fetch --depth 1 origin 33e48c6eab23374b813f13b8c054f88133869a05
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > candidate.luau
+          git show FETCH_HEAD:tests/regress.d/0086-conditional-boundaries.luau > tests/regress.d/0086-conditional-boundaries.luau
+          python tests/suite_files.py > tests/all.luau
+          python tests/inspect_delta.py | tee profile.txt
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
