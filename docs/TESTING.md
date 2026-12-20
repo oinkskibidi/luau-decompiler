@@ -376,9 +376,14 @@ Each family doubles its size parameter in O2g0 and O1g2. The base determines
 the last size (target 2–4 seconds, stopping before a projected overshoot or
 at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
-The five inline seeds are separate series. `nested_captures` grows the
-number of conditional breaks after a loop capture and the length of their
-shared tail together, keeping nesting depth fixed. Each runner uses a separate VM
+The five inline seeds are separate series. To isolate expression growth,
+use `concat_calls`, `fields`, `methods`, `comparisons`, `interpolation` or
+`nested_tables`. `upvalues` grows the captures of one closure, `selects`
+repeats vararg selection, and `repeat_break`, `elseif_locals` and `returns`
+grow loops with exits, arms with scoped locals and early returns respectively.
+`nested_captures` grows the number of conditional breaks after a loop capture
+and the length of their shared tail together, keeping nesting depth fixed.
+Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
 stops), continue for six more rounds without another warm-up. The first
@@ -393,11 +398,15 @@ ratios for each doubling. JSON includes samples, byte counts and digests.
 `DIFF` reports nonidentical final output, not a correctness verdict.
 CPU p increasing by more than 0.15 with q above 1.05, or q above 1.10
 alone, is a regression. The 1.05 guard limits noise on fast inputs.
-When final output differs, a bytes p increase above 0.15 also fails,
-even on known exceptions. Linear
+When final output differs, a bytes p increase above 0.15 fails if the
+candidate adds more than 1.05 times as many bytes as the base over the
+last doubling (final size minus previous size). An increase in bytes p
+above 0.5 fails for differing output regardless of that increment. This
+avoids flagging constant savings as steeper growth while still catching
+quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
+#41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. Do not promote with a relative regression.

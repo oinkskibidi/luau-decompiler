@@ -619,8 +619,8 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
 				return false
 			end
-			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
-			local tbl = store.ctor and pending[store.b]
+			local store = if ui.op == OP.MOVE then p.code[u + ui.size] else ui
+			local tbl = store and store.ctor and blockOf[store.pc] == blockOf[i.pc] and pending[store.b]
 			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
 				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
 				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
