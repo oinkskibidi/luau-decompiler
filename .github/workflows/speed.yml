@@ -92,7 +92,7 @@ jobs:
             git show "$sha:$path" > "$file"
             digest=$(sha256sum "$file")
             printf '%s\t%s\t%s\n' "$file" "$spec" "$sha" >> .scratch/builds.tsv
-            printf -- '- `%s` (`%s`): commit `%s`, SHA-256 `%s`\n' \
+            printf -- "- \`%s\` (\`%s\`): commit \`%s\`, SHA-256 \`%s\`\n" \
               "$spec" "$file" "$sha" "${digest%% *}" >> "$GITHUB_STEP_SUMMARY"
             builds+=("$file")
           done
