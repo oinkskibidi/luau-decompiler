@@ -18,12 +18,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Check Actions workflows
+        shell: bash
+        run: |
+          mkdir -p .scratch
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o .scratch/actionlint.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  .scratch/actionlint.tar.gz' | sha256sum --check
+          tar -xzf .scratch/actionlint.tar.gz -C .scratch actionlint
+          .scratch/actionlint
+      - name: Check scripts and changed lines
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git ls-files -z '*.py' | xargs -0 python -m py_compile
+          bash -n .github/gate.sh
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git diff --check "$BASE_SHA" HEAD
+          fi
+      - run: pip install -r requirements.txt
+      - name: Exercise hunt and reduction helpers
+        run: python tests/test_ci_tools.py
+      - name: Test the bundle when present
+        run: |
+          if [[ -d bundle ]]; then python bundle/tests/run_tests.py; fi
+
   gate:
+    needs: lint
     uses: ./.github/workflows/gate.yml
     with:
       build: builds/LuauDecompiler_v16k_wip.luau
       tag: pr
-      known: ${{ inputs.known || '' }}
+      known: ${{ github.event_name != 'workflow_dispatch' && 'tests/known/v16k_wip.txt' || inputs.known }}
       suite_shards: '8'
       fuzz1: '5000:200'
       fuzz2: '350:100'
@@ -68,6 +105,8 @@ jobs:
         run: |
           python tests/cpugate_r1.py .scratch/base.luau builds/LuauDecompiler_v16k_wip.luau \
             --rounds 15 --aa > .scratch/speed.txt
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          cat .scratch/speed.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```text'
+            cat .scratch/speed.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

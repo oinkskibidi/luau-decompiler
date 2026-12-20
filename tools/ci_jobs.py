@@ -9,7 +9,7 @@ def pages(endpoint):
     return json.loads(data)
 
 
-def main():
+def job_counts():
     counts = Counter()
     runs = set()
     for status in ("in_progress", "queued"):
@@ -18,6 +18,11 @@ def main():
     for run in runs:
         for page in pages(f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"):
             counts.update(job["status"] for job in page["jobs"])
+    return counts
+
+
+def main():
+    counts = job_counts()
     active = counts["in_progress"]
     print(f"in_progress={active} queued={counts['queued']} free={max(0, 20 - active)}/20 "
           "(this repository only; subtract other repositories' usage)")
