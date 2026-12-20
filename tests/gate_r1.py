@@ -7,10 +7,11 @@ Full correctness gate, parts run in parallel (correctness only -- never benchmar
   robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
   style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
   stress  stress_r1 BUILD --modes normal,roblox (programs near Luau's local / nesting limits)
-  fbcount fallback count over all.luau (must be 0) [+ the fuzz1 range with --fb] (normal mode)
+  fbcount fallback count over all.luau (no new fallbacks) [+ the fuzz1 range with --fb] (normal mode)
+  --known FILE  allow exact failure keys with bug references (see docs/TESTING.md)
   --speed REF1,REF2  after everything else: speedtest_r1 REF1 REF2 BUILD (interleaved timing; log_speed_<TAG>.txt)
 Raw logs: gate_<TAG>/<part>.txt (pluau's 'Lua VM is being closed' noise removed). Summary: log_gate_<TAG>.txt.
-Verdict PASS only if every part printed '# COMPLETE' and there is no FAIL line other than 'badtest' (the original
+Verdict PASS only if every part printed '# COMPLETE' and there is no new failure other than 'badtest' (the original
 program itself fails to run, e.g. a non-terminating generated program); badtests are listed separately."""
 import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
 from pathlib import Path
@@ -36,6 +37,7 @@ parser.add_argument("--no-robust", action="store_true")
 parser.add_argument("--fb", action="store_true")
 parser.add_argument("--speed", default="")
 parser.add_argument("--frozen", type=Path)
+parser.add_argument("--known", type=Path)
 parser.add_argument("--skip", default="")
 parser.add_argument("--fixed", action="store_true")
 mode = parser.add_mutually_exclusive_group()
@@ -50,6 +52,20 @@ if args.robust_subset is not None and not 0 <= args.robust_subset <= args.robust
 f1, f2, f3b, f3a2 = args.fuzz1, args.fuzz2, args.fuzz3b, args.fuzz3a2
 build, tag = os.path.abspath(args.build), args.tag
 source = args.frozen.resolve() if args.frozen else Path(".")
+known = {}
+if args.known:
+    try:
+        lines = args.known.read_text().splitlines()
+    except OSError as e:
+        parser.error(str(e))
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, _, ref = line.strip().partition(" #")
+        key = " ".join(key.split())
+        if not key or not ref.strip():
+            parser.error(f"{args.known}:{lineno}: expected KEY # BUG_REFERENCE")
+        known[key] = ref.strip()
 os.chdir(Path(__file__).resolve().parent)
 py = sys.executable
 logdir = Path(f"gate_{tag}")
@@ -199,26 +215,111 @@ summary = [f"# gate_r1 build={os.path.basename(build)} sha256={build_sha} "
            f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} robust={not no_robust} python={sys.version.split()[0]}"]
 ok = True
 badtests = []
+xfail = set()
+completed = set()
+
+
+def failure_key(name, line):
+    if name.startswith(("suite", "fuzz_")):
+        m = re.match(r"FAIL (\[\w+\]) (.+?) (O\dg\d) (\w+):", line)
+        if m:
+            mode, case, config, status = m.groups()
+            family = "suite" if name.startswith("suite") else name.rsplit("_", 1)[0]
+            if family != "suite":
+                case = case.removeprefix("seed=")
+            return f"{family} {mode} {case} {config} {status}"
+    elif name == "style":
+        m = re.match(r"FAIL (.+? O\dg\d) ", line)
+        if m:
+            return "style " + m[1]
+    elif name == "seeds":
+        m = re.match(r"FAIL seed=(\d+) ", line)
+        if m:
+            return "seeds " + m[1]
+    elif name == "stress":
+        m = re.match(r"FAIL \[(\w+)\] (\S+) n=(\d+) (O\dg\d) ", line)
+        if m:
+            return f"stress {m[2]} {m[3]} {m[4]} {m[1]}"
+    elif name.startswith("robust_"):
+        m = re.match(r"TRUNC ACCEPTED (.+?) (O\dg\d) (\d+) /", line)
+        if m:
+            return f"robust {m[1]} {m[2]} trunc {m[3]}"
+        m = re.match(r"NONSTRING ERROR flip (\S+)", line)
+        if m:
+            return f"robust {m[1]} flip"
+        m = re.match(r"NONSTRING ERROR (\S+) (\d+)", line)
+        if m:
+            return f"robust {m[1]} nonstring {m[2]}"
+    return None
+
+
+def covered(key):
+    """Only report XPASS for keys in completed shards and selected seed ranges."""
+    family, _, rest = key.partition(" ")
+    if family.startswith("fuzz_"):
+        m = re.match(r"\[\w+\] (\d+) ", rest)
+        if not m:
+            return False
+        for name in completed:
+            if name.startswith(family + "_"):
+                start, count = map(int, parts[name][3:5])
+                if start <= int(m[1]) < start + count:
+                    return True
+        return False
+    if family in ("suite", "robust", "fbcount"):
+        if family == "suite":
+            rest = rest.partition(" ")[2]
+        case = rest.split(" O", 1)[0] if family != "robust" else rest.partition(" ")[0]
+        if case not in case_numbers:
+            return False
+        if family == "suite" and args.suite_shards > 1:
+            return f"suite_{case_numbers[case] % args.suite_shards}" in completed
+        if family == "robust":
+            return f"robust_{case_numbers[case] % nsh}" in completed
+    if family == "seeds" and rest not in SEEDS:
+        return False
+    return family in completed
+
+
 def judge(name, rc, dt, text):
     complete = "# COMPLETE" in text
-    fails = [l for l in text.splitlines() if l.startswith("FAIL") or "TRUNC ACCEPTED" in l or "NONSTRING" in l
-             or l.startswith("BADTEST") or "MEMWATCH: killed" in l]
-    real = [l for l in fails if "badtest" not in l and not l.startswith("BADTEST")]
-    badtests.extend(l for l in fails if l not in real)
+    if complete and rc == 0:
+        completed.add(name)
+    real = []
+
+    def record(key, line):
+        if key in known:
+            xfail.add(key)
+        else:
+            real.append(line)
+
+    for line in text.splitlines():
+        if line.startswith("BADTEST") or re.match(r"FAIL .*? O\dg\d (?:behaviour )?badtest\b", line):
+            badtests.append(line)
+        elif line.startswith(("FAIL", "TRUNC ACCEPTED", "NONSTRING")) or "MEMWATCH: killed" in line:
+            record(failure_key(name, line), line)
     keep = [l for l in text.splitlines() if l.startswith(("SUMMARY", "still failing", "chunks=", "corruptions=", "#  MEM",
                                                            "# MEMWATCH")) or "decompilations use the state machine" in l]
     if name == "seeds":
-        m = re.search(r"still failing: (\[.*\])", text)
-        if not m or m.group(1) != "[]":
-            real.append("seeds still failing: " + (m.group(1) if m else "?"))
+        m = re.search(r"^still failing: \[((?:\d+(?:, \d+)*)?)\]$", text, re.M)
+        if not m:
+            real.append("seeds: missing or invalid summary")
+        elif m[1]:
+            for seed in m[1].split(", "):
+                record("seeds " + seed, "seeds still failing: " + seed)
     if name == "fbcount":
-        m = re.search(r"tests: (\d+) of", text)
-        if not m or m.group(1) != "0":
-            real.append("fbcount: suite tests use the state machine: " + (m.group(1) if m else "?"))
+        m = re.search(r"^tests: (\d+) of", text, re.M)
+        hits = re.findall(r"^[ \t]+tests:(.+)/(O\dg\d)$", text, re.M)
+        if not m or int(m[1]) != len(hits):
+            real.append("fbcount: missing summary or incomplete suite fallback list")
+        for case, config in hits:
+            key = f"fbcount {case} {config}"
+            record(key, key + ": suite test uses the state machine")
     if name.startswith("robust"):
         m = re.search(r"accepted_truncations=(\d+).*\n.*nonstring_errors=(\d+)", text)
-        if not m or m.group(1) != "0" or m.group(2) != "0":
-            real.append("robust: accepted truncations / nonstring errors / missing summary")
+        counts = (len(re.findall(r"^TRUNC ACCEPTED ", text, re.M)), len(re.findall(r"^NONSTRING ERROR ", text, re.M)))
+        if not m or tuple(map(int, m.groups())) != counts:
+            real.append("robust: missing summary or incomplete failure list")
     status = "OK " if complete and not real and rc == 0 else "BAD"
     summary.append(f"{status} {name:14s} rc={rc} {dt:6.0f}s complete={complete} real_fails={len(real)} | " + " | ".join(keep))
     summary.extend("      " + l[:220] for l in real[:30])
@@ -227,6 +328,12 @@ def judge(name, rc, dt, text):
 
 for result in results:
     ok = judge(*result) and ok
+if args.known:
+    case_numbers = {case.strip(): i for i, case in enumerate(re.findall(r"^--== (.+)$", suite_text, re.M))}
+    xpass = {key for key in known.keys() - xfail if covered(key)}
+    summary.append(f"known failures: {len(xfail)} xfail, {len(xpass)} xpass")
+    for label, keys in (("XFAIL", xfail), ("XPASS", xpass)):
+        summary.extend(f"  {label} {key} # {known[key]}" for key in sorted(keys)[:30])
 if badtests:
     summary.append(f"badtests (original program does not run; not decompiler failures): {len(badtests)}")
     summary += ["      " + l[:160] for l in sorted(set(badtests))[:20]]

@@ -14,6 +14,10 @@ on:
         description: Repository-relative suite directory (empty for live)
         type: string
         default: ''
+      known:
+        description: Repository-relative known failure file (empty for strict checks)
+        type: string
+        default: ''
       fuzz1:
         description: 'fuzz_r1 start:count or 0'
         type: string
@@ -63,6 +67,7 @@ on:
       build: {type: string, default: builds/LuauDecompiler_v16k_wip.luau}
       tag: {type: string, default: ci}
       frozen: {type: string, default: ''}
+      known: {type: string, default: ''}
       fuzz1: {type: string, default: '5000:300'}
       fuzz2: {type: string, default: '350:200'}
       fuzz3b: {type: string, default: '0'}
@@ -82,6 +87,7 @@ env:
   BUILD: ${{ inputs.build }}
   TAG: ${{ inputs.tag }}
   FROZEN: ${{ inputs.frozen }}
+  KNOWN: ${{ inputs.known }}
   FUZZ1: ${{ inputs.fuzz1 }}
   FUZZ2: ${{ inputs.fuzz2 }}
   FUZZ3B: ${{ inputs.fuzz3b }}

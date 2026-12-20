@@ -1,5 +1,11 @@
 name: CI
 on:
+  workflow_dispatch:
+    inputs:
+      known:
+        description: Repository-relative known failure file (empty for strict checks)
+        type: string
+        default: ''
   pull_request:
   push:
     branches: [main]
@@ -17,6 +23,7 @@ jobs:
     with:
       build: builds/LuauDecompiler_v16k_wip.luau
       tag: pr
+      known: ${{ inputs.known || '' }}
       suite_shards: '8'
       fuzz1: '5000:200'
       fuzz2: '350:100'

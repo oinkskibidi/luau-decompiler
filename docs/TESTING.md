@@ -46,7 +46,44 @@ options identical throughout:
    and real failures fail the gate. Original programs that cannot run
    (`badtest`) are reported separately. Historical seeds must have no remaining
    failures, the suite must have zero fallbacks and robustness must have no
-   accepted truncations or non-string errors.
+   accepted truncations or non-string errors unless explicitly tracked below.
+
+## Known failures on development builds
+
+By default, the gate is strict. For a development build, pass `--known FILE`
+to the normal gate or to all distributed invocations. For example, from
+`tests/`, use `python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau dev --known known.txt`.
+The file is relative to the invoking directory. Each nonblank, non-comment
+line must contain an exact key followed by ` # ` and a **required bug
+reference**. There are no wildcards. Example entries (illustrative only):
+
+```text
+# Link each exception to the bug that will remove it.
+suite [normal] basic_arith O0g0 mismatch # BUG-101
+style S001_tail_if_in_loops_not_continue O2g0 # BUG-102
+fbcount multret_basic O1g0 # BUG-103
+fuzz_r1 [forced] 5012 O1g1 mismatch # BUG-104
+seeds 26 # BUG-105
+stress guards_plain_for 1000 O2g2 roblox # BUG-106
+robust basic_arith O2g2 trunc 123 # BUG-107
+robust basic_arith nonstring 123 # BUG-108
+robust basic_arith flip # BUG-109
+```
+
+Suite and fuzz keys use the failure kind before the colon, not the diagnostic
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`),
+not its chunk name. Style and fallback keys identify one case/configuration.
+Historical seeds are tracked by seed number. Robustness uses the truncation
+offset for accepted truncations and non-string errors, or `flip` for a
+corruption that returned a non-string error. Keys never include shard numbers.
+
+The summary counts distinct keys and lists up to 30 per category. An observed
+exception is **XFAIL**. An exception absent from a completed, applicable part
+is **XPASS**: informational, and a reason to check whether the entry can be
+removed. Unlisted failures, including new suite fallbacks, still fail the gate.
+Missing or stale results, crashes, incomplete summaries and infrastructure
+failures cannot be excused. A passing development run with exceptions is not
+a substitute for a strict promotion gate.
 
 ## GitHub Actions
 
@@ -58,6 +95,7 @@ workflow. All paths here are relative to the repository root.
 | `build` | `builds/LuauDecompiler_v16k_wip.luau` | Single module to test |
 | `tag` | `ci` | Log and artifact identifier |
 | `frozen` | empty | Live suite, or a directory such as `tests/frozen/v16j3_suite` |
+| `known` | empty | Optional repository-relative failure file, also available when dispatching `ci.yml` |
 | `fuzz1`, `fuzz2` | `5000:300`, `350:200` | Start seed and count; `0` disables a generator |
 | `fuzz3b`, `fuzz3a2` | `0`, `0` | Same syntax for the harder generators |
 | `suite_shards`, `robust_shards` | `8`, `24` | Total partitions for each suite |

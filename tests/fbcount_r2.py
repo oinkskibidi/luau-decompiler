@@ -26,7 +26,9 @@ for grp, progs in groups.items():
                 cnt += 1
                 hits.append(f"{grp}:{nm}/O{O}g{g}")
     print(f"{grp}: {cnt} of {tot} decompilations use the state machine ({100.0 * cnt / max(tot, 1):.2f}%)")
-for h in hits[:80]:
-    print(" ", h)
+# The gate needs every suite key to distinguish known from new fallbacks.
+for i, h in enumerate(hits):
+    if i < 80 or h.startswith("tests:"):
+        print(" ", h)
 print(f"{len(hits)} decompilations use the state machine (total)")
 print("# COMPLETE", flush=True)
