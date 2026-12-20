@@ -1362,6 +1362,7 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
+		frame.hoist = s.hoist
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
 		if n <= consumed then
@@ -2339,6 +2340,12 @@ end
 -- iteration. A forward store in the same iteration alone does not: repeat
 -- bodies can close their own locals just before the back edge.
 function Printer.captureNeedsHoist(p, s, r, pc)
+	-- Only crossing this loop's own header creates a new iteration of its
+	-- body. An inner loop can update a local of the outer body (R012).
+	local header = s.s
+	if s.t == "fornum" or s.t == "forin" then
+		header += 1
+	end
 	local function store(i)
 		if i.op == OP.CLOSEUPVALS and i.a <= r then
 			return false
@@ -2354,7 +2361,7 @@ function Printer.captureNeedsHoist(p, s, r, pc)
 		end
 		local within = false
 		for _, target in i.succ do
-			if target > pc and target < s.m then
+			if target >= s.s and target < s.m and not (s.body and target == header and target <= i.pc) then
 				within = true
 			elseif flowSearch(p, target, store) ~= false then
 				return true
@@ -2414,6 +2421,12 @@ end
 
 function Printer:hoist(s, fctx, out)
 	local hoist = Printer.captureHoists(s, fctx)
+	-- Keep the entry decision while printing this construct. Once the local
+	-- is active, recomputing the list in carriesOut would omit it.
+	local frame = fctx.blockStack and fctx.blockStack[#fctx.blockStack]
+	if frame and frame.stmts[frame.index] == s then
+		frame.hoist = hoist
+	end
 	if not hoist then
 		return
 	end
@@ -3347,8 +3360,7 @@ local function carriesOut(fctx, var, r)
 	end
 	for k = #frames - 1, 1, -1 do
 		local f = frames[k]
-		local st = f.stmts[f.index]
-		for _, h in (st and Printer.captureHoists(st, fctx)) or EMPTY_LIST do
+		for _, h in f.hoist or EMPTY_LIST do
 			if h.r == r then
 				return true
 			end
