@@ -29,6 +29,16 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Triage AO ledger cases across all modes and configurations
+        shell: bash
+        run: |
+          python -u tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/open_bugs.luau normal forced roblox --filter AO 2>&1 | tee ao-triage.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ao-triage
+          path: ao-triage.txt
+          if-no-files-found: error
       - name: Rebuild and report module budgets
         run: |
           mkdir -p .scratch
