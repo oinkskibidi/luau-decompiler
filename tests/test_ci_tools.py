@@ -2,9 +2,11 @@
 from pathlib import Path
 import unittest
 
+import fuzz_r4
+import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import oracle, reduce_case, source_for
-from scale_r3 import FAMILIES, backward_chain, Chunk, compile_src, verdict
+from scale_r3 import FAMILIES, backward_chain, Chunk, verdict
 
 
 class WorkflowTools(unittest.TestCase):
@@ -24,13 +26,26 @@ class WorkflowTools(unittest.TestCase):
 
     def test_scaling_backward_children(self):
         for config in ((2, 0), (1, 2)):
-            seed = compile_src(FAMILIES["du"].source(128), *config)
+            seed = H.compile_src(FAMILIES["du"].source(128), *config)
             chunk = Chunk(backward_chain(seed, 128))
             self.assertEqual(chunk.main, 129)
             self.assertEqual([p.children for p in chunk.protos], [[]] + [[i] for i in range(129)])
             for kind, value in chunk.protos[-1].k:
                 if kind == "closure":
                     self.assertEqual(value, 128)
+
+    def test_r4_reference(self):
+        seeds = range(10 * len(fuzz_r4.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r4", seed)
+            self.assertEqual(src, fuzz_r4.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
 
     def test_hunt_ranges_and_findings(self):
         groups = partition("5000:5", 2)
