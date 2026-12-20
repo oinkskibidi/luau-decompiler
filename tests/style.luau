@@ -1895,3 +1895,739 @@ local function connect(flag)
 	return conn
 end
 print(fib(10), connect(true), connect(false))
+
+--== DF_or_and_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_and_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or c) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_or_not_and_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or not c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_not_and_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or not c) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_not_or_and_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (not c or x == 1) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_not_or_and_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (not c or x == 1) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_not_and_or_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (not c and x == 1) or y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_not_and_or_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (not c and x == 1) or y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_or_and_or_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or c) and (y ~= 3 or not c) then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_and_or_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or c) and (y ~= 3 or not c) then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_calls_or_and_if_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (M.N(x) == 1 or M.N(c)) and M.N(y) ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_calls_or_and_in_loop_elseif
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (M.N(x) == 1 or M.N(c)) and M.N(y) ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF2_repeat_tail
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r, n = "", 0
+	if (x == 1 or c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	repeat
+		r ..= "!"
+		n += 1
+	until n >= 2
+	return r
+end
+print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(2, 3, true), M.f(2, 2, nil))
+
+--== DF2_forin_tail
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, y, c, list)
+	local r = ""
+	if (x == 1 or not c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for _, v in ipairs(list) do
+		r ..= v
+	end
+	for k, v in { "p", "q" } do
+		r ..= k .. v
+	end
+	return r
+end
+print(M.f(1, 2, true, { "a" }), M.f(2, 2, false, {}), M.f(2, 3, false, { "b", "c" }), M.f(2, 2, true, { "d" }))
+
+--== DF2_elseif_cond
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(n, x, y, c)
+	local r = 0
+	if n == 0 then
+		r = 5
+	elseif (x == 1 or c) and y ~= 3 then
+		r = 1
+	else
+		r = 2
+	end
+	while r < 7 do
+		r += 3
+	end
+	return r
+end
+print(M.f(0, 1, 2, false), M.f(1, 1, 2, false), M.f(1, 2, 2, false), M.f(1, 2, 2, true), M.f(1, 1, 3, true))
+
+--== DF2_or3_and
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, c, d, y)
+	local r = "e"
+	if (x == 1 or c or d) and y ~= 3 then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, false, 2), M.f(2, true, false, 2), M.f(2, false, 1, 2), M.f(2, nil, nil, 2), M.f(1, true, true, 3))
+
+--== DF2_or_and_and
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, c, y, d)
+	local r = "e"
+	if (x == 1 or c) and y ~= 3 and d then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, 2, true), M.f(2, true, 2, false), M.f(2, false, 2, true), M.f(1, nil, 3, true), M.f(2, 1, 2, 1))
+
+--== DF3_or_and_then_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r, n = 0, 0
+	if ((a or b) and c) or d then
+		r = 1
+		n = 7
+	else
+		r = 2
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r, n
+end
+for _, v in { { 1, nil, 1, nil }, { nil, 1, 1, nil }, { nil, nil, 1, nil }, { 1, nil, nil, 1 }, { nil, nil, nil, nil }, { false, 1, false, false } } do
+	print(M.f(v[1], v[2], v[3], v[4]))
+end
+
+--== DF3_or_paren_and_then_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, b, c, y)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or (b and c)) and y ~= 3 then
+			x += 1
+		end
+	end
+	return x, n
+end
+print(M.f(1, nil, nil, 2), M.f(2, 1, 1, 2), M.f(2, 1, nil, 2), M.f(1, 1, 1, 3))
+
+--== DF3_two_shared_groups
+
+--@ absent: if if
+--@ absent: (if
+local log = {}
+local function T(k, v)
+	table.insert(log, k)
+	return v
+end
+local M = setmetatable({}, nil)
+function M.f(y, c, d, e)
+	local r = 0
+	if ((c or e) and d) or ((e or d) and (d and T("f", y ~= 2))) then
+		r = 1
+	end
+	return r
+end
+for _, v in { { 1, 1, 1, nil }, { 2, nil, 1, 1 }, { 3, nil, 1, nil }, { 2, 1, nil, nil }, { 1, nil, nil, 1 }, { 1, false, 1, false } } do
+	print(M.f(v[1], v[2], v[3], v[4]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DF3_elseif_or_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, a, b, c)
+	local r, n = 0, 0
+	if x == 3 then
+		r = 5
+	elseif ((a or b) and c) or x == 2 then
+		r = 1
+		n = 7
+	else
+		r = 2
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r, n
+end
+print(M.f(3, nil, nil, nil), M.f(1, 1, nil, 1), M.f(2, nil, nil, nil), M.f(1, nil, 1, nil), M.f(1, nil, nil, 1))
+
+--== DF3_while_or_and_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c)
+	local n = 0
+	while n < 4 and (a or b) and (c or n == 1) do
+		n += 1
+	end
+	return n
+end
+print(M.f(1, nil, 1), M.f(nil, 1, nil), M.f(nil, nil, 1), M.f(1, 1, nil))
+
+--== DF3_until_or_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c)
+	local n = 0
+	repeat
+		n += 1
+	until n > 3 or (a or b) and (c or n == 2)
+	return n
+end
+print(M.f(1, nil, 1), M.f(nil, 1, nil), M.f(nil, nil, 1), M.f(1, 1, nil))
+
+--== DF3_continue_in_repeat_then_until
+
+--@ absent: until if
+local M = setmetatable({}, nil)
+function M.f(k)
+	local m = 0
+	local stop = 0
+	repeat
+		m += 1
+		stop = m * 2
+		if m == k then
+			continue
+		end
+	until stop > 5
+	return m, stop
+end
+print(M.f(1), M.f(2), M.f(9))
+
+--== DF3_cmp_or_not_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r = 0
+	if (x == 1 or not c) and y ~= 3 or x > y then
+		r = 1
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(5, 3, true), M.f(0, 2, true))
+
+--== DFR_calls_order
+
+--@ absent: if if 
+local log = {}
+local function t(n, v) table.insert(log, n) return v end
+local function f(a, b, c)
+	local r = 0
+	if (t("a", a) or t("b", b)) and t("c", c) then
+		r = 1
+	else
+		r = 2
+	end
+	for i = 1, 2 do r += i end
+	return r
+end
+for _, v in { {1, 2, 3}, {nil, 2, 3}, {nil, nil, 3}, {1, nil, nil}, {false, 2, false} } do
+	print(f(v[1], v[2], v[3]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DFR_meta_lt_order
+
+--@ absent: if if 
+local seen = {}
+local mt = { __lt = function(a, b) table.insert(seen, a.n .. "<" .. b.n) return a.n < b.n end }
+local function O(n) return setmetatable({ n = n }, mt) end
+local function f(a, b, c, d)
+	local r = 0
+	if (a < b or c) and d > a then r = 1 end
+	repeat r += 1 until r > 3
+	return r
+end
+print(f(O(1), O(2), false, O(3)), table.concat(seen, ";"))
+table.clear(seen)
+print(f(O(2), O(1), false, O(3)), table.concat(seen, ";"))
+table.clear(seen)
+print(f(O(2), O(1), true, O(0)), table.concat(seen, ";"))
+
+--== DF2_nested_if
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(a, x, y, c)
+	local r = 0
+	if a then
+		if (x == 1 or c) and y ~= 3 then
+			r = 1
+		else
+			r = 2
+		end
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+print(M.f(true, 1, 2, false), M.f(true, 2, 2, false), M.f(false, 1, 2, true), M.f(1, 2, 2, true), M.f(true, 1, 3, true))
+
+--== DF2_while_cond
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(n, m, c)
+	local k = 0
+	while (n < 3 or c) and m < 5 do
+		n += 1
+		m += 1
+		k += 1
+	end
+	return k, n, m
+end
+print(M.f(0, 0, false), M.f(5, 0, true), M.f(5, 0, false), M.f(0, 9, true), M.f(1, 4, nil))
+
+--== DF2_until_cond
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(n, m, c)
+	repeat
+		n += 1
+		m += 1
+	until (n > 3 or c) and m > 2
+	return n, m
+end
+print(M.f(0, 0, false), M.f(0, 0, true), M.f(5, -3, false), M.f(0, 5, nil))
+
+--== DF2_not_paren_or_and
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r = "e"
+	if not (x == 1 or c) and y ~= 3 then
+		r = "t"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, 2, false), M.f(2, 2, false), M.f(2, 2, true), M.f(2, 3, nil))
+
+--== DF2_or_and_not
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, c, d)
+	local r = "e"
+	if (x == 1 or c) and not d then
+		r = "t"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, false), M.f(2, true, false), M.f(2, false, false), M.f(1, true, 1), M.f(2, nil, nil))
+
+--== DF2_and_or_else_loop
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(x, c, y)
+	local r = "e"
+	if (x == 1 and c) or y ~= 3 then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, true, 3), M.f(1, false, 3), M.f(2, true, 3), M.f(2, nil, 2), M.f(1, 1, 2))
+
+--== DF2_ands_ors
+
+--@ absent: if if 
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = "e"
+	if (a and b) or (c and d) then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, 1, nil, nil), M.f(1, nil, 1, 1), M.f(nil, 1, 1, nil), M.f(false, false, false, false), M.f(1, false, 1, false))
+
+--== DF3_and_or_and_then_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d, y)
+	local r = 0
+	if ((a and b) or (c and d)) and y then
+		r = 1
+	end
+	return r
+end
+for _, v in { { 1, 1, nil, nil, 1 }, { 1, nil, 1, 1, 1 }, { nil, 1, 1, nil, 1 }, { 1, 1, 1, 1, nil }, { nil, nil, 1, 1, 1 }, { false, false, false, false, false } } do
+	print(M.f(v[1], v[2], v[3], v[4], v[5]))
+end
+
+--== DF3_not_or_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = "e"
+	if (not a or b) and c or d then
+		r = "t"
+	end
+	repeat
+		r ..= "!"
+	until #r > 2
+	return r
+end
+print(M.f(1, nil, 1, nil), M.f(nil, nil, 1, nil), M.f(1, 1, nil, 1), M.f(1, nil, nil, nil), M.f(false, false, 1, false))
+
+--== DF3_calls_or_and_or_order
+
+--@ absent: if if
+--@ absent: (if
+local log = {}
+local function T(k, v)
+	table.insert(log, k)
+	return v
+end
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = 0
+	if (T("a", a) or T("b", b)) and T("c", c) or T("d", d) then
+		r = 1
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+for _, v in { { 1, nil, 1, nil }, { nil, 1, nil, 1 }, { nil, nil, 1, nil }, { 1, 1, nil, nil }, { false, nil, false, 1 } } do
+	print(M.f(v[1], v[2], v[3], v[4]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DFR_nan_not_or_and
+
+--@ absent: if if 
+local function f(x, y, c, z)
+	local r = "e"
+	if (not (x < y) or c) and z ~= 3 then
+		r = "t"
+	end
+	local n = 0
+	while n < 2 do n += 1; r ..= n end
+	return r
+end
+local nan = 0 / 0
+print(f(nan, 1, false, 1), f(1, nan, false, 1), f(1, 2, false, 1), f(2, 1, false, 1), f(nan, nan, true, 3), f(1, 2, nil, 2))
+
+--== DFG_polarity_not_a_and_not_c
+
+--@ absent: if if
+--@ absent: (if
+--@ configs: O0g2 O1g2 O2g2
+--@ present: not a and not c
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	if (a and not b) or (c and d) or (not a and not c) then
+		return 1
+	end
+	return 0
+end
+print(M.f(1, nil, nil, nil), M.f(nil, 1, 1, 1), M.f(nil, nil, nil, nil), M.f(1, 1, nil, 1), M.f(nil, nil, 1, nil))

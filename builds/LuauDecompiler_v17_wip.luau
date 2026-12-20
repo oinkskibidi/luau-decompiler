@@ -8103,6 +8103,7 @@ function Structurer:chainCond(ch, target)
 		byStart[n.start] = n
 	end
 	local memo = {}
+	local shared = false -- v16k fix_close (DF d3): a test reached on a second path (memo hit), see below
 	local function sub(pc)
 		local n = byStart[pc]
 		if not n then
@@ -8115,13 +8116,132 @@ function Structurer:chainCond(ch, target)
 			return K(pc == target, "boolean")
 		end
 		if memo[pc] then
+			shared = true
 			return memo[pc]
 		end
 		local tr = IfE(n.cond, sub(jumpTarget(n.term)), sub(n.term.pc + n.term.size))
 		memo[pc] = tr
 		return tr
 	end
-	return simplify(sub(ch.nodes[1].start), true)
+	local tree = sub(ch.nodes[1].start)
+	-- v16k fix_close (DF d3): a chain without a shared test keeps this tree (as before; most chains, speed)
+	if not shared then
+		return simplify(tree, true)
+	end
+	-- v16k fix_close (DF): the chain's tests form a graph: a test that two paths reach (`(c or d) and s`: s follows both
+	-- c and d) is ONE node, but the tree built from it copies that test into both outcomes of c, where simplify cannot
+	-- see it is shared (`if if c then s else d and s then`). So the graph is reduced first, the classic way (compound
+	-- conditions): a test x and a successor y whose ONLY predecessor is x, when y's other successor is x's other one,
+	-- become one test -- x and y / x or y / not x or y / not x and y (x runs first, y on one outcome of x only: the
+	-- same tests in the same order) -- bottom-up until nothing merges. A chain compiled from one and / or / not
+	-- expression reduces to a single test; anything else keeps its remaining shared tests as before. The merged
+	-- condition is an IfE (`x and y` = IfE(x, y, false), ...), so simplify prints it as it prints the tree
+	-- (d3: only chains with a shared test get here; their edges are resolved again, resolveTrivial is a query plus
+	-- idempotent marks)
+	local function dest(pc)
+		if not byStart[pc] then
+			-- v16k fix_gij: a chain reverted to its raw edges (Structurer:conditionalBody) routes through nothing: its
+			-- targets are printed as its branches, so only look (the printed condition stays as it was)
+			pc = self:resolveTrivial(pc, ch.keepFt, ch.raw)
+		end
+		if byStart[pc] then
+			return pc
+		end
+		return pc == target
+	end
+	local g, preds, order, made = {}, {}, {}, {}
+	local function visit(pc)
+		if g[pc] then
+			return
+		end
+		local n = byStart[pc]
+		local x = { c = n.cond, t = dest(jumpTarget(n.term)), f = dest(n.term.pc + n.term.size) }
+		g[pc] = x
+		local d = x.t
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		d = x.f
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		-- both outcomes the same test: x still runs (`x or true`), then that test
+		if x.t == x.f and type(x.t) == "number" then
+			x.c, x.f = Bin("or", x.c, K(true, "boolean")), false
+			preds[x.t] -= 1
+		end
+		table.insert(order, pc)
+	end
+	visit(ch.nodes[1].start)
+	for _, pc in order do
+		local x = g[pc]
+		local again = true
+		while again do
+			again = false
+			for k = 1, 2 do -- x.t, then x.f (x changes only on a merge, which leaves this loop)
+				local yp = x.f
+				if k == 1 then
+					yp = x.t
+				end
+				local y = type(yp) == "number" and preds[yp] == 1 and g[yp]
+				if y and y.t ~= y.f then
+					local c
+					-- (the merged condition's IfE nodes are recorded in made: flip below walks only those)
+					if x.t == yp and x.f == y.f then
+						c = IfE(x.c, y.c, K(false, "boolean"))
+					elseif x.f == yp and x.t == y.t then
+						c = IfE(x.c, K(true, "boolean"), y.c)
+					elseif x.t == yp and x.f == y.t then
+						c = IfE(x.c, y.c, K(true, "boolean"))
+					elseif x.f == yp and x.t == y.f then
+						c = IfE(x.c, K(false, "boolean"), y.c)
+					end
+					if c then
+						made[c] = true
+						local other = x.t == yp and x.f or x.t
+						if type(other) == "number" then
+							preds[other] -= 1
+						end
+						x.c, x.t, x.f, g[yp] = c, y.t, y.f, nil
+						again = true
+						break
+					end
+				end
+			end
+		end
+	end
+	-- the negation of a merged condition, pushed through its merge-built IfE nodes to their results (the tests stay):
+	-- a merged test whose true outcome is the other exit (or whose false outcome is the target) is printed in the
+	-- target's orientation, `not a and not c` as written, not `not (a or c)`
+	local function flip(e)
+		if made[e] then
+			local r = IfE(e.c, flip(e.a), flip(e.b))
+			made[r] = true
+			return r
+		elseif e.t == "k" then
+			return K(not e.v, "boolean")
+		end
+		return IfE(e, K(false, "boolean"), K(true, "boolean"))
+	end
+	local function reduced(d)
+		if type(d) ~= "number" then
+			return K(d, "boolean")
+		end
+		local x = g[d]
+		local tr = x.tree -- memoized in the node's own entry
+		if not tr then
+			if made[x.c] and (x.t == false or x.f == true) then
+				tr = IfE(flip(x.c), reduced(x.f), reduced(x.t))
+			else
+				tr = IfE(x.c, reduced(x.t), reduced(x.f))
+			end
+			x.tree = tr
+		end
+		return tr
+	end
+	return simplify(reduced(ch.nodes[1].start), true)
 end
 
 -- registers defined in [s, m) and used outside: must be declared before the construct
