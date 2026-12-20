@@ -15830,7 +15830,10 @@ do
 	-- It also moves the lookup before the arguments: only group inert values, never another call,
 	-- a field read, or arithmetic that could invoke a metamethod.
 	function Printer:runtimeBuiltin(e, fn, fctx)
-		if #e.args == 0 or not FIXF_FOLD[fixfPath(e.fn, fctx)] then
+		-- Only scalar builtins. Vector constants print as constructor calls themselves;
+		-- keep those on the existing vector typing/constructor path (S021_SY03).
+		local kind = FIXF_FOLD[fixfPath(e.fn, fctx)]
+		if not kind or kind == "V" or #e.args == 0 then
 			return fn
 		end
 		local c = FIXF_ALWAYS
@@ -15842,7 +15845,7 @@ do
 					return fn
 				end
 				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
-			elseif a.t ~= "k" and not Lifter.constTree(a) then
+			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
 				return fn
 			end
 		end
