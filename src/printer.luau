@@ -2293,9 +2293,10 @@ function Printer:freshLoopRegs(body, fctx, extraMin, s0, m0)
 					break
 				end
 				if not i.dead then
-					for ur, defs in i.useDefs do
+					-- Lazy useDefs only contains cached entries; query each read explicitly.
+					for _, ur in i.reads do
 						if ur > top then
-							for _, d in defs do
+							for _, d in i.useDefs[ur] or EMPTY_LIST do
 								if d < s0 then
 									top = ur
 									break
