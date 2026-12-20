@@ -4,7 +4,9 @@ from pathlib import Path
 import re
 from statistics import median
 
-from cpugate_r1 import Runner, make_corpus
+from cpugate_r1 import Runner
+from harness_r3 import compile_src
+from stress_r1 import do_blocks
 
 
 WRAPPER = """
@@ -119,7 +121,9 @@ def profile(sources, corpus, reps, wrapped):
                            reverse=True)[:25]:
             print(f"{name:36} {median(r.get(name, (0, 0))[0] for r in samples[0])*1000:9.2f} ms")
         return
-    print("Change as % of base total; copy-base noise; median calls base -> candidate")
+    totals = [[sum(t for t, _ in row.values()) for row in series] for series in samples]
+    print("Paired q", median(c / ((a+b)/2) for a,b,c in zip(*totals)))
+    print("Change as % of base total; copy-base noise; median calls base -> candidate; candidate share")
     ranked = []
     for name in names:
         changes, noise = [], []
@@ -135,7 +139,9 @@ def profile(sources, corpus, reps, wrapped):
         ranked.append((median(changes), name, median(noise), calls))
     for change, name, noise, calls in sorted(ranked, reverse=True):
         counts = f" {calls[0]:8g} -> {calls[2]:8g}" if wrapped else ""
-        print(f"{name:36} {change:+8.3f}% {noise:+8.3f}%{counts}")
+        share = median(row.get(name, (0, 0))[0] / t for row,t in zip(samples[2], totals[2]))
+        print(f"{name:36} {change:+8.3f}% {noise:+8.3f}%{counts} {share*100:7.3f}%")
+    return {name: median(row.get(name, (0,0))[0] for row in samples[2]) for name in names}
 
 
 def main():
@@ -148,14 +154,19 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
-    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
-          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
     sources = [args.base.read_text()]
     if args.candidate:
         sources.extend([sources[0], args.candidate.read_text()])
-    for wrapped in (False, True):
-        profile(sources, corpus, args.reps, wrapped)
+    for o,g in ((2,0),(1,2)):
+        for wrapped in (False, True):
+            rows = []
+            for n in (1024,4096):
+                print(f"O{o}g{g} {n}", flush=True)
+                rows.append(profile(sources, [compile_src(do_blocks(n), o, g)], args.reps, wrapped))
+            a,b = rows
+            for name in sorted(b, key=b.get, reverse=True)[:25]:
+                if a.get(name):
+                    print("Growth", name, round(b[name]/a[name], 2))
 
 
 if __name__ == "__main__":
