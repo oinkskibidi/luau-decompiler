@@ -49,6 +49,8 @@ jobs:
             fi
           fi
           python bundle/check.py "$reference" .scratch/rebuilt.luau global-names
+      - name: Check power and upvalue traces across optimization levels
+        run: python tests/cross_power.py .scratch/rebuilt.luau
 
   lint:
     runs-on: ubuntu-24.04
