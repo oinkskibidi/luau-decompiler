@@ -9,10 +9,15 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 222 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 212 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0012-*.luau`, `0017-*.luau` | 4 | Gated constructor reproducers (CC and CJ) |
+| `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
-The counts above describe the import. The live `regress.luau` also retains
+The counts above track the imported sections. Six of the original 222 ledger
+cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
+Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
+The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
 For each new fix, add a new file under `tests/regress.d/`, for example
@@ -21,6 +26,19 @@ Names must be unique across the two hand suites, `regress.luau` and all
 new files because they identify failures. `tests/suite_files.py` reads the
 hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
 order. Existing cases stay in place. Frozen snapshots do not read live files.
+
+## Non-gating behaviour triage
+
+Dispatch `equiv.yml` with `triage=true`, `new=builds/LuauDecompiler_v17_wip.luau`
+and `tests=tests/open_bugs.luau` or `tests=tests/triage/issues.luau` (#68 and #69).
+This replaces equivalence checking with two fixed shards. Read both `triage-*`
+artifacts through `# TRIAGE COMPLETE`: success means the run finished, not that
+all cases passed. `CASE` names with no `FAIL` passed the applicable checks;
+`badtest` indicates an unusable original, not a decompiler failure. Readability,
+scaling and module fixtures are reported as `not-applicable`. In addition to
+the same-config harness, selected ledger families in `tests/triage_cases.py`
+compare across optimization levels at fixed debug level, accepting either
+complete original trace.
 
 ## Running the extra gates
 

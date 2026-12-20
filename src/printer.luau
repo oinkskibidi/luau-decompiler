@@ -104,16 +104,34 @@ function Printer:singleResultBoundary(e, text)
 	return "\6" .. id .. "\7" .. text .. "\8" .. id .. "\7"
 end
 
-function Printer:resolveSingleResults(body)
-	local function boundary(id, paren)
-		return self:libraryIsTrusted(self.singleResultSites[tonumber(id)]) and "" or paren
+-- Jump between marker starts with a plain search. A pattern scan over the whole
+-- body would also visit every byte of every string literal twice.
+local function resolveBoundary(printer, body, marker, paren)
+	local pos = string.find(body, marker, 1, true)
+	if not pos then
+		return body
 	end
-	body = string.gsub(body, "\6(%d+)\7", function(id)
-		return boundary(id, "(")
-	end)
-	return (string.gsub(body, "\8(%d+)\7", function(id)
-		return boundary(id, ")")
-	end))
+	local pattern = marker .. "(%d+)\7"
+	local parts, start = {}, 1
+	while pos do
+		local first, last, id = string.find(body, pattern, pos)
+		if not first then
+			break
+		end
+		table.insert(parts, string.sub(body, start, first - 1))
+		if not printer:libraryIsTrusted(printer.singleResultSites[tonumber(id)]) then
+			table.insert(parts, paren)
+		end
+		start = last + 1
+		pos = string.find(body, marker, start, true)
+	end
+	table.insert(parts, string.sub(body, start))
+	return table.concat(parts)
+end
+
+function Printer:resolveSingleResults(body)
+	body = resolveBoundary(self, body, "\6", "(")
+	return resolveBoundary(self, body, "\8", ")")
 end
 
 -- v16k fix-r4a: the printed code's helpers (a stored multi-value result: table.pack / table.unpack; a SETLIST that
@@ -1742,7 +1760,9 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	local prefix = string.rep("\t", fctx.indent) .. "local " .. text .. " = "
 	local k = #out
 	-- v16k fix-f (k-line port): F's declaration markers ("\1id\2" after a name, Printer:fixfMark) are no source text
-	if string.sub((string.gsub(out[k] or "", "\1%d+\2", "")), 1, #prefix) ~= prefix then
+	local line = out[k] or ""
+	local _, last = string.find(line, " = ", fctx.indent + 7, true)
+	if not last or string.gsub(string.sub(line, 1, last), "\1%d+\2", "") ~= prefix then
 		return
 	end
 	local rec = { out = out, line = k, tabs = fctx.indent, names = text, list = names, n = #vars }
@@ -3468,7 +3488,10 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
 	-- `cap` captured by the first closure, then that closure moved into the same register; regress RAP1)
-	if values and MENTIONS_REG and MENTIONS_REG(values, r) and not capturesByValue(values, r) then
+	-- Lifting records every by-value register capture, including closures inside value regions.
+	-- A discarded lift can only leave an extra candidate for the exact expression check.
+	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
+	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
 		return false
 	end
 	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
@@ -3483,7 +3506,7 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- re-decompiled: gen_r5d's forced -> normal round trip)
 	-- v16k fix_scopes D2b: second result -- the new local is declared in a block nested in var's scope (var stays
 	-- alive after that block, review R6); also for the capture-by-value return (port)
-	if values and capturesByValue(values, r) then
+	if captured then
 		return w ~= nil and w ~= var.web, nested
 	end
 	return w ~= nil and w ~= var.web and p.websSequential(var.web, w), nested
@@ -4687,6 +4710,20 @@ do
 		local vars, sites = self.fixfVars, self.fixfSites
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+		end
+		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
+		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
+		-- markers through layout, but skip type propagation when every site is inert.
+		local needsTypes = false
+		for _, s in sites do
+			if type(s.tree.r) ~= "string" or s.knan then
+				needsTypes = true
+				break
+			end
+		end
+		if not needsTypes then
+			body = string.gsub(body, "\1%d+\2", "")
+			return (string.gsub(body, "[\3\5]%d+\4", ""))
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)

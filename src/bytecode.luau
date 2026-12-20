@@ -679,6 +679,11 @@ local ESCAPES = { ["\a"] = "\\a", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n"
 -- v16j: explicit ASCII classes: %c / %a / %w / %u depend on the C locale (e.g. Latin-1 letters, or bytes 128-159
 -- as control characters, which split UTF-8 sequences: regress R060)
 local fmtStringEsc local function fmtString(s) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- Printable ASCII is already valid UTF-8 and needs only quote and backslash checks.
+	if type(s) == "string" and #s > 1024 and not string.find(s, '"', 1, true) and not string.find(s, "\\", 1, true)
+		and not string.find(s, "[^ -~]") then
+		return '"' .. s .. '"'
+	end
 	local pattern = utf8.len(s) and '[\0-\31\127\\"]' or '[\0-\31\127\\"\128-\255]'
 	local out = string.gsub(s, pattern, fmtStringEsc or (function() fmtStringEsc = function(ch)
 		local e = ESCAPES[ch]
