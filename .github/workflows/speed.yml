@@ -41,14 +41,18 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Extract modsplit reference
+        run: |
+          git fetch --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
       - name: Measure lp_while scaling
         if: inputs.rounds == '0'
         run: |
           PYTHONPATH=tests python -u - <<'PY'
           import statistics, pathlib, pluau, harness_r3
           runners = []
-          for build in ('v16k55', 'v17_wip'):
-              src = pathlib.Path(f'builds/LuauDecompiler_{build}.luau').read_text()
+          for build in ('base.luau', 'builds/LuauDecompiler_v17_wip.luau'):
+              src = pathlib.Path(build).read_text()
               marker = 'function Printer:nested('
               assert src.count(marker) == 1
               src = src.replace(marker, '''
