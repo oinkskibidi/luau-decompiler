@@ -4,8 +4,7 @@ from pathlib import Path
 import re
 from statistics import median
 
-from cpugate_r1 import Runner
-from scale_r3 import FAMILIES, compile_src
+from cpugate_r1 import Runner, make_corpus
 
 
 WRAPPER = """
@@ -118,9 +117,7 @@ def profile(sources, corpus, reps, wrapped):
     if len(samples) == 1:
         for name in sorted(names, key=lambda n: median(r.get(n, (0, 0))[0] for r in samples[0]),
                            reverse=True)[:25]:
-            calls = median(r.get(name, (0, 0))[1] for r in samples[0])
-            counts = f" {calls:10g} calls" if wrapped else ""
-            print(f"{name:36} {median(r.get(name, (0, 0))[0] for r in samples[0])*1000:9.2f} ms{counts}")
+            print(f"{name:36} {median(r.get(name, (0, 0))[0] for r in samples[0])*1000:9.2f} ms")
         return
     print("Change as % of base total; copy-base noise; median calls base -> candidate")
     ranked = []
@@ -151,14 +148,14 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    build = args.candidate or args.base
-    sources = [build.read_text()]
-    for opt, debug in ((1, 2), (2, 0)):
-        for n in (1000, 2000):
-            corpus = [compile_src(FAMILIES["guards"].source(n), opt, debug)]
-            print(f"{build} guards n={n} O{opt}g{debug} chunks=1 reps={args.reps}", flush=True)
-            for wrapped in (False, True):
-                profile(sources, corpus, args.reps, wrapped)
+    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
+          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
+    sources = [args.base.read_text()]
+    if args.candidate:
+        sources.extend([sources[0], args.candidate.read_text()])
+    for wrapped in (False, True):
+        profile(sources, corpus, args.reps, wrapped)
 
 
 if __name__ == "__main__":
