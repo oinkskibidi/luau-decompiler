@@ -1146,7 +1146,7 @@ function Lifter:lift1(i)
 			-- an earlier loop iteration, or one made after this point), this is where that variable is declared:
 			-- without it the printer declares it at the later store, inside the loop / block (a new local there).
 			-- Bind nil instead of printing the unused function body
-			-- v16k read1 (U1): only a COPY of the closure is skipped: O2 inlining re-creates the nested functions
+			-- v16k read1 (U1): skip copies of closures: O2 inlining re-creates the nested functions
 			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
 			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
 			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
@@ -1172,7 +1172,9 @@ function Lifter:lift1(i)
 				end
 				chunk.protoHome = home
 			end
-			if home[protoId] ~= p.id then
+			-- Children are analyzed first. Don't restore a dead definition as a state machine
+			-- when its calls have already been inlined (R112 BZW12).
+			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
 				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
 					self:set(i, A, K(nil, "nil"))
 				end
