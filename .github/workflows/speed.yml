@@ -36,29 +36,11 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - name: Extract main v17 and measure repeated computed stores
-        run: |
-          git fetch --depth=1 origin b60027c3e5c07f88d6ee7711054664fdaa2ccebb
-          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Measure doubling-size SETTABLE programs
-        run: |
-          PYTHONPATH=tests python - <<'PY'
-          from cpugate_r1 import Runner, harness_r3, Path, statistics
-          for n in (256, 512, 1024, 2048):
-              bc = harness_r3.compile_src("local t, k = {}, ...\n" + "t[k] = 1\n" * n + "return t", 2, 0)
-              assert bc[0]
-              runners = [Runner(Path(p).read_bytes(), [bc]) for p in ("base.luau", "builds/LuauDecompiler_v17_wip.luau")]
-              samples = [[], []]
-              for k in range(8):
-                  for i in (k % 2, 1 - k % 2):
-                      samples[i].append(runners[i].run())
-              print("stores, base, indexed (median seconds)", n, *(statistics.median(s[1:]) for s in samples))
-          PY
       - name: Time all builds in one process
         shell: bash
         env:
