@@ -649,10 +649,10 @@ def gen(seed, safe_edges=False):
     return Gen(seed, safe_edges=safe_edges).program()
 
 
-def main():
+def run(generator, name, families, header_lines):
     args = sys.argv[1:]
     if "--dump" in args:
-        print(gen(int(args[args.index("--dump") + 1])), end="")
+        print(generator(int(args[args.index("--dump") + 1])), end="")
         return
     configs = H.CONFIGS
     if "--configs" in args:
@@ -669,10 +669,10 @@ def main():
     tallies = {mode: collections.Counter() for mode in modes}
     fallback = collections.Counter()
     start_time = time.monotonic()
-    print(f"# fuzz_r3a2 build={build} seeds={start}..{start + count - 1} "
-          f"configs={configs} modes={modes} header_lines={HEADER_LINES}", flush=True)
+    print(f"# {name} build={build} seeds={start}..{start + count - 1} "
+          f"configs={configs} modes={modes} header_lines={header_lines}", flush=True)
     for seed in range(start, start + count):
-        src = gen(seed)
+        src = generator(seed)
         for O, g in configs:
             bc = H.compile_src(src, O, g)
             plain_text = None
@@ -684,7 +684,7 @@ def main():
                     plain_text = text
                     if text and "state machine" in text:
                         fallback[f"O{O}g{g}"] += 1
-                        print(f"FALLBACK seed={seed} O{O}g{g} family={FAMILIES[seed % len(FAMILIES)]}", flush=True)
+                        print(f"FALLBACK seed={seed} O{O}g{g} family={families[seed % len(families)]}", flush=True)
                 if mode == "roblox" and status == "pass":
                     if plain_text is None:
                         _, plain_text, _ = plain_dec.decompile(bc)
@@ -706,6 +706,10 @@ def main():
           f"elapsed={time.monotonic() - start_time:.1f}s", flush=True)
     print("FALLBACK_CONFIGS " + json.dumps(dict(sorted(fallback.items()))), flush=True)
     print("# COMPLETE", flush=True)
+
+
+def main():
+    run(gen, "fuzz_r3a2", FAMILIES, HEADER_LINES)
 
 
 if __name__ == "__main__":
