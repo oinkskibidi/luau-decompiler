@@ -552,6 +552,11 @@ def review_controls():
     import bundle
     import luaubc as L
 
+    base = check.global_names("return source\n")
+    moved = check.global_names("\nreturn source, source\n")
+    changed = check.global_names("source = typo\n")
+    yield "global_names", moved == base and changed - base == {("source", "w"), ("typo", "r")}, str(changed)
+
     def example(first, second, wrap):
         parts = [("header", "chunk", "local Decompiler = {} local shared\n"),
                  ("first", "module", first), ("second", "module", second), ("footer", "chunk", FOOTER)]

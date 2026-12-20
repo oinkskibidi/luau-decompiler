@@ -1,0 +1,83 @@
+name: Reduce failing case
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Repository-relative build
+        type: string
+        default: builds/LuauDecompiler_v16k_wip.luau
+      case_file:
+        description: Sectioned suite path (leave empty for a generator)
+        type: string
+        default: ''
+      case_name:
+        description: Exact case name
+        type: string
+        default: ''
+      generator:
+        description: Generator (fuzz_r1, fuzz_r2, fuzz_r3b or fuzz_r3a2; leave empty for a suite case)
+        type: string
+        default: ''
+      seed:
+        description: Numeric seed for the generator
+        type: string
+        default: ''
+      config:
+        description: Optimization and debug levels, e.g. O2g0
+        type: string
+        required: true
+      mode:
+        description: Harness mode
+        type: choice
+        options: [normal, forced, roblox]
+        default: normal
+      kind:
+        description: Failure kind to preserve
+        type: choice
+        options: [mismatch, decomp_error, recompile, timeout, harness, roblox_diff, fbcount]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reduce-${{ github.ref }}-${{ inputs.build }}-${{ inputs.case_file }}-${{ inputs.case_name }}-${{ inputs.generator }}-${{ inputs.seed }}-${{ inputs.config }}-${{ inputs.mode }}-${{ inputs.kind }}
+  cancel-in-progress: true
+
+jobs:
+  reduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Minimize and verify the failure
+        env:
+          BUILD: ${{ inputs.build }}
+          CASE_FILE: ${{ inputs.case_file }}
+          CASE_NAME: ${{ inputs.case_name }}
+          GENERATOR: ${{ inputs.generator }}
+          SEED: ${{ inputs.seed }}
+          CONFIG: ${{ inputs.config }}
+          MODE: ${{ inputs.mode }}
+          KIND: ${{ inputs.kind }}
+        run: |
+          python tests/reduce_ci.py --build "$BUILD" --case-file "$CASE_FILE" --case-name "$CASE_NAME" \
+            --generator "$GENERATOR" --seed "$SEED" --config "$CONFIG" --mode "$MODE" --kind "$KIND"
+          {
+            echo '### Reduced case'
+            echo '```luau'
+            cat reduced.luau
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reduced-case
+          path: reduced.luau
+          if-no-files-found: error
+          overwrite: true
