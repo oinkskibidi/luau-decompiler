@@ -15214,11 +15214,18 @@ local function analyzeProto(chunk, p)
 	-- v16: variable webs -- definitions of a register that some read can see together form one variable;
 	-- a register reused for an unrelated value (no read sees both) starts a new local when printed
 	do
+		-- Only store links between distinct roots. Most definitions are singletons.
 		local parent = {}
 		local function find(x)
-			while parent[x] and parent[x] ~= x do
-				parent[x] = parent[parent[x]] or parent[x]
-				x = parent[x]
+			local nextKey = parent[x]
+			while nextKey do
+				local grand = parent[nextKey]
+				if not grand then
+					return nextKey
+				end
+				parent[x] = grand
+				x = grand
+				nextKey = parent[x]
 			end
 			return x
 		end
@@ -15235,17 +15242,15 @@ local function analyzeProto(chunk, p)
 		end
 		for _, j in (not duRun and p.insns) or NO_REGS do
 			for r, defs in j.useDefs do
-				local first = nil
-				for _, d in defs do
-					local k = r * 1048576 + d + 1 -- v16k perf_c1 (r12): key(d, r) inline (same value)
-					parent[k] = parent[k] or k
-					if first then
-						local a, b = find(first), find(k)
+				if #defs > 1 then
+					local base = r * 1048576
+					local a = find(base + defs[1] + 1)
+					for k = 2, #defs do
+						local b = find(base + defs[k] + 1)
 						if a ~= b then
 							parent[a] = b
+							a = b
 						end
-					else
-						first = k
 					end
 				end
 			end
@@ -15274,36 +15279,21 @@ local function analyzeProto(chunk, p)
 					end
 				end
 			end
-			-- v16k perf_c1 (r12): the union loop above put every def of (j, r) into one web, so one find per (j, r)
-			-- (it was two per def); lo / hi of that web get the min / max over j.pc and every max(d, 0), the values the
-			-- former span() updates (one per pc, order-independent) produced
+			-- All reaching definitions share a web. Their writes contribute their own
+			-- pcs below; only the parameter (-1, appended last) has no write.
 			for r, defs in (not duRun and j.useDefs) or NO_REGS do
-				local w, mn, mx = nil, jpc, jpc
-				for _, d in defs do
-					if w == nil then
-						w = find(r * 1048576 + d + 1)
-					end
-					local dp = math.max(d, 0)
-					if dp < mn then
-						mn = dp
-					end
-					if dp > mx then
-						mx = dp
-					end
+				local w = find(r * 1048576 + defs[1] + 1)
+				local mn = defs[#defs] == -1 and 0 or jpc
+				local l, h = lo[w], hi[w]
+				if not l or mn < l then
+					lo[w] = mn
 				end
-				if w ~= nil then
-					local l, h = lo[w], hi[w]
-					if not l or mn < l then
-						lo[w] = mn
-					end
-					if not h or mx > h then
-						hi[w] = mx
-					end
+				if not h or jpc > h then
+					hi[w] = jpc
 				end
 			end
 			for _, r in j.writes do -- v16k perf_c1 (CB): = the keys of j.defUses (a lazy table has none yet)
 				local k = r * 1048576 + jpc + 1
-				parent[k] = parent[k] or k
 				local w = find(k)
 				local l, h = lo[w], hi[w]
 				if not l or jpc < l then
@@ -15349,6 +15339,9 @@ local function analyzeProto(chunk, p)
 		p.websSequential = function(old, new)
 			if not (hi[old] and lo[new]) or hi[old] >= lo[new] then
 				return false
+			end
+			if #back == 0 then
+				return true
 			end
 			if not backT then
 				local sorted = table.clone(back)
