@@ -12164,7 +12164,7 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
-function Printer:expr(e, fctx, ctxPrec)
+function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
 	if t == "k" then
@@ -12350,11 +12350,19 @@ function Printer:expr(e, fctx, ctxPrec)
 		end
 		local prec = PREC[op]
 		local ls, rs
+		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
-			ls = self:expr(l, fctx, prec)
+			-- fixfFold stops at an empty left fold. Share that fact only up this left spine,
+			-- across plain register reads that cannot change bindings while printing the right side.
+			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*") and r.t == "reg" and not r.cqConst then
+				foldChain = foldChain or {}
+				ls = self:expr(l, fctx, prec, foldChain)
+			else
+				ls = self:expr(l, fctx, prec)
+			end
 			-- v16h: `and` / `or` are associative (same value, same evaluation order): print `a and (b and c)` as
 			-- `a and b and c`, the way the source most likely wrote it
 			rs = self:expr(r, fctx, ((op == "and" or op == "or") and r.t == "bin" and r.op == op) and prec or prec + 1)
@@ -12369,7 +12377,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- `(k :: any)` (markers until then)
 		-- review R6: cfold = the condition under which l folds into a number (or a constant of unknown kind)
 		local fixf = Printer.fixf
-		local cfold = (op == "+" or op == "*") and fixf.number(fixf.fold(l, fctx))
+		local cfold
+		if checkFold and not (foldChain and foldChain.empty) then
+			local folds = fixf.fold(l, fctx)
+			if foldChain and next(folds) == nil then
+				foldChain.empty = true
+			end
+			cfold = fixf.number(folds)
+		end
 		if cfold then
 			local lt = fixf.tree(l, fctx)
 			local rt = lt and fixf.tree(r, fctx)
