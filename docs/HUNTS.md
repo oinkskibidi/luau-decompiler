@@ -8,4 +8,5 @@ For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 | Generator | Seeds | Build SHA-256 prefix | Actions run | Checks passed | New keys | Issues filed |
 |---|---|---|---|---:|---:|---|
 | `fuzz_r1` | 100000–107999 | `39edde0a642a` | [50579101726](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50579101726) | 216,000 | 0 | None |
-| `fuzz_r2` | 100000–103599 | `5dcf52c46672` | [50584420768](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584420768) | Pending | Pending | Pending |
+| `fuzz_r2` | 100000–103599 | `5dcf52c46672` | [50584420768](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584420768) | 97,065 | 0 | None |
+| `fuzz_r3b` | 100000–103999 | `de09d6b2bc6f` | [50585742464](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50585742464) | Pending | Pending | Pending |
