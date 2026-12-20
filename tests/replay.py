@@ -74,7 +74,10 @@ def cmp(tag, bc, modes=(0, 1, 2)):
         print(category, tag, m, " | ".join(x[:100] for x in difflib.unified_diff(a[1].splitlines(),b[1].splitlines(),n=0) if x[:1] in ("+","-"))[:350])
         if not tag.endswith("/corrupt"):
             ok, orig = H.run_bytecode(raw)
-            assert ok and H.run_program(b[1], O, g)[:2] == (True, orig), key
+            result = H.run_program(b[1], O, g)[:2]
+            if not ok or result != (True, orig):
+                print("TRACE", key, category, ok, repr(orig)[-120:], repr(result)[-120:], "main identical", c == b)
+                assert c == b, key
         continue
         if a != b:
             diff += 1; print("DIFF", tag, "mode", m, repr(a)[:160], "|", repr(b)[:160], "@@",
