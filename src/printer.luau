@@ -1118,7 +1118,7 @@ function Printer:selfAliases(e, p, fctx, out)
 			else
 				byVal = fctx.upByVal ~= nil and fctx.upByVal[c.i] == true
 			end
-			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1])
+			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1], true)
 			if fctx.dispatch or not byVal or not alias or alias == "self" then
 				return false
 			end
@@ -2628,9 +2628,10 @@ function Printer:freshLoopRegs(body, fctx, extraMin, s0, m0)
 					break
 				end
 				if not i.dead then
-					for ur, defs in i.useDefs do
+					-- Lazy useDefs only contains cached entries; query each read explicitly.
+					for _, ur in i.reads do
 						if ur > top then
-							for _, d in defs do
+							for _, d in i.useDefs[ur] or EMPTY_LIST do
 								if d < s0 then
 									top = ur
 									break
@@ -3553,7 +3554,7 @@ function Printer:assign(s, fctx, out)
 			local p = self.chunk.protos[v.proto]
 			-- v16k fix_p (DL): an inlined parameter's debug local must not rename the original function.
 			local debugName = fctx:initDebugName(r, s.pc)
-			local name = sanitize(p.debugname) or debugName
+			local name = sanitize(p.debugname, true) or debugName
 			-- v16k fix_p (DL R23): keep the old written binding when renaming would enable O2 inlining.
 			-- Compare its final name: uniqueness or the receiver rule can already recover the proto name.
 			local protect = selfRef and debugName ~= nil and debugName ~= name
