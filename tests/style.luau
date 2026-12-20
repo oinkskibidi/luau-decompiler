@@ -1838,3 +1838,60 @@ while true do
 	end
 end
 print(n, F[1](), F[3]())
+
+--== SR1_36_compound_rhs_without_parentheses
+-- read1 survey item 4 (= style_survey SV11): Luau parses `x op= exp` with a whole expression on the right; bc92e7e8
+-- printed `value += (step or 1)` and `total += (a + (b or 0))`
+--@ configs: O0g2 O1g2 O2g2
+--@ present: value += step or 1
+--@ present: total += a + (b or 0)
+--@ absent: += (
+local function bump(value, step, a, b)
+	value += step or 1
+	local total = 0
+	total += a + (b or 0)
+	return value, total
+end
+print(bump(1, nil, 2, nil), bump(1, 5, 2, 3))
+
+--== SR1_37_compound_rhs_other_operators
+-- read1 survey item 4: `-=`, `*=`, `//=` with lower-precedence right-hand sides, a table field target and an
+-- if-expression on the right
+--@ configs: O0g2 O1g2
+--@ present: x -= a - b
+--@ present: y *= a + b
+--@ present: t.n //= a + 1
+--@ present: x += if a < b then 1 else 2
+--@ absent: = (
+local function ops(a, b)
+	local x, y = 100, 3
+	local t = {n = 50}
+	x -= a - b
+	y *= a + b
+	t.n //= a + 1
+	x += if a < b then 1 else 2
+	return x, y, t.n
+end
+print(ops(4, 1), ops(1, 4))
+
+--== SR1_38_local_without_nil_initializer
+-- read1 survey item 4 (= style_survey SV13): `local fib` and `local conn` printed as `local fib = nil` /
+-- `local conn = nil` (Luau compiles both forms to the same code)
+--@ configs: O0g2 O1g2
+--@ present: local fib
+--@ absent: = nil
+local fib
+fib = function(n)
+	if n < 2 then
+		return n
+	end
+	return fib(n - 1) + fib(n - 2)
+end
+local function connect(flag)
+	local conn
+	if flag then
+		conn = "on"
+	end
+	return conn
+end
+print(fib(10), connect(true), connect(false))

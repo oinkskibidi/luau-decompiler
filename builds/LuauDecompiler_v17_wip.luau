@@ -11658,6 +11658,21 @@ end
 -- it (the same statement: the values are evaluated and assigned the same way). Not recorded: an empty constructor
 -- (Luau sizes `local t = {}` from the stores that follow it), a global or global path (a never-assigned local
 -- holding a builtin is called as the builtin), closures, `_`, and the dispatch printer (its own variables).
+-- v16k read1 (C4 k-line port, #62): after the whole chunk is printed (wraps and hoists placed), a line that
+-- Printer:assign marked with \17 (a new local whose every value is a nil constant) drops ` = nil` / ` = nil, nil`
+-- while it is still a declaration: `local fib` for `local fib = nil` (Luau compiles both alike). A declaration that
+-- fix_scopes' D1 planner hoisted before a wrap (`fib = nil` stays in place: the reset on every pass) loses only the
+-- marker; so does any marked line of another shape (kept as printed)
+function Printer:nilDeclResolve(body)
+	return (string.gsub(body, "([^\n]*)\17", function(line)
+		local decl, rest = string.match(line, "^(\t*local .-) = nil(.*)$")
+		if decl and string.gsub(rest, ", nil", "") == "" then
+			return decl
+		end
+		return line
+	end))
+end
+
 function Printer:noteHoistable(fctx, out, vars, values)
 	if fctx.dispatch then
 		return
@@ -13543,7 +13558,9 @@ function Printer:assign(s, fctx, out)
 			end
 			self:fixfAssign(var, v, fctx) -- v16k fix-f
 			if v.t == "bin" and COMPOUND[v.op] and v.l.t == "reg" and v.l.r == r then
-				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1)))
+				-- v16k read1 (C4, #62): Luau parses `x op= exp` with a whole expression on the right (x op (exp)): no
+				-- parentheses around it (`x += (a + b)` printed for `x += a + b`)
+				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0))
 				return
 			end
 			if v.t == "closure" then
@@ -13678,7 +13695,11 @@ function Printer:assign(s, fctx, out)
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		-- v16k read1 (C4, #62): `local fib` for `local fib = nil` (the same LOADNIL / constant-nil local in Luau). The
+		-- line keeps ` = nil` plus the marker \17 until the chunk is printed, so fix_scopes' D1 planner records and
+		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration
+		local nilMark = (v.t == "k" and v.kind == "nil") and "\17" or ""
+		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str .. nilMark)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -13771,7 +13792,15 @@ function Printer:assign(s, fctx, out)
 			noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 			names[n] ..= self:fixfMark(vars[n], fxs[n])
 		end
-		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr)
+		-- v16k read1 (C4, #62): `local a, b` for `local a, b = nil, nil` (marker \17: see the single-target case)
+		local allNil = #values == #targets
+		for _, v in values do
+			if not (v.t == "k" and v.kind == "nil") then
+				allNil = false
+				break
+			end
+		end
+		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr .. (allNil and "\17" or ""))
 		self:noteHoistable(fctx, out, vars, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -13827,7 +13856,8 @@ function Printer:assign(s, fctx, out)
 			tgSide = false
 		end
 		if v.t == "bin" and COMPOUND[v.op] and eqExpr(v.l, tg1) and not tgSide then
-			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1))))
+			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above)
+			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
 			return
 		end
 	end
@@ -16327,6 +16357,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if prelude then
 		body = prelude .. body
 	end
+	body = printer:nilDeclResolve(body) -- v16k read1 (C4 k-line port, #62): `local x = nil` -> `local x` after planning
 	local structErrors = 0
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]
