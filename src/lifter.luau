@@ -1026,7 +1026,8 @@ function Lifter:lift1(i)
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
 			end
-			table.insert(pend.e.items, { k = key, v = v })
+			-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
+			table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
 			pend.e.arrayCount = nil
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
@@ -1170,7 +1171,9 @@ function Lifter:lift1(i)
 	elseif op == OP.LENGTH then
 		self:set(i, A, Un("#", self:get(B)))
 	elseif op == OP.NEWTABLE then
-		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut })
+		-- v16k read2 BT: original def-use links distinguish complete literals from split prefixes (R24).
+		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut,
+			ntProto = p.id, ntPc = i.pc, ntReg = A })
 	elseif op == OP.DUPTABLE then
 		local tk = p.k[i.d]
 		local items = {}
@@ -1210,10 +1213,10 @@ function Lifter:lift1(i)
 			for n, v in vals do
 				local index = i.aux + n - 1
 				if index == arrayCount + 1 then
-					table.insert(tbl.items, { v = v, positional = true })
+					table.insert(tbl.items, { v = v, positional = true, storePc = i.pc })
 					arrayCount += 1
 				else
-					table.insert(tbl.items, { k = K(index, "number"), v = v })
+					table.insert(tbl.items, { k = K(index, "number"), v = v, storePc = i.pc })
 				end
 				summarize(v, pend.sum, self.known)
 			end

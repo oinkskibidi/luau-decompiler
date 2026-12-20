@@ -1274,3 +1274,77 @@ for k, v in pairs(t) do
 	result[#result + 1] = k .. "=" .. v
 end
 print(table.concat(result, ","))
+
+--== READ2_BT_MODULE_FUNCTIONS
+--@ configs: O1g1 O1g2 O2g1 O2g2
+--@ present: = {}
+--@ present: .f()
+--@ absent: ["f"] = false
+local M = {}
+function M.f() return 1 end
+function M.g() return 2 end
+print(M.f(), M.g())
+
+--== READ2_BT_MODULE_PREFIX
+--@ configs: O1g1 O1g2 O2g1 O2g2
+--@ present: = {}
+--@ present: .VERSION = "1.0"
+--@ absent: ["VERSION"] = false
+local M = {}
+M.VERSION = "1.0"
+function M.f() return 1 end
+function M.g() return 2 end
+print(M.VERSION, M.f(), M.g())
+
+--== READ2_BT_FIELD_TAIL_ONE_RESULT
+--@ configs: O1g2 O2g2
+--@ present: (math.abs(a))
+local saved = math.abs
+math.abs = function(n) return 17, 29 end
+local function make(a)
+    return {tag = 4, [1] = math.abs(a)}
+end
+local ok, t = pcall(make, -1)
+math.abs = saved
+print(ok, #t, t[1], t[2], t.tag)
+
+--== READ2_BT_O0_NUMERIC_SOURCE
+--@ configs: O0g2
+--@ present: a = x, [1] = x + 1
+--@ absent: ["a"] =
+local function make(x) return {a = x, [1] = x + 1} end
+local ok, t = pcall(make, 3)
+print(ok, t.a, t[1], #t)
+
+--== READ2_BT_NON_SEQUENTIAL_KEY
+--@ configs: O0g2 O1g2 O2g2
+--@ present: a = x, [2] = x + 1
+--@ absent: ["a"] =
+local function make(x) return {a = x, [2] = x + 1} end
+local ok, t = pcall(make, 3)
+print(ok, t.a, t[2], #t)
+
+--== READ2_BT_OBSERVED_ARRAY_DECLARATION
+--@ configs: O1g2 O2g2
+--@ present: local t = {}
+--@ absent: [1] = false
+local function build(x)
+    local t = {}
+    t[1] = x
+    print(t.q)
+    t.a = 1
+    t.b = 2
+    t.c = 3
+    return t
+end
+local ok, t = pcall(build, 7)
+print(ok, #t, t[1], t.a, t.b, t.c)
+
+--== READ2_BT_G0_CLEAN_INLINE
+--@ configs: O1g0 O2g0
+--@ present: pairs({
+--@ absent: ["on"] = false
+local t = {on = 7, e = function() return 1 end, hp = 59, c = 2, name = 0, [true] = 1}
+local rows = {}
+for k in pairs(t) do rows[#rows + 1] = tostring(k) end
+print(table.concat(rows, ","))

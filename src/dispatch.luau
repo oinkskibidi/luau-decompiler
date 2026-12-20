@@ -721,7 +721,8 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 								kk = it.k and temp(it.k) or nil
 								vv = temp(it.v)
 							end
-							table.insert(items, { k = kk, v = vv, positional = it.positional })
+							table.insert(items, { k = kk, v = vv, positional = it.positional,
+								storeOp = it.storeOp, storePc = it.storePc })
 							-- v16k fix_62127 (review R1): the original inserts this key here and raises here if it is nil /
 							-- NaN, before the later entries and the code up to the moved creation run: insert it into a
 							-- scratch table here (same error, same place)

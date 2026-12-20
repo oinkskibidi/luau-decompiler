@@ -289,7 +289,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 						else
 							kk, vv = it.k, it.v
 						end
-						table.insert(items, { k = kk, v = vv, positional = it.positional })
+						table.insert(items, { k = kk, v = vv, positional = it.positional,
+							storeOp = it.storeOp, storePc = it.storePc })
 					end
 					local pi = 1
 					for k = n + 1, lastStore do
@@ -306,7 +307,7 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								if k < lastPlain then
 									v = temp(v, x.pc)
 								end
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							end
 						elseif isStore[k] then
 							local pl = plan[pi]
@@ -317,9 +318,10 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								key, v = rejoinItemTemps(key, v, temp, x.pc, out)
 							end
 							if pl.positional then
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							else
-								table.insert(items, { k = key, v = v })
+								-- v16k read2 BT: later optimized indexed stores must not become O1-predicted array fields (R22).
+								table.insert(items, { k = key, v = v, storeOp = p.code[x.pc] and p.code[x.pc].op, storePc = x.pc })
 							end
 						else
 							table.insert(out, x)
@@ -996,6 +998,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	chunk.buOff = outerSkip.buOff -- v16k fix_62127 (BU2): set by a retry below
 	chunk.ctorSkip = ctorSkip -- v16k read2: measured-overflow refusals survive a fresh analysis (R2).
 	chunk.inlineUsers, chunk.inlineLiterals, chunk.inlineCallers = {}, {}, {} -- v16k deinline2 BQ: accepted-site dependencies.
+	chunk.btTargetOnly = outerSkip.btTargetOnly -- v16k read2 R29: monotone whole-chunk endpoint choice.
 	if options.strict and chunk.trailingBytes > 0 then
 		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
 	end
@@ -1883,6 +1886,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
 	end
 	if printer.retryOuter or printer.retryCtor then
+		return nil
+	end
+	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
+	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
+		outerSkip.btTargetOnly = true
 		return nil
 	end
 	-- v16k fix_62127 (BU2): one endpoint for the whole program -- a BU refusal follows the target O level, an
