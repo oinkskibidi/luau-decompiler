@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0]
+        shard: [0, 1]
     steps:
       - name: Validate triage paths
         id: paths
@@ -81,50 +81,22 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Trace four R113 comparison records
+      - name: Run differential oracle
         shell: bash
+        env:
+          K: ${{ matrix.shard }}
         run: |
-          python tests/suite_files.py > tests/all.luau
-          PYTHONPATH=tests python -u - <<'PY' | tee r113.txt
-          import hashlib, random, harness_r3 as H, pluau
-          from pathlib import Path
-          wanted = {'c615eee65f8b8049','f4afb2d3b1592f38','555f26120441e557','a9dee6e741357e74'}
-          cases = H.load_cases('tests/all.luau')
-          build = Path('builds/LuauDecompiler_v17_wip.luau').read_text()
-          found = {}
-          for shard in (3,4,5,7):
-              rng = random.Random(7)
-              for name, src in cases[shard::8]:
-                  if 'normal' not in H.case_directives(src)[0]:
-                      continue
-                  bc = H.compile_src(src,1,1)
-                  if bc[:1] == b'\0':
-                      continue
-                  for _ in range(30):
-                      rng.randrange(1,len(bc))
-                      b = bytearray(bc)
-                      for _ in range(rng.randint(1,4)):
-                          b[rng.randrange(1,len(b))] = rng.randrange(256)
-                      key = hashlib.sha256(b).hexdigest()[:16]
-                      if key in wanted:
-                          found[key] = bytes(b)
-                          print(key, name, [(i,x,y) for i,(x,y) in enumerate(zip(bc,b)) if x!=y])
-          assert found.keys() == wanted
-          probe = build.replace('local pattern = utf8.len(s)', 'if s == nil then print("nil string",debug.traceback()) end local pattern = utf8.len(s)').replace('p.unthreadOn = true','print("FB1", p.id) p.unthreadOn = true').replace('outerSkip.noTailGuards[id] = true','print("AO", id) outerSkip.noTailGuards[id] = true').replace('p.failed = tostring(err)','print("analysis failure",id,err) p.failed = tostring(err)')
-          for label, text in [('original',build),('trace',probe),('noFB1',probe.replace('not chunk.noUnthread','false')),('noDF',probe.replace('if not shared then','if true then')),('noAO',probe.replace('if printer.overLimit then','if false then'))]:
-              L = pluau.Lua()
-              L.globals().set("DEC",L.load_chunk(text,name="=dec")()[0])
-              f = L.load_chunk('local ok,v=pcall(DEC.decompile,...,{vectorCtor="vector.create"}) return ok,type(v),string.sub(tostring(v),1,165)')
-              for key,bc in found.items():
-                  print(label,key)
-                  ok,kind,msg = f(L.create_string(bc))
-                  print(ok,kind.as_bytes(),msg.as_bytes())
-          PY
+          if [[ "$TESTS" == tests/all.luau ]]; then
+            python tests/suite_files.py > tests/all.luau
+          fi
+          python -u tests/triage_cases.py "./$NEW" "./$TESTS" "$K/2" | tee "triage-$K.txt"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.paths.outcome == 'success'
         with:
-          name: r113
-          path: r113.txt
+          name: triage-${{ matrix.shard }}
+          path: triage-${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 7
 
   plan:
     if: ${{ !inputs.triage }}
