@@ -1322,7 +1322,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 				end
-				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
+				local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
+					or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
