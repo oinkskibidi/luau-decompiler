@@ -52,6 +52,22 @@ Both are optional and independently applicable. Modes are whitespace-separated `
 - R077/R100 spilled-frame cases: 16 forced only. R092: 19 normal/Roblox only.
 - `fbcount_r2` and `same_output_r1` filter by their selected mode. `equiv_r2` treats strict as a normal-output variant; forced encoded comparisons require both forced and Roblox. `robust_r2` keeps ordinary malformed-input checks for undirected tests, uses forced dispatch for forced-only plain cases and omits disallowed encoded/plain test variants. `seeds_r1` takes generator seed numbers rather than suite files; no change required.
 
+## Held guards (ungated)
+
+`tests/held_guards.luau` preserves 32 cases from after the k55 snapshot:
+five RV_AOD register-pressure cases (k62), twelve large control-flow cases
+G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
+[`HELD_GUARDS.tsv`](HELD_GUARDS.tsv) maps each case to its step, merge,
+producer filename and SHA-256 of the entire original producer file.
+
+Like `open_bugs.luau`, this file runs only on request. It adds no gate
+exceptions. The `held-guards` artifact from the [k55 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50614168325)
+records failures for a subset of the cases, not all 32.
+
+```sh
+python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/held_guards.luau normal forced roblox
+```
+
 ## Separate R19N2 checks
 
 These 36 programs need different **builds**, not just options. Run the unmodified build in forced mode:
