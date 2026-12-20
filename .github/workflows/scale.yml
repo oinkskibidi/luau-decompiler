@@ -44,7 +44,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Measure interleaved doublings
         env:
-          BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
+          BASE: ${{ inputs.base || format('{0}:builds/LuauDecompiler_v17_wip.luau', github.event.pull_request.base.sha) }}
           CANDIDATES: ${{ inputs.candidates || 'builds/LuauDecompiler_v17_wip.luau' }}
           FAMILIES: ${{ inputs.families || 'all' }}
           SHARD: ${{ matrix.shard }}

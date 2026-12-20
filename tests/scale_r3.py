@@ -228,7 +228,7 @@ def series(name, opt, debug, runners, screen):
     return {"family": name, "config": f"O{opt}g{debug}", "points": points}
 
 
-def verdict(points, index, family):
+def verdict(points, index, family, identical=False):
     def exponent(i, key):
         return math.log2(points[-1]["builds"][i][key] / points[-3]["builds"][i][key]) / 2
 
@@ -237,9 +237,9 @@ def verdict(points, index, family):
     base, candidate = (exponent(i, "cpu") for i in (0, index))
     output = exponent(index, "bytes")
     failures = []
-    if candidate - base > 0.15:
+    if not identical and candidate - base > 0.15:
         failures.append("slope")
-    if ratio > 1.10:
+    if not identical and ratio > 1.10:
         failures.append("time")
     if candidate > LIMIT[family.expected]:
         failures.append("class")
@@ -262,6 +262,9 @@ def report(files):
     failed = False
     lines = []
     for index in range(1, len(builds)):
+        identical = builds[0]["sha256"] == builds[index]["sha256"]
+        if identical:
+            lines.append("A/A: identical build bytes; relative timing differences are noise.")
         for role, build in (("Base", builds[0]), ("Candidate", builds[index])):
             lines.append(f"- {role}: `{build['spec']}` @ `{build['commit']}` (sha256 `{build['sha256'][:12]}`)")
         lines += ["", "| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |",
@@ -269,7 +272,7 @@ def report(files):
         details = []
         for row in sorted(rows, key=lambda r: (r["family"], r["config"])):
             name, cfg, points = row["family"], row["config"], row["points"]
-            status, reasons, b, c, ob, oc, q = verdict(points, index, FAMILIES[name])
+            status, reasons, b, c, ob, oc, q = verdict(points, index, FAMILIES[name], identical)
             failed |= status == "FAIL"
             last = points[-1]
             equal = "same" if last["builds"][index]["equal"] else "DIFF"
