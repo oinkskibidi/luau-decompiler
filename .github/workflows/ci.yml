@@ -36,6 +36,25 @@ jobs:
           cmp builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau
       - name: Load rebuilt bundle in nine configurations and compare sample output with checked-in v17
         run: python bundle/check.py builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau load
+      - name: Inspect DG prediction boundaries
+        run: |
+          python tests/harness_r3.py .scratch/rebuilt.luau tests/regress.d/0034-dg-unsized-tables.luau normal forced roblox
+          PYTHONPATH=tests python - <<'PY'
+          import harness_r3 as h, itertools
+          dec = h.Decompiler('.scratch/rebuilt.luau')
+          for name, src in h.load_cases('tests/regress.d/0034-dg-unsized-tables.luau'):
+              st, detail, text = h.check(dec,src,1,2)
+              print(name,st,detail,text)
+          for prefix in ('','local a=t; a[1]=true;', 'local a=t; a[2]=true;', 'local a=t; a[3]=true;', 'local a=t; a.x=true;'):
+              for lhs, rhs in itertools.permutations(['.c','.on','.name','.a','.f','[1]','[2]'],2):
+                  if '[2]' in (lhs,rhs) and '[1]' not in (lhs,rhs): continue
+                  src = f'local z,t=0,{{}}; {prefix} t{lhs}=true; t{rhs}=true; for k in pairs(t) do print(z,k) end'
+                  a = h.run_program(src,1,2)[1]
+                  b = h.run_program(src.replace('z,t=0,','z=0; local t='),1,2)[1]
+                  if a != b:
+                      print('WITNESS',src,repr(a),repr(b),h.check(dec,src,1,2))
+                      break
+          PY
       - name: Reject new global reads or writes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
