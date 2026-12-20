@@ -105,4 +105,15 @@ k63 (#124, merged as `788b1c8`) removes the redundant per-chunk purity table, it
 |---|---|---|
 | `d9854ae` (k63) vs `1f2116c` | **0.9630** [0.9614, 0.9656], A/A 0.9992 [0.9974, 1.0022] | [50630614725](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630614725) |
 
-That is about 3.7% faster than the previous main. A fresh v17-vs-stable measurement on main follows when CI capacity allows.
+That is about 3.7% faster than the previous main.
+
+## main after k63/DG/DK vs stable
+
+Run [50648467509](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50648467509): 60 interleaved rounds, Intel Xeon 6975P-C, A/A 1.0012 [0.9985, 1.0018], valid.
+
+| main | q vs stable v16j [95% CI] |
+|---|---|
+| `1f2116c` (before k63) | 1.0046 [1.0018, 1.0074] |
+| **`10ef113` (after k63/DG/DK)** | **0.9682** [0.9661, 0.9703] |
+
+On the same 536 chunks, `10ef113` took 3.18% less CPU time than stable.
