@@ -10,8 +10,72 @@ fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g0 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g1 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g2 # RD11 (issue 58)
-style S003_deinline_helpers O2g2 # issue 71: missing helper locals
-style S011_SN006_default_params_g0 O2g0 # issue 70: default parameter temporaries
-style S011_SN008_param_reassigned_from_call_g0 O2g0 # issue 70: parameter reassignment
-style S011_SN027_param_used_as_input_g0 O2g0 # issue 70: missing input name
-style S011_SN027_param_used_as_input_g0 O2g1 # issue 70: missing input name
+fbcount R077_P01_big_function_preserves_elseif_exit O0g0 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O0g1 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O0g2 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O1g0 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O1g1 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O1g2 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O2g0 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O2g1 # issue 86
+fbcount R077_P01_big_function_preserves_elseif_exit O2g2 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O0g0 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O0g1 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O0g2 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O1g0 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O1g1 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O1g2 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O2g0 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O2g1 # issue 86
+fbcount R077_P02_big_chunk_preserves_elseif_exit O2g2 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_PROBE O2g0 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_PROBE O2g1 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_PROBE O2g2 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_RETAINED_CALLEE O2g0 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_RETAINED_CALLEE O2g1 # issue 86
+fbcount R092_BQ_NORMAL_AUTOMATIC_DISPATCH_RETAINED_CALLEE O2g2 # issue 86
+fbcount R092_NFB_r3b_8019_frame_observer O2g0 # issue 86
+fbcount R092_NFB_r3b_8019_frame_observer O2g1 # issue 86
+fbcount R092_NFB_r3b_8019_frame_observer O2g2 # issue 86
+fbcount R092_NFB_r3b_8022_frame_observer O2g0 # issue 86
+fbcount R092_NFB_r3b_8022_frame_observer O2g1 # issue 86
+fbcount R092_NFB_r3b_8022_frame_observer O2g2 # issue 86
+fbcount R093_NBS_r3b_8019_captured_store_doblock O2g0 # issue 86
+fbcount R093_NBS_r3b_8019_captured_store_doblock O2g1 # issue 86
+fbcount R093_NBS_r3b_8019_captured_store_doblock O2g2 # issue 86
+fbcount R093_NBS_r3b_8022_captured_store_doblock O2g0 # issue 86
+fbcount R093_NBS_r3b_8022_captured_store_doblock O2g1 # issue 86
+fbcount R093_NBS_r3b_8022_captured_store_doblock O2g2 # issue 86
+fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g0 # issue 86
+fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g1 # issue 86
+fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g2 # issue 86
+fbcount R103_BO_V10_early_return_value_unused_then_more_code O2g0 # issue 86
+fbcount R103_BO_V10_early_return_value_unused_then_more_code O2g1 # issue 86
+fbcount R103_BO_V10_early_return_value_unused_then_more_code O2g2 # issue 86
+fbcount R104_FGIJ_BAV3_big_else_part O2g0 # issue 86
+fbcount R104_FGIJ_BAV3_big_else_part O2g1 # issue 86
+fbcount R104_FGIJ_BAV3_big_else_part O2g2 # issue 86
+fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g0 # issue 86
+fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g1 # issue 86
+fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g2 # issue 86
+fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g0 # issue 86
+fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g1 # issue 86
+fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g2 # issue 86
+fbcount R104_R4A_NEW11_R1_seed927_shape O2g0 # issue 86
+fbcount R104_R4A_NEW11_R1_seed927_shape O2g1 # issue 86
+fbcount R104_R4A_NEW11_R1_seed927_shape O2g2 # issue 86
+fbcount R104_GUARD_RD11_DC1_do_return_mid_function O2g0 # issue 86
+fbcount R104_GUARD_RD11_DC1_do_return_mid_function O2g1 # issue 86
+fbcount R104_GUARD_RD11_DC1_do_return_mid_function O2g2 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g0 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g1 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g2 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O2g0 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O2g1 # issue 86
+fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O2g2 # issue 86
+fbcount R112_BZG_N17_Q2_forin_count O2g0 # issue 86
+fbcount R112_BZG_N17_Q2_forin_count O2g1 # issue 86
+fbcount R112_BZG_N17_Q2_forin_count O2g2 # issue 86
+fbcount R112_BZG_N17_Q6_ipairs_last O2g0 # issue 86
+fbcount R112_BZG_N17_Q6_ipairs_last O2g1 # issue 86
+fbcount R112_BZG_N17_Q6_ipairs_last O2g2 # issue 86

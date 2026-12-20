@@ -11,6 +11,10 @@ Modes:  normal   -> options {header=false, vectorCtor='vector.create'}
                     plain decompilation (apart from the trailing-bytes note line) AND run correctly.
                     (pluau compiles bytecode v6 only.)
 
+Per-case comment directives (optional):
+  --@ modes: normal roblox
+  --@ opts: vectorCtor="self.create", deinline=false
+
 Usage:  python harness_r3.py BUILD.luau TESTFILE.luau [mode ...] [--filter S] [--configs O,g;O,g] [--shard K/N]
 """
 import sys, os, re, time, pluau
@@ -110,16 +114,58 @@ def run_program(src, O=1, g=1):
     return ok, tr, bc
 
 
+CASE_MODES = frozenset(("normal", "forced", "roblox"))
+_DIRECTIVE = re.compile(r"^[ \t]*--@[ \t]*(modes|opts)[ \t]*:[ \t]*(.*)$", re.M)
+_OPTION = re.compile(r'vectorCtor[ \t]*=[ \t]*"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"|deinline[ \t]*=[ \t]*(true|false)', re.ASCII)
+
+
+def case_directives(src):
+    """Return allowed modes and typed arguments, never source to evaluate."""
+    modes, opts = CASE_MODES, ()
+    seen = set()
+    for line in src.splitlines():
+        if not line.strip():
+            continue
+        if not line.lstrip().startswith("--") or re.match(r"^\s*--\[=*\[", line):
+            break
+        directive = _DIRECTIVE.fullmatch(line)
+        if not directive:
+            continue
+        key, value = directive.groups()
+        if key in seen:
+            raise ValueError(f"duplicate --@ {key} directive")
+        seen.add(key)
+        if key == "modes":
+            modes = frozenset(value.split())
+            if not modes or not modes <= CASE_MODES:
+                raise ValueError(f"invalid --@ modes: {value!r}")
+        else:
+            fields = {}
+            for field in value.split(","):
+                match = _OPTION.fullmatch(field.strip())
+                if not match:
+                    raise ValueError(f"invalid --@ opts field: {field!r}")
+                ctor, flag = match.groups()
+                name = "vectorCtor" if ctor else "deinline"
+                if name in fields:
+                    raise ValueError(f"duplicate option: {name}")
+                fields[name] = ctor if ctor else flag == "true"
+            opts = (fields.get("vectorCtor"), fields.get("deinline"))
+    return modes, opts
+
+
 class Decompiler:
     def __init__(self, build, extra=""):
         self.L = pluau.Lua()
         self.L.globals().set("DEC", self.L.load_chunk(open(build).read(), name="=dec")()[0])
         self.f = self.L.load_chunk(
-            "local bc = ... local ok, r = pcall(DEC.decompile, bc, {header=false, vectorCtor='vector.create'%s})"
+            "local bc, ctor, deinline = ... local o = {header=false, vectorCtor='vector.create'%s}"
+            " if ctor ~= nil then o.vectorCtor = ctor end if deinline ~= nil then o.deinline = deinline end"
+            " local ok, r = pcall(DEC.decompile, bc, o)"
             " return ok, tostring(r), DEC.lastErrorCount or -1" % extra)
 
-    def decompile(self, bc):
-        ok, r, n = self.f(self.L.create_string(bc))
+    def decompile(self, bc, *opts):
+        ok, r, n = self.f(self.L.create_string(bc), *opts)
         r = r.as_bytes().decode(errors="replace") if hasattr(r, "as_bytes") else str(r)
         return ok, r, n
 
@@ -165,13 +211,13 @@ def load_cases(path, filt=None):
     return out
 
 
-def check(d, src, O, g, bc=None, decomp_input=None):
+def check(d, src, O, g, bc=None, decomp_input=None, opts=()):
     """-> (status, detail, decompiled). status: pass | badtest | decomp_error | recompile | mismatch | timeout"""
     bc = bc or compile_src(src, O, g)
     ok, exp = run_bytecode(bc)
     if not ok:
         return "badtest", exp, None
-    okd, text, nerr = d.decompile(decomp_input or bc)
+    okd, text, nerr = d.decompile(decomp_input or bc, *opts)
     if not okd:
         return "decomp_error", text[:300], None
     bc2 = compile_src(text, O, g)
@@ -215,17 +261,21 @@ def main():
             _keep, offs = code_offsets(build_src)
         tally = {}
         for name, src in cases:
+            allowed, opts = case_directives(src)
+            if mode not in allowed:
+                tally["skipped"] = tally.get("skipped", 0) + 1
+                continue
             for O, g in cfgs:
                 bc = compile_src(src, O, g)
                 if bc[:1] == b"\x00":
                     st, det = "badtest", "compile error: " + bc[1:].decode()[:150]
                 elif mode == "roblox":
                     enc = roblox_encode(bc, offs(bc))
-                    st, det, text = check(d, src, O, g, bc=bc, decomp_input=enc)
+                    st, det, text = check(d, src, O, g, bc=bc, decomp_input=enc, opts=opts)
                     if st == "pass":
-                        plain = plain_texts.get((name, O, g)) if plain_texts is not None else None
+                        plain = plain_texts.get((name, O, g, opts)) if plain_texts is not None else None
                         if plain is None:
-                            _, plain, _ = dplain.decompile(bc)
+                            _, plain, _ = dplain.decompile(bc, *opts)
                         # r3: v11+ always prints a note line for the 24 appended bytes; it must be exactly that line
                         note = "-- note: 24 trailing bytes after the chunk were ignored\n"
                         if text.startswith(note):
@@ -233,13 +283,13 @@ def main():
                         if plain != text:
                             st, det = "roblox_diff", "encoded output differs from plain"
                 else:
-                    st, det, text = check(d, src, O, g, bc=bc)
+                    st, det, text = check(d, src, O, g, bc=bc, opts=opts)
                     if plain_texts is not None and mode == "normal" and text is not None:
-                        plain_texts[(name, O, g)] = text
+                        plain_texts[(name, O, g, opts)] = text
                 tally[st] = tally.get(st, 0) + 1
                 if st != "pass":
                     print(f"FAIL [{mode}] {name} O{O}g{g} {st}: {det[:240]}", flush=True)
-        total = sum(tally.values())
+        total = sum(tally.values()) - tally.get("skipped", 0)
         print(f"SUMMARY [{mode}] pass {tally.get('pass', 0)}/{total} {dict(sorted(tally.items()))}", flush=True)
     print(f"# elapsed {time.time() - t0:.1f}s")
     print("# COMPLETE (absence of this line = harness crashed / was killed)", flush=True)

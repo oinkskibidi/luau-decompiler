@@ -22,7 +22,7 @@ def main():
     root = Path(".scratch/results")
     report = json.loads(Path("speed.json").read_text())
     sources = {}
-    for line in Path(".scratch/builds.tsv").read_text().splitlines():
+    for line in Path("builds.tsv").read_text().splitlines():
         path, spec, commit = line.split("\t")
         sources[path] = (spec, commit)
 
@@ -45,7 +45,7 @@ def main():
         "<br>".join(build["interpretation"] for build in candidates),
         report["environment"]["cpu_model"],
     ]
-    row = "| " + " | ".join(cells) + " |\n"
+    row = "| " + " | ".join(cell.replace("|", r"\|") for cell in cells) + " |\n"
     index = root / "SPEED.md"
     text = index.read_text() if index.exists() else HEADER
     # A rerun has the same run ID and raw output path.
