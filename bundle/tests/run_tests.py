@@ -18,7 +18,9 @@ code looks like a generated nested prefix; 6 cases x every wrap format), misc. u
   --tools DIR: take split.py / bundle.py from DIR (e.g. an older version, to show the fixtures catch its bugs); the
   bindings verifier always comes from this suite's own check.py
 Prints one line per fixture and `SUMMARY bundler tests pass N/M failures=[...]`; exit 1 on any failure."""
-import contextlib, io, json, os, shutil, subprocess, sys, tempfile
+import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
@@ -422,10 +424,13 @@ def verifier_rejects_builtin_const_import(work, tools=TOOLS):
     text = open(good).read()
     if "local saved = __E.saved " not in text:
         return False, "the bundle does not copy-import `saved` (expected since R7)"
-    open(bad, "w").write(text.replace("local saved = __E.saved ", "local saved = bit32.band ", 1))
+    edited = text.replace("local saved = __E.saved ", "local saved = bit32.band ", 1).encode()
+    Path(bad).write_bytes(edited)
+    mp["sha256"] = hashlib.sha256(edited).hexdigest()
     for r in mp["modules"]:
         r["imports"] = [x + " (= bit32.band)" if x.startswith("saved<") else x for x in r.get("imports", [])]
-    json.dump(mp, open(os.path.join(d, "old_style.map.json"), "w"))
+    with open(os.path.join(d, "old_style.map.json"), "w") as f:
+        json.dump(mp, f)
     diffs = compare(open(orig).read(), bad, fx["env"])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -551,6 +556,18 @@ def unbundle_roundtrip(work, tools=TOOLS, wraps=("function", "do", "nested")):
 def review_controls():
     import bundle
     import luaubc as L
+
+    with tempfile.TemporaryDirectory() as root, patch.object(check, "HERE", root):
+        source = Path(root) / "sample.luau"
+        source.write_bytes(b"return 1\r\n")
+        mapping = {"sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+        fallback = Path(root) / "out" / "sample.map.json"
+        fallback.parent.mkdir()
+        fallback.write_text(json.dumps(mapping))
+        matched = check.find_map(str(source)) == mapping
+        source.write_bytes(b"return 1\n")
+        rejected = check.find_map(str(source)) is None
+    yield "fallback_map", matched and rejected, f"matched={matched} stale rejected={rejected}"
 
     base = check.global_names("return source\n")
     moved = check.global_names("\nreturn source, source\n")

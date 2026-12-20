@@ -13951,7 +13951,9 @@ function Printer:assign(s, fctx, out)
 		valueStr = self:exprList(values, fctx)
 	end
 	local allNew, anyNew = true, false
-	local fresh = {} -- v16k fix_scopes D2b: targets that get a new local while an enclosing variable stays alive
+	-- A nested target needs a declaration even though its enclosing variable stays active.
+	-- Keep these target keys separate from the register-keyed `fresh` variables below.
+	local nestedNew = {}
 	for _, tg in targets do
 		local av = tg.t == "reg" and fctx:activeVar(tg.r)
 		if av then
@@ -13961,7 +13963,7 @@ function Printer:assign(s, fctx, out)
 			end
 			if av.capturedVal or other then
 				if nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides av in its block
-					fresh[tg] = true
+					nestedNew[tg] = true
 				else
 					av.dead = true
 				end
@@ -14006,7 +14008,7 @@ function Printer:assign(s, fctx, out)
 	if anyNew then
 		local names = {}
 		for _, tg in targets do
-			if tg.t == "reg" and (fresh[tg] or not fctx:activeVar(tg.r)) then
+			if tg.t == "reg" and (nestedNew[tg] or not fctx:activeVar(tg.r)) then
 				local name = self:newLocalName(fctx, tg.r, s.pc, nil)
 				fresh[tg.r] = fctx:declare(tg.r, name)
 				table.insert(names, name)
@@ -16467,8 +16469,12 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	printer.globals.table = true
 	printer.globals.select = true
 	local vroot = string.match(options.vectorCtor or "Vector3.new", "^[A-Za-z_][A-Za-z0-9_]*")
+	local rtBlocked = {}
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		if p.nups >= 200 and p ~= chunk.main then
+			rtBlocked[p] = true
+		end
 		if p.failed then
 			printer.globals.error = true
 		end
@@ -16520,28 +16526,28 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	-- v16k fix-r4a R3: Luau allows 200 upvalues; a function that uses the runtime table captures it, and so does every
 	-- enclosing function up to the main one. A function on whose path (itself or an enclosing function, not the main
 	-- one) a function already has 200 cannot: it prints the base forms (Printer:rtRef; regress R4A_R3_*)
-	local parentOf, rtBlocked, blockedUse = {}, {}, false
-	for id = 0, #chunk.protos do
-		for _, cid in chunk.protos[id].p do
-			parentOf[cid] = chunk.protos[id]
-		end
-	end
-	for id = 0, #chunk.protos do
-		local q = chunk.protos[id]
-		while q and q ~= chunk.main do
-			if q.nups >= 200 then
-				rtBlocked[chunk.protos[id]] = true
-				break
-			end
-			q = parentOf[q.id]
-		end
-	end
+	local blockedUse = false
 	-- v16k fix-r4a R3b: Luau also allows 200 active locals per function, and the runtime table is a local of the main
 	-- function for its whole body. A chunk whose printed main function needed exactly one local too many with it is
 	-- printed again (outerSkip.noRt, below) with R3's base forms in every function (regress R282_*)
 	if outerSkip.noRt then
 		for id = 0, #chunk.protos do
 			rtBlocked[chunk.protos[id]] = true
+		end
+	elseif next(rtBlocked) then
+		-- Shared children keep the highest-id parent. The parser requires child < parent, so a
+		-- descending pass propagates each parent's final decision without walking back to main.
+		local parentOf = {}
+		for id = 0, #chunk.protos do
+			for _, cid in chunk.protos[id].p do
+				parentOf[cid] = chunk.protos[id]
+			end
+		end
+		for id = #chunk.protos, 0, -1 do
+			local p = chunk.protos[id]
+			if p ~= chunk.main and rtBlocked[parentOf[id]] then
+				rtBlocked[p] = true
+			end
 		end
 	end
 	printer.rtBlocked = rtBlocked

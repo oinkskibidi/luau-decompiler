@@ -9,7 +9,7 @@ on:
       generator:
         description: Program generator
         type: choice
-        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2]
+        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4]
         required: true
       seeds:
         description: 'Seed range (start:count)'
