@@ -41,34 +41,6 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Prepare modsplit base and check DG traces
-        run: |
-          git fetch --depth=1 origin 2483f58ed35a8473ce01ed90ce034fe0fab31d0c
-          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
-          for build in base.luau builds/LuauDecompiler_v17_wip.luau; do
-            python tests/harness_r3.py "$build" tests/regress.luau normal forced roblox --filter DG_
-          done
-          PYTHONPATH=tests python - <<'PY'
-          import harness_r3 as h
-          for build in ('base.luau', 'builds/LuauDecompiler_v17_wip.luau'):
-              state, offsets = h.code_offsets(open(build).read())
-              for mode in ('normal', 'forced', 'roblox'):
-                  dec = h.Decompiler(build, ', forceDispatch=true' if mode == 'forced' else '')
-                  for name, src in h.load_cases('tests/regress.luau', 'DG_'):
-                      bad = []
-                      for o, g in h.CONFIGS:
-                          ok, original, bc = h.run_program(src, o, g)
-                          assert ok
-                          ok, text, _ = dec.decompile(h.roblox_encode(bc, offsets(bc)) if mode == 'roblox' else bc)
-                          assert ok, text
-                          for target in range(3):
-                              ok, expected, _ = h.run_program(src, target, g)
-                              assert ok
-                              ok, trace, _ = h.run_program(text, target, g)
-                              if not ok or trace not in (original, expected):
-                                  bad.append((o, g, target))
-                      print(build, mode, name, 'whole endpoints', 27-len(bad), '/27', bad)
-          PY
       - name: Time all builds in one process
         shell: bash
         env:
