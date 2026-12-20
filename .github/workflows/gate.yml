@@ -140,6 +140,15 @@ jobs:
       - env:
           PARTS: ${{ matrix.parts }}
         run: bash .github/gate.sh --only "$PARTS" --jobs 4 --fixed
+      - uses: actions/checkout@v4
+        with:
+          ref: 553a653ddd1c80f51bc4a25122d0eac4187340da
+          path: port
+          persist-credentials: false
+      - name: Compare held build on the same suite and trace main's fallback decisions
+        run: |
+          python tests/fbcount_r2.py "port/$BUILD" 0 0 --tests tests/all.luau > "tests/gate_$TAG/port.txt"
+          python tests/trace_fallback.py "$BUILD" "tests/gate_$TAG/fbcount.txt" > "tests/gate_$TAG/reasons.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
