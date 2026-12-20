@@ -37,3 +37,23 @@ m.c = "w"
 m.on = "w"
 m.name = "name"
 dump("second", m)
+--== DG_ONE_SLOT_ESCAPE
+-- Only n is predicted. The table escapes before the store; the first insert
+-- and subsequent growth must still give the same order with a bare initializer.
+local function g(t)
+	t[1] = true
+	t.a = true
+	return true
+end
+local z, t = 0, {}
+t.n = g(t)
+for k in pairs(t) do print(z, k) end
+--== DG_TWO_SLOTS
+-- Two predicted record slots. An alias inserts an array key first, changing
+-- when the table rehashes if the records are preallocated.
+local z, t = 0, {}
+local a = t
+a[1] = true
+t.c = true
+t.on = true
+for k in pairs(t) do print(z, k) end
