@@ -821,6 +821,16 @@ local function analyzeProto(chunk, p)
 			retry.boundaries, retry.earlyExitRecovery = boundaries, true
 			ast = retry:range(0, p.sizecode, {})
 		end
+		-- Stage the shared condition instead of duplicating an oversized else arm.
+		if retry.errors > 0 and not deferRecovery and retry.sharedElseWanted then
+			local previous = retry
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
+			retry.sharedElse = previous.sharedElseWanted
+			ast = retry:range(0, p.sizecode, {})
+		end
 		if retry.errors == 0 then
 			st, p.ast = retry, ast
 		end
