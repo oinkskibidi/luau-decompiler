@@ -9,7 +9,8 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 190 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 187 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 4 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
@@ -25,6 +26,7 @@ Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
 Eight long-loop cases moved after [k64–70 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682240176).
+Three parameter-limit cases moved after [AO triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50653106723).
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
