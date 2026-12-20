@@ -17042,3 +17042,55 @@ local v7, v8 = m3((select('#', m3(v6))))
 local t56 = {[3] = -3, k2 = h2(3), nil, v7}
 log(#t56, t56.k1, t56[2])
 print(table.concat(Lg, '\n'))
+
+--== DY_copied_tail_sibling_writes
+-- At O2 the inlined keep captures the log argument's reused register in a
+-- copied return tail. Sibling stores of 9 and 2 must update the joined local,
+-- not declare block locals that leave the log reading nil.
+local saved, events = {}, {}
+local function log(tag, value)
+	events[#events + 1] = tag .. "=" .. tostring(value)
+end
+local function keep(tag, value)
+	saved[#saved + 1] = function() return tag, value end
+end
+local function empty(tag, ...)
+end
+local function fallback(value)
+	return 2
+end
+local t = {x = 1, y = 2, 5, 6, 7}
+local function run(a, b)
+	log("g", (b > a) and (b < t.y and t.x or 9) or fallback(t[1]))
+	keep("tail", empty("arg", 1))
+end
+run(4, 7)
+run(0, 1)
+run(3, 1)
+print(table.concat(events, " "))
+for i = 1, #saved do print(saved[i]()) end
+
+--== DY_copied_tail_value_snapshot
+-- Capture the selected value itself and read all escaped snapshots after
+-- returning, so both the joined value and closure identity are observable.
+local saved, events = {}, {}
+local function log(tag, value)
+	events[#events + 1] = tag .. "=" .. tostring(value)
+end
+local function keep(tag, value)
+	saved[#saved + 1] = function() return tag, value end
+end
+local t = {x = 1, y = 2, 5, 6, 7}
+local function fallback(value)
+	return 2
+end
+local function run(a, b)
+	local v = (b > a) and (b < t.y and t.x or 9) or fallback(t[1])
+	log("g", v)
+	keep("tail", v)
+end
+for _, pair in {{4, 7}, {0, 1}, {3, 1}} do
+	print(run(pair[1], pair[2]))
+end
+for i = 1, #saved do print(saved[i]()) end
+print(table.concat(events, " "))
