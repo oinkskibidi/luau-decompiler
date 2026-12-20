@@ -529,6 +529,33 @@ local function joinMultiAssign(list, p)
 end
 local PROFILE = nil
 
+-- v16k fix_gij RD11 FB1: Luau threads the first test of `if A or B then` past B's re-test of the same register:
+-- `J1: JUMPIF r -> T ... J2: JUMPIFNOT r -> E` with J2 ending at T (likewise JUMPIFNOT r -> T over a JUMPIF r). Along
+-- the direct edge r is unchanged, so J1 -> J2 reaches T exactly as J1 -> T does. With statements in B (an O2-inlined
+-- helper) Structurer:chain cannot take B into the condition and J2's exit leaves the region of J1's if: the whole
+-- function fell back to the state machine. The pairs { j1, j2 } of `code` (a pc -> instruction table), or nil.
+function Structurer.threadedTests(code)
+	local endAt = {}
+	for pc, i in code do
+		if i.size then
+			endAt[pc + i.size] = i
+		end
+	end
+	local list = nil
+	for pc, i in code do
+		if (i.op == OP.JUMPIF or i.op == OP.JUMPIFNOT) and not i.dead then
+			local t = pc + 1 + i.d
+			local j2 = t > pc + i.size and endAt[t]
+			if j2 and j2.pc > pc and j2.a == i.a and not j2.dead
+				and ((i.op == OP.JUMPIF and j2.op == OP.JUMPIFNOT) or (i.op == OP.JUMPIFNOT and j2.op == OP.JUMPIF)) then
+				list = list or {}
+				table.insert(list, { j1 = pc, j2 = j2.pc })
+			end
+		end
+	end
+	return list
+end
+
 local function analyzeProto(chunk, p)
 	for _, i in p.code do
 		if i.unsupported then
@@ -558,6 +585,16 @@ local function analyzeProto(chunk, p)
 	lap("prep")
 	local leaders = collapseValueRegions(chunk, p, leaders0) or computeLeaders(p)
 	lap("regions")
+	-- v16k fix_gij RD11 FB1: the retry at the end: J1 jumps to its re-test J2 (Structurer.threadedTests), J2 starts a block
+	if p.unthreadOn then
+		for _, pr in Structurer.threadedTests(p.code) or EMPTY_LIST do
+			local i = table.clone(p.code[pr.j1])
+			i.d = pr.j2 - pr.j1 - 1
+			i.jt = nil
+			p.code[pr.j1] = i
+			leaders[pr.j2] = true
+		end
+	end
 	markConstructors(p, leaders)
 	linkMultret(p)
 	computeDefUse(p, leaders)
@@ -758,6 +795,30 @@ local function analyzeProto(chunk, p)
 		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
+	end
+	-- v16k fix_gij RD11 FB1: structuring failed: analyze once more from the original code with the threaded test pairs
+	-- un-threaded (above); keep that analysis only if it structures the function, else restore this one exactly (its
+	-- fields; the retry works on fresh code and locvars tables). Not for forced dispatch (its output stays the same).
+	if st.errors > 0 and not p.unthreadOn and not chunk.noUnthread and Structurer.threadedTests(p.origCode) then
+		local saved = table.clone(p)
+		p.code = {}
+		for pc, i in p.origCode do
+			p.code[pc] = table.clone(i)
+		end
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.unthreadOn = true
+		local ok = pcall(analyzeProto, chunk, p)
+		if not ok or (p.structErrors or 0) > 0 then
+			for k in p do
+				if saved[k] == nil then
+					p[k] = nil
+				end
+			end
+			for k, v in saved do
+				p[k] = v
+			end
+		end
 	end
 end
 
@@ -1496,6 +1557,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return out
 		end
 	end
+	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
 		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
