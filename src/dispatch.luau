@@ -669,6 +669,11 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 						if kc and tg.obj.t == "reg" and tg.obj.r == R and not MENTIONS_REG(x.values[1], R)
 							and x.values[1].t ~= "closure" and not refOpen and st.pc then
 							table.insert(laterStores, k)
+						elseif x.t == "callstmt" and not refOpen and st.pc and x.call.setlistMulti
+							and not x.call.setlistMulti.multret and dispatchCtorFiller(x, R) then
+							-- A fixed SETLIST can cross another cut with the constructor. A multret
+							-- tail cannot: saving it in individual temporaries would truncate it.
+							table.insert(laterStores, k)
 						else
 							laterUse = true
 						end
@@ -830,21 +835,35 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 								nr.ctorTemp = true -- v16k fix_62127 (review R6)
 								return nr
 							end
-							local ntg = table.clone(x.targets[1])
 							local ms = table.clone(x)
-							-- v16k fix_62127 (NEW1, review R2 rule): a register key is read by the SETTABLE after the value
-							if ctorKeyReadLate(ntg.key) then
-								ms.values = { tempAt(x.values[1]) }
-								ntg.key = tempAt(ntg.key)
+							if x.t == "callstmt" then
+								-- Snapshot at the original SETLIST, before later branches reuse its registers.
+								-- Keep the helper and rejoin's view of its values in sync if another cut remains.
+								local sm = x.call.setlistMulti
+								local vals, fields = {}, {}
+								for j, v in sm.vals do
+									vals[j] = tempAt(v)
+									fields[j] = { v = vals[j], positional = true }
+								end
+								ms.call = table.clone(x.call)
+								ms.call.args = table.clone(x.call.args)
+								ms.call.args[1] = { t = "table", items = fields }
+								ms.call.setlistMulti = { index = sm.index, vals = vals, target = sm.target }
 							else
-								ntg.key = tempAt(ntg.key)
-								ms.values = { tempAt(x.values[1]) }
-							end
-							ms.targets = { ntg }
-							-- v16k fix_62127 (NEW1): a dynamic key is checked where the store was
-							local probe = ctorKeyProbe(p, ntg.key, x.pc)
-							if probe then
-								table.insert(rs, probe)
+								local ntg = table.clone(x.targets[1])
+								-- A register key is read by SETTABLE after the value.
+								if ctorKeyReadLate(ntg.key) then
+									ms.values = { tempAt(x.values[1]) }
+									ntg.key = tempAt(ntg.key)
+								else
+									ntg.key = tempAt(ntg.key)
+									ms.values = { tempAt(x.values[1]) }
+								end
+								ms.targets = { ntg }
+								local probe = ctorKeyProbe(p, ntg.key, x.pc)
+								if probe then
+									table.insert(rs, probe)
+								end
 							end
 							table.insert(movedStores, 1, ms)
 							table.remove(list, k)

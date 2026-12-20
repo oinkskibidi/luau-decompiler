@@ -218,9 +218,10 @@ local function markConstructors(p, leaders)
 			-- hash entries seen so far (NEWTABLE only): a store from a local register belongs to the constructor
 			-- only while the declared hash size still needs more entries
 			local hashSeen = 0
-			local function needHash()
-				return i.op == OP.NEWTABLE and encHash(hashSeen) < i.b
-			end
+			-- Invert encHash once: B=0 admits only zero, B=1 only one, then each
+			-- bucket starts just above half its capacity.
+			local hashMax = i.op == OP.NEWTABLE and i.b > 0 and 2 ^ (i.b - 1) or 0
+			local hashMin = hashMax > 0 and math.floor(hashMax / 2) + 1 or 0
 			-- v10: a keyed store is a constructor entry only if the constructor's declared shape still has room for
 			-- it (NEWTABLE: encoded hash size; DUPTABLE: key present in the template). Otherwise folding it would
 			-- change the table's allocation and thus #t for tables with holes (regress_r1 R004).
@@ -249,6 +250,7 @@ local function markConstructors(p, leaders)
 			-- (only for constructors without positional items: with positional items the compiler sizes the array
 			-- part from them and [k] keys are hash entries; regress R018)
 			local hasPositional = false
+			local mayHaveNumericKey = false
 			do
 				local q = i.pc + i.size
 				while q < p.sizecode and not leaders[q] do
@@ -256,10 +258,15 @@ local function markConstructors(p, leaders)
 					if jj.op == OP.SETLIST and jj.a == r then
 						hasPositional = true
 						break
+					elseif (jj.op == OP.SETTABLE or jj.op == OP.SETTABLEN) and jj.b == r then
+						mayHaveNumericKey = true
 					end
 					q += jj.size
 				end
 			end
+			-- Only numeric keys can advance idxSeen or seqIdx. Decide before the
+			-- scan so records preceding the first numeric key are still tracked.
+			local trackOverwrite = i.op == OP.NEWTABLE and mayHaveNumericKey and not hasPositional
 			local function inArray(j)
 				return i.op == OP.NEWTABLE and not hasPositional and j.op == OP.SETTABLEN and (j.c + 1) <= (i.aux or 0)
 			end
@@ -275,7 +282,7 @@ local function markConstructors(p, leaders)
 				if DI_CHUNK and DI_CHUNK.buOff then
 					return false
 				end
-				if j.op ~= OP.SETTABLEKS or hasPositional or encHash(hashSeen) ~= i.b then
+				if j.op ~= OP.SETTABLEKS or hashSeen < hashMin or hashSeen > hashMax then
 					return false
 				end
 				local kk = p.k[j.aux]
@@ -318,14 +325,14 @@ local function markConstructors(p, leaders)
 				end
 				if i.op == OP.NEWTABLE then
 					-- v16k fix_62127 (BU): flagged for the Lifter / rejoinCtors (recomputed whenever the scan reaches j)
-					j.ctorStop = surplusOverwrite(j) or nil
+					j.ctorStop = trackOverwrite and surplusOverwrite(j) or nil
 					if j.ctorStop then
 						if DI_CHUNK then
 							DI_CHUNK.buRefused = true -- v16k fix_62127 (BU2)
 						end
 						return false
 					end
-					return encHash(hashSeen + 1) <= i.b
+					return hashSeen < hashMax
 				end
 				if j.op == OP.SETTABLEKS then
 					local kk = p.k[j.aux]
@@ -356,7 +363,7 @@ local function markConstructors(p, leaders)
 				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
 					local pid = op == OP.NEWCLOSURE and p.p[j.d] or (p.k[j.d] and p.k[j.d].proto)
 					closureName[j.a] = pid and DI_CHUNK and DI_CHUNK.protos[pid] and DI_CHUNK.protos[pid].debugname or nil
-				elseif op ~= OP.CAPTURE then
+				elseif op ~= OP.CAPTURE and op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						closureName[w] = nil
 					end
@@ -382,7 +389,7 @@ local function markConstructors(p, leaders)
 					local kk = p.k[j.aux]
 					regConst[j.a] = kk and kk.type == "string" and kk.value or nil
 					regNum[j.a] = kk and kk.type == "number" and kk.value or nil -- v16k fix_62127 (BU)
-				else
+				elseif op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						regConst[w] = nil
 						regNum[w] = nil -- v16k fix_62127 (BU)
@@ -395,6 +402,11 @@ local function markConstructors(p, leaders)
 					break
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN) and j.b == r and j.a > r then
 					j.ctor = true
+					-- A computed key can fold to [1] at O1+. Track it even when
+					-- an open SETLIST tail disables overwrite tracking.
+					if op == OP.SETTABLEN and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -403,21 +415,28 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETTABLE and j.b == r and j.a > r and j.c > r then
 					j.ctor = true
+					if not regConst[j.c] and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
 					end
 					hashSeen += 1
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN or op == OP.SETTABLE) and j.b == r and j.a ~= r
-					and (op ~= OP.SETTABLE or j.c ~= r) and (needHash() or tmplKeys ~= nil) then
+					and (op ~= OP.SETTABLE or j.c ~= r) and (hashSeen < hashMin or tmplKeys ~= nil) then
 					-- v11: SETTABLEN included ([n] = local; regress R009)
 					-- key / value read from a local below the table register
 					-- v16k read2: an unfilled DUPTABLE template key fits independently of value register (RD5).
 					j.ctor = true
+					if (op == OP.SETTABLEN or (op == OP.SETTABLE and not regConst[j.c]))
+						and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -425,7 +444,7 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETLIST and j.a == r and j.b > r then
 					j.ctor = true
 					i.ctorEnd = j.pc
@@ -554,6 +573,46 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		-- parameter walk below act on readers only): without writes / reads the table stays empty -> shared NO_REGS
 		i.defUses = #writes > 0 and {} or NO_REGS
 		i.useDefs = #reads > 0 and {} or NO_REGS
+	end
+	-- The lazy mode's web keys pack (pc, r) and require pc + 2 < 1048576 for every instruction.
+	local budget = (lazyOk and nIns >= 256 and insns[nIns].pc + 2 < 1048576) and 8 * nIns + 4096 or math.huge
+	-- On a single fall-through path each read sees just the last write (or a parameter).
+	-- Check the actual edges: collapsed regions can leave gaps between live instructions.
+	if nIns > 0 and insns[1].pc == 0 and #insns[nIns].succ == 0 then
+		local linear = true
+		local reads = #insns[nIns].reads
+		for n = 1, nIns - 1 do
+			local i = insns[n]
+			if #i.succ ~= 1 or i.succ[1] ~= insns[n + 1].pc then
+				linear = false
+				break
+			end
+			reads += #i.reads
+		end
+		-- Total operands bound the number of uses. Leave potentially lazy runs to the graph path.
+		if linear and reads <= budget then
+			local last = {}
+			for _, i in insns do
+				for _, r in i.reads do
+					if not i.useDefs[r] then -- repeated operands count as one use per instruction
+						local def = last[r]
+						if def then
+							i.useDefs[r] = { def.pc }
+							table.insert(def.defUses[r], i.pc)
+						elseif r >= 0 and r < p.numparams then
+							i.useDefs[r] = { -1 }
+						end
+					end
+				end
+				for _, r in i.writes do
+					last[r] = i
+					i.defUses[r] = {}
+				end
+			end
+			p.duLazy = nil
+			p.insns = insns
+			return
+		end
 	end
 	-- Block-level version of the per-instruction search (finds exactly the same set of uses; callers only
 	-- depend on the set, not the order). Blocks are straight-line runs, entered only at their first instruction.
@@ -821,10 +880,6 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 	-- of 8 per instruction + 4096 (functions of >= 256 instructions; one local updated conditionally N times has N^2/2
 	-- uses) and with the guard holding, its partial lists are dropped and the lazy mode takes over.
 	local lazy = false
-	-- v16k perf_c1 (CB r18ec3; rev_perf_c1 R7): the lazy mode's web keys pack (pc, r) as r * 1048576 + pc + 1 and
-	-- -(r * 1048576 + block start + 2): distinct only while every pc + 2 < 1048576 (insns ascend by pc: the last one has
-	-- the largest) -- a longer function keeps the eager mode (the base's lists)
-	local budget = (lazyOk and nIns >= 256 and insns[nIns].pc + 2 < 1048576) and 8 * nIns + 4096 or math.huge
 	local nUses = 0
 	for _, i in insns do
 		local ipc = i.pc

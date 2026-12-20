@@ -1140,11 +1140,15 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 		return nil
 	end
 	local tail = self.p.blockAt[ft]
-	local boundary = self.boundaries and self.boundaries[other] and self:blockEndingAt(other)
+	-- A large shared else starts after the operand, not necessarily at its
+	-- fall-through: one edge may run through a jump-only block (issue 86).
+	local shared = self.sharedElse and self.sharedElse[other]
+	local boundary = shared or (self.boundaries and self.boundaries[other] and self:blockEndingAt(other))
 	if boundary and ch.inChain and s < ft and ft <= boundary.start and other <= e and boundary.cond
-		and boundary.term.pc == self.boundaries[other] and self:conditionPrefix(ch, ft, boundary) then
+		and (shared or boundary.term.pc == self.boundaries[other]) and self:conditionPrefix(ch, ft, boundary) then
 		tail = boundary
 	else
+		shared = nil
 		boundary = nil
 	end
 	if not (tail and tail.cond and (#tail.stmts > 0 or tail.start > ft)) then
@@ -1153,7 +1157,8 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	local taken, fall = jumpTarget(tail.term), tail.endPc
 	-- A branch may skip the enclosing else to the region's known continuation (regress FB007).
 	local follows = ctx.followsFor == e and ctx.follows and ctx.follows[taken]
-	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall) then
+	local viaJump = shared and isJumpOnly(self.p.blockAt[fall]) and self:resolveTrivial(fall, nil, true) == other
+	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall and not viaJump) then
 		return nil
 	end
 	local hoist = self:hoistInfo(ft, fall)
@@ -1566,6 +1571,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 				hoist = self:hoistInfo(s, e) })
 			return e
 		end
+		if size > 40 and #ch.nodes == 1 and p.blockAt[b.start] == b and jumpTarget(b.term) == other then
+			self.sharedElseWanted = self.sharedElseWanted or {}
+			self.sharedElseWanted[other] = b
+		end
 	end
 	-- v16k fix_gij: the same for the fall-through: resolved through jump-only blocks (the folded `or false` block of
 	-- `if A and B or false then`, B carrying statements) it enters the enclosing else-branch while the taken edge stays in
@@ -1593,6 +1602,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = thenB, elseB = elseB, pc = s, s = s, m = e,
 				hoist = self:hoistInfo(s, e) })
 			return e
+		end
+		if size > 40 and #ch.nodes == 1 and p.blockAt[b.start] == b and jumpTarget(b.term) == other then
+			self.sharedElseWanted = self.sharedElseWanted or {}
+			self.sharedElseWanted[ft] = b
 		end
 	end
 	if ctx.follows and ctx.follows[other] and other > e then
@@ -1651,6 +1664,22 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = self:range(other, fend, sub), pc = s, s = s,
 				m = fend, hoist = self:hoistInfo(s, fend) })
 			return fend
+		end
+	end
+	-- A folded one-shot continue can jump past a live merge to a terminal
+	-- block. Copy that return only on the fall-through edge; the taken edge
+	-- still enters the merge (or the rest of this arm) normally. The bare
+	-- jump writes no registers. Calls and CLOSEUPVALS in the copy run only
+	-- on the original exit path, which immediately returns from the function.
+	if self.tailExitRecovery and not ctx.brk and not ctx.cont and ft > e and other <= e and isJumpOnly(ftBlock)
+		and ftBlock.endPc == other and jumpTarget(ftBlock.term) == ft then
+		local terminal = self:exitBlockStmts(ft)
+		if terminal and #p.blockAt[ft].insns <= self.dupBudget then
+			self.dupBudget -= #p.blockAt[ft].insns
+			table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = table.clone(terminal),
+				pc = s, s = s, m = other, hoist = {} })
+			self:copied(ft, { ftBlock })
+			return other
 		end
 	end
 	if ft == e and other > e then
