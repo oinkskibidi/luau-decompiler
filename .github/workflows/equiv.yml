@@ -75,6 +75,10 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.indices) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Extract main v17
+        run: |
+          git fetch --depth=1 origin b60027c3e5c07f88d6ee7711054664fdaa2ccebb
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
