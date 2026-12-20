@@ -14,7 +14,7 @@ end
 -- Printer:expr "outerlocal" (review R1, R2)
 local AVOID = { continue = true, export = true, type = true, typeof = true }
 
-local function isIdent(s)
+isIdent = function(s)
 	-- v16j: identifiers are ASCII only (regress R061)
 	return type(s) == "string" and string.match(s, "^[A-Za-z_][A-Za-z0-9_]*$") ~= nil and not RESERVED[s]
 end

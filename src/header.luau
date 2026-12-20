@@ -42,5 +42,5 @@
 	        converging condition exits keep their effects and skip only dead code / bare jumps (regress RF09-RF11)
 ]]
 
-local Decompiler = {} --[[shared: names several modules assign; see src/README.md]] local ASSIGNS_LOCAL, CLOSURE_WRITTEN, CUR_BLOCK, DI_CHUNK, ENV_DYNAMIC, MENTIONS_REG, REF_CAPTURED, REJOIN_CTORS, encodedHashSize, parseAuto, simplify
+local Decompiler = {} --[[shared: names several modules assign; see src/README.md]] local ASSIGNS_LOCAL, CLOSURE_WRITTEN, CUR_BLOCK, DI_CHUNK, ENV_DYNAMIC, MENTIONS_REG, REF_CAPTURED, REJOIN_CTORS, encodedHashSize, isIdent, parseAuto, simplify
 
