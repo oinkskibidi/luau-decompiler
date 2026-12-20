@@ -2930,7 +2930,26 @@ function Lifter:tryCtorBuffer(s, must, cinfo)
 	if s.t == "assign" then
 		for _, tg in s.targets do
 			if tg.t == "reg" then
-				return false
+				-- O2 still loads unused inlined arguments. A dead upvalue read
+				-- has no effects, but a global lookup can run a getter or fail.
+				local i = self.p.code[self.curPc]
+				if not (i and not i.pseudo and (i.op == OP.GETUPVAL or i.op == OP.GETIMPORT) and i.a == tg.r
+					and not REF_CAPTURED[tg.r] and i.defUses and i.defUses[tg.r] and #i.defUses[tg.r] == 0) then
+					return false
+				end
+				if i.op == OP.GETUPVAL then
+					return true
+				end
+				local value = self.p.code[i.pc + i.size]
+				local store = value and self.p.code[value.pc + value.size]
+				if pe.ctorBuf or not (store and not store.dead and not value.dead and not value.pseudo
+					and store.ctor and store.b == must[1] and store.a == value.a
+					and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
+					and (value.op == OP.LOADN or value.op == OP.LOADK or value.op == OP.LOADKX
+						or value.op == OP.LOADNIL or (value.op == OP.LOADB and value.c == 0))) then
+					return false
+				end
+				s.ctorRead = true
 			end
 		end
 	elseif s.t ~= "callstmt" then
@@ -4190,7 +4209,14 @@ function Lifter:lift1(i)
 				v.ctorStore = i.pc
 			end
 			if pend.ctorBuf then
-				v = { t = "iife", stmts = pend.ctorBuf, value = v }
+				local first = pend.ctorBuf[1]
+				if first.ctorRead then
+					-- Evaluate the import once in the original frame, then take
+					-- the item value regardless of the lookup's truthiness.
+					v = Bin("or", Bin("and", first.values[1], K(false)), v)
+				else
+					v = { t = "iife", stmts = pend.ctorBuf, value = v }
+				end
 				pend.ctorBuf = nil
 			end
 			-- Keyed items never change the positional count cached by SETLIST.
@@ -8537,7 +8563,18 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			return false
 		end
 		if isLocalDef(p, i.pc, r, u) then
-			return false
+			-- O2g2 names an inlined parameter even when its only use is returning
+			-- it straight into a constructor item (sometimes through a MOVE).
+			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
+				return false
+			end
+			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
+			local tbl = store.ctor and pending[store.b]
+			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
+				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
+				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
+				return false
+			end
 		end
 		-- v16j: a write while a debug local of r is live assigns that local (`x = x or 1`, `s = tostring(s)`, `y = x`
 		-- in a swap): an assignment of the source, never a temporary to fold into its only read (style_names
@@ -12160,7 +12197,7 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
-function Printer:expr(e, fctx, ctxPrec)
+function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
 	if t == "k" then
@@ -12346,11 +12383,19 @@ function Printer:expr(e, fctx, ctxPrec)
 		end
 		local prec = PREC[op]
 		local ls, rs
+		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
-			ls = self:expr(l, fctx, prec)
+			-- fixfFold stops at an empty left fold. Share that fact only up this left spine,
+			-- across plain register reads that cannot change bindings while printing the right side.
+			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*") and r.t == "reg" and not r.cqConst then
+				foldChain = foldChain or {}
+				ls = self:expr(l, fctx, prec, foldChain)
+			else
+				ls = self:expr(l, fctx, prec)
+			end
 			-- v16h: `and` / `or` are associative (same value, same evaluation order): print `a and (b and c)` as
 			-- `a and b and c`, the way the source most likely wrote it
 			rs = self:expr(r, fctx, ((op == "and" or op == "or") and r.t == "bin" and r.op == op) and prec or prec + 1)
@@ -12365,7 +12410,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- `(k :: any)` (markers until then)
 		-- review R6: cfold = the condition under which l folds into a number (or a constant of unknown kind)
 		local fixf = Printer.fixf
-		local cfold = (op == "+" or op == "*") and fixf.number(fixf.fold(l, fctx))
+		local cfold
+		if checkFold and not (foldChain and foldChain.empty) then
+			local folds = fixf.fold(l, fctx)
+			if foldChain and next(folds) == nil then
+				foldChain.empty = true
+			end
+			cfold = fixf.number(folds)
+		end
 		if cfold then
 			local lt = fixf.tree(l, fctx)
 			local rt = lt and fixf.tree(r, fctx)

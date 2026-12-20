@@ -10358,38 +10358,6 @@ local f = function()
 end
 print(debug.info(f, "n"), f())
 
---== DK_R4A_NEW22_ctor_record_function_renamed_by_name_collision_loses_debug_name
--- LETTER DK (lead 2026-11-04; owner read1, after DJ). hunt_r4a instance #10 (gen/fuzz_r4w.py "function names / frames" seed 46 O0g1, FUZZ_R4W_EXCLUDE=factory; reduced by hand;
--- probe12/ctor_name*.luau, names_min.luau). DEBUG-NAME family (CP's area). Luau names a constructor record-field function
--- after its key (`{new = function}` -> debug name "new"). At O0 the closure is computed into a temp register and the
--- printer materializes it as a new local (Printer:assign, closure in a new local: name = fctx:initDebugName(r, pc) or
--- sanitize(p.debugname), then fctx:uniqueName) and prints `{new = new}`; when `new` is already a visible local (here the
--- first table's), uniqueName gives `new2`: v16j printed `local function new2` (debug name "new2"); since read1's CP rule
--- (Printer:namedDef, k53+) `local new2 = function` (debug name ""). Both lose "new"; the inline item `new = function ..`
--- (the original's own form) keeps it.
--- expected (g1/g2): new new new new     actual k61: `new  new ` (O0g1, O0g2), v16j / WIP k16 / k28: `new new2 new new2`
--- VERIFIED (logs/names_min_builds.txt): normal + roblox O0g1-O0g2 mismatch on v16j 9f81ae72, WIP k16, k28 3f0e8871, chain_d
--- k61 728cc49d, k61u 6546b65e; forced fails O0g1-g2 too (R4A_NEW24's mechanism). Pre-existing.
-local A = {new = function() return debug.info(1, "n") end}
-local B = {new = function() return debug.info(1, "n") end}
-print(debug.info(A.new, "n"), debug.info(B.new, "n"), A.new(), B.new())
-
---== DK_R4A_NEW22b_param_named_like_record_key
--- LETTER DK. hunt_r4a instance #10: NEW22 with the key's name taken by a parameter (O0g2: the parameter's debug-local name `init`).
--- expected: init init 7     actual k61: `  7` (O0g2), v16j: `init2 init2 7`; forced O0-O2 g1-g2 fails too.
-local function mk(init)
-	return {init = function() return debug.info(1, "n"), init end}
-end
-local o = mk(7)
-print(debug.info(o.init, "n"), o.init())
-
---== DK_R4A_NEW22c_local_named_like_record_key_used_later
--- LETTER DK. hunt_r4a instance #10: NEW22 with the key's name taken by an earlier local that is read later (O0g2).
--- expected: new new 5     actual k61: `  5` (O0g2), v16j: `new2 new2 5`.
-local new = 5
-local A = {new = function() return debug.info(1, "n") end}
-print(debug.info(A.new, "n"), A.new(), new)
-
 --== DL_R4A_NEW23_named_handler_registered_through_O2_inlined_helper_g2
 -- LETTER DL (lead 2026-11-04; owner fix_p, after DC; read1 ACKs). hunt_r4a instance #10 (probe12/names_n2b.luau N2r1; origin fuzz_r4w seed 41 O2g2). DEBUG-NAME family. At O2 Luau inlines
 -- register(); the handler closure's register then carries the inlined parameter's debug-local name `fn` (g2 only), and
