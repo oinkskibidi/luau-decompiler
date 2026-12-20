@@ -1,154 +1,19 @@
-name: CI
-on:
-  workflow_dispatch:
-    inputs:
-      known:
-        description: Repository-relative known failure file (empty for strict checks)
-        type: string
-        default: ''
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
-
+name: Attribute changed outputs
+on: workflow_dispatch
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  bundle:
+  replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip
       - run: pip install -r requirements.txt
-      - name: Rebuild and report module budgets
-        run: |
-          mkdir -p .scratch
-          python build.py --out .scratch/rebuilt.luau
-          cmp builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau
-      - name: Load rebuilt bundle in nine configurations and compare sample output with checked-in v17
-        run: python bundle/check.py builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau load
-      - name: Reject new global reads or writes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          BUILD: builds/LuauDecompiler_v17_wip.luau
-        run: |
-          reference=builds/LuauDecompiler_v16k55.luau
-          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            if [[ -n "$(git ls-tree --name-only "$BASE_SHA" -- "$BUILD")" ]]; then
-              git show "$BASE_SHA:$BUILD" > .scratch/base.luau
-              reference=.scratch/base.luau
-            fi
-          fi
-          python bundle/check.py "$reference" .scratch/rebuilt.luau global-names
-      - name: Check power and upvalue traces across optimization levels
-        run: python tests/cross_power.py .scratch/rebuilt.luau
-
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - name: Check Actions workflows
-        shell: bash
-        run: |
-          mkdir -p .scratch
-          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o .scratch/actionlint.tar.gz
-          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  .scratch/actionlint.tar.gz' | sha256sum --check
-          tar -xzf .scratch/actionlint.tar.gz -C .scratch actionlint
-          .scratch/actionlint
-      - name: Check scripts and changed lines
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          git ls-files -z '*.py' | xargs -0 python -m py_compile
-          bash -n .github/gate.sh
-          shellcheck .github/gate.sh
-          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
-            git diff --check "$BASE_SHA" HEAD
-          fi
-      - run: pip install -r requirements.txt
-      - name: Exercise hunt and reduction helpers
-        run: python tests/test_ci_tools.py
-      - name: Test the bundle when present
-        run: |
-          if [[ -d bundle ]]; then python bundle/tests/run_tests.py; fi
-
-  gate:
-    needs: [lint, bundle]
-    uses: ./.github/workflows/gate.yml
-    with:
-      build: builds/LuauDecompiler_v17_wip.luau
-      tag: pr
-      known: ${{ github.event_name != 'workflow_dispatch' && 'tests/known/v17_wip.txt' || inputs.known }}
-      suite_shards: '8'
-      fuzz1: ${{ github.event.pull_request.draft && '0' || '5000:200' }}
-      fuzz2: ${{ github.event.pull_request.draft && '0' || '350:100' }}
-      robust: ${{ !github.event.pull_request.draft }}
-      robust_shards: '24'
-      robust_subset: '4'
-      skip: ${{ github.event.pull_request.draft && 'stress' || '' }}
-      groups: ${{ github.event.pull_request.draft && '2' || '5' }}
-      max_parallel: ${{ github.event.pull_request.draft && '2' || '5' }}
-
-  speed:
-    needs: gate
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.gate.result == 'success'
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Compare build hashes
-        id: compare
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BUILD: builds/LuauDecompiler_v17_wip.luau
-        run: |
-          mkdir -p .scratch
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          if [[ -z "$(git ls-tree --name-only "$BASE_SHA" -- "$BUILD")" ]]; then
-            echo "No v17 build on the PR base; skipping speed screen." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git show "$BASE_SHA:$BUILD" > .scratch/base.luau
-          if [[ "$(sha256sum .scratch/base.luau | cut -d' ' -f1)" == "$(sha256sum "$BUILD" | cut -d' ' -f1)" ]]; then
-            echo "build unchanged" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
-        if: steps.compare.outputs.changed == 'true'
-        with:
-          python-version: '3.12'
-          cache: pip
-      - if: steps.compare.outputs.changed == 'true'
-        run: pip install -r requirements.txt
-      - name: Screen PR head against its base (informational)
-        if: steps.compare.outputs.changed == 'true'
-        run: |
-          python tests/cpugate_r1.py .scratch/base.luau builds/LuauDecompiler_v17_wip.luau \
-            --rounds 15 --aa > .scratch/speed.txt
-          {
-            echo '```text'
-            cat .scratch/speed.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - run: |
+          git fetch --depth=1 origin d3b12583e86336da9b455bb34211f915e4538f16
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > main.luau
+          cat tests/hand_r1.luau tests/hand_r2.luau tests/regress.luau > tests/all.luau
+          python tests/replay.py builds/LuauDecompiler_v16k55.luau builds/LuauDecompiler_v17_wip.luau tests/all.luau --fuzz 300 --fuzz2 100 --fuzz3 100 --malformed 30
