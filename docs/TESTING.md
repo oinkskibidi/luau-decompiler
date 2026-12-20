@@ -360,8 +360,11 @@ at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
 The five inline seeds are separate series. Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
-for three rounds and retaining the minimum
-CPU time with collection outside the timer. Never compare times across jobs.
+for three rounds. At the last size (including screen caps and adaptive
+stops), continue for six more rounds without another warm-up. The first
+three rounds determine when to stop; the minimum across all nine final
+samples determines the reported CPU time and ratios. Collection stays
+outside the timer. Never compare times across jobs.
 
 In the summary and `scaling` artifact, **p** is half the base-2 logarithm of
 the last value divided by the value two doublings earlier (1 linear, 2
