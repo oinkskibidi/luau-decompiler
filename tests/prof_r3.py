@@ -148,7 +148,12 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    import hashlib
+    from scale_r3 import FAMILIES, compile_src
+    family = FAMILIES["functions"]
+    corpus = [compile_src(family.source(family.cap), 1, 2)]
+    digest = hashlib.sha256(corpus[0]).hexdigest()
+    print(f"functions O1g2 n={family.cap}")
     print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
           f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
     sources = [args.base.read_text()]
