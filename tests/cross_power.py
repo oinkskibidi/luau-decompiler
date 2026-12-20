@@ -28,6 +28,8 @@ def compare(build):
                                     ("roblox", plain, roblox_encode(bc, offsets(bc)))):
                 ok, text, errors = dec.decompile(data)
                 assert ok and not errors, (name, mode, source, text)
+                if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
+                    assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.
                 if name == "R19_VARIABLE_KEY_OPEN_LIST" and source in ((0, 0), (0, 1)) and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)

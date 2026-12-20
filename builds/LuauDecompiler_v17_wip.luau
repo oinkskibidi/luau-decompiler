@@ -17302,6 +17302,7 @@ end
 local PROFILE = nil
 
 local function analyzeProto(chunk, p)
+	p.bufferedStores = nil
 	for _, i in p.code do
 		if i.unsupported then
 			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)
