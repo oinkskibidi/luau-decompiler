@@ -2376,11 +2376,13 @@ function Printer.captureNeedsHoist(p, s, r, pc)
 		if i.op == OP.CLOSEUPVALS and i.a <= r then
 			return false
 		end
-		if table.find(writesOf(i), r) then
+		if table.find(i.writes, r) then
 			return true
 		end
 		return nil
 	end
+	-- All exits ask about the same cell. Only a completed negative search can reach the next exit.
+	local storeSeen = {}
 	return flowSearch(p, pc, function(i)
 		if i.op == OP.CLOSEUPVALS and i.a <= r then
 			return false
@@ -2389,7 +2391,7 @@ function Printer.captureNeedsHoist(p, s, r, pc)
 		for _, target in i.succ do
 			if target >= s.s and target < s.m and not (s.body and target == header and target <= i.pc) then
 				within = true
-			elseif flowSearch(p, target, store) ~= false then
+			elseif not storeSeen[target] and flowSearch(p, target, store, nil, storeSeen) ~= false then
 				return true
 			end
 		end
