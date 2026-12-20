@@ -41,9 +41,9 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Extract modsplit reference
+      - name: Extract main reference
         run: |
-          git fetch --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
+          git fetch --depth=1 origin 03eaf66782f71a1789ea1e8a6be0ccb6c8145deb
           git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
       - name: Measure lp_while scaling
         if: inputs.rounds == '0'
@@ -75,7 +75,7 @@ jobs:
                   local t = os.clock()
                   local out = DEC.decompile(..., {header=false, vectorCtor="vector.create"})
                   local x = DEC.times
-                  return out, os.clock()-t, x.wrapScopes, x.small, x.placeWraps, x.hoistChoice
+                  return out, os.clock()-t, x.wrapScopes+x.small, x.placeWraps, x.wrapScopes+x.small+x.placeWraps
               """)))
           for n in (250,500,1000,2000):
               source = "local s = 0\n" + "".join(f"do local j = 0 while j < {i%3+1} do j = j + 1 s = s + j end end\n" for i in range(n)) + "print(s)"
@@ -92,7 +92,7 @@ jobs:
                       assert expected == str(out) and 'while' in expected
                       rows[j].append(times)
               for j in (0,1):
-                  print(n, j, "median ms total rootWrap smallWrap placeWraps hoistChoice", *(round(statistics.median(col)*1000,3) for col in zip(*rows[j])))
+                  print(n, j, "median ms total wrapScopes placeWraps combined", *(round(statistics.median(col)*1000,3) for col in zip(*rows[j])))
           PY
       - name: Time all builds in one process
         if: inputs.rounds != '0'
