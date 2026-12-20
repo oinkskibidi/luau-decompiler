@@ -25,6 +25,11 @@ new files because they identify failures. `tests/suite_files.py` reads the
 hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
 order. Existing cases stay in place. Frozen snapshots do not read live files.
 
+The CI bundle job runs `tests/cross_power.py` across optimization and debug
+levels for saved reads and selected table-order cases. The entire trace must
+match one original endpoint. Forced O0-to-optimized R19 comparisons remain
+in non-gating triage while #14 is open.
+
 ## Non-gating behaviour triage
 
 Dispatch `equiv.yml` with `triage=true`, `new=builds/LuauDecompiler_v17_wip.luau`
