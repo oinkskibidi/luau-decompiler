@@ -3,6 +3,8 @@
 Every speed comparison of luau-decompiler builds is published here: newest at the bottom, raw output in [`runs/`](runs/).
 This branch only stores results; the code is on [`main`](https://github.com/oinkskibidi/luau-decompiler/tree/main).
 
+Also here: [BISECTION.md](BISECTION.md), which tracks where v17 lost speed vs stable (k16→k55 chain).
+
 ## How to read it
 
 Speed is **relative only**. Each run times the base build, an identical **A/A copy** of the base, and each candidate,
