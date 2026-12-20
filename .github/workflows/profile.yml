@@ -31,7 +31,28 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Triage eight compiler-limit cases on the signed port stack and main
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/oinkskibidi/luau-decompiler/ca608dd82195b1f1183ab8ce2181c07f6fb814c7/builds/LuauDecompiler_v17_wip.luau -o stack.luau
+          echo "159e90e2fd110a770a8b889414a75b3a5f90fadc40e76fee506a27fd82144ab6  stack.luau" | sha256sum -c
+          awk '/^--== / { keep = /^--== AO-[gh]_/ } keep' tests/open_bugs.luau > limits.luau
+          test "$(grep -c '^--== ' limits.luau)" = 8
+          python -u tests/triage_cases.py stack.luau limits.luau 0/1
+          python -u tests/triage_cases.py builds/LuauDecompiler_v17_wip.luau limits.luau 0/1
+          PYTHONPATH=tests python - <<'PY'
+          import harness_r3 as h
+          d = h.Decompiler("builds/LuauDecompiler_v17_wip.luau")
+          for name, src in h.load_cases("limits.luau"):
+              status, detail, text = h.check(d, src, 0, 0)
+              print(name, status, detail)
+              lines = text.splitlines()
+              if name.startswith('AO-g'):
+                  print('\n'.join(lines[190:215]))
+              else:
+                  print('\n'.join(line[:150] for line in lines[:14]))
+          PY
       - name: Rank pass and function changes on the speed corpus
+        if: false
         env:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
@@ -45,6 +66,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@v4
+        if: false
         with:
           name: profile
           path: profile.txt
