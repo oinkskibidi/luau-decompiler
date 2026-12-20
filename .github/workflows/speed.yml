@@ -32,10 +32,14 @@ permissions:
 
 jobs:
   speed:
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -59,6 +63,7 @@ jobs:
           fi
           read -ra candidates <<< "$CANDIDATES"
           mkdir -p .scratch
+          : > .scratch/builds.tsv
           builds=()
           component='[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
           pattern="^($component(/$component)*)$"
@@ -86,6 +91,7 @@ jobs:
             fi
             git show "$sha:$path" > "$file"
             digest=$(sha256sum "$file")
+            printf '%s\t%s\t%s\n' "$file" "$spec" "$sha" >> .scratch/builds.tsv
             printf -- '- `%s` (`%s`): commit `%s`, SHA-256 `%s`\n' \
               "$spec" "$file" "$sha" "${digest%% *}" >> "$GITHUB_STEP_SUMMARY"
             builds+=("$file")
@@ -107,3 +113,26 @@ jobs:
             speed.txt
             speed.json
           overwrite: true
+      - name: Publish the comparison on speed-results
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git worktree add --orphan -b publish-speed .scratch/results
+          for attempt in 1 2 3 4 5; do
+            remote=$(git ls-remote --heads origin refs/heads/speed-results)
+            if [[ -n "$remote" ]]; then
+              git fetch --no-tags origin refs/heads/speed-results
+              git -C .scratch/results checkout --detach "$(git rev-parse FETCH_HEAD)"
+            fi
+            python tools/publish_speed.py
+            git -C .scratch/results add SPEED.md "runs/$GITHUB_RUN_ID.txt"
+            if git -C .scratch/results diff --cached --quiet; then exit 0; fi
+            git -C .scratch/results commit -m "Publish speed run $GITHUB_RUN_ID"
+            if git -C .scratch/results push origin HEAD:refs/heads/speed-results; then exit 0; fi
+            sleep "$attempt"
+          done
+          exit 1

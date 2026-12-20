@@ -240,6 +240,9 @@ default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
 the table in the summary and the text and JSON in the `speed` artifact.
+Successful comparisons also publish one row per run in the public
+[speed ledger](https://github.com/oinkskibidi/luau-decompiler/blob/speed-results/SPEED.md)
+and raw output in `runs/<run_id>.txt` on `speed-results`, never on `main`.
 
 For the base and each candidate, use a repository path at the dispatched
 commit or `REF:PATH` to fetch a branch, tag or full commit SHA from `origin`.
