@@ -269,7 +269,10 @@ python3 tools/ci_wait.py 1 && gh workflow run reduce.yml \
 For a hunt finding, replace the case arguments with `-f generator=fuzz_r1
 -f seed=80001` and use the finding's actual config, mode and kind. The
 reducer checks reproduction, deletes progressively smaller line ranges, then
-verifies the result again. A non-reproducing input fails the job. Copy the
+verifies the result again. For `mismatch`, it ignores hexadecimal addresses
+(`0x[0-9a-fA-F]+`) and preserves the first differing pair of trace lines,
+even if earlier lines are removed. A non-reproducing input, including an
+`address_only` difference, fails the job. Copy the
 Luau source from the summary or download `reduced-case/reduced.luau`.
 
 ## Relative speed

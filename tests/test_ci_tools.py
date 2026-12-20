@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import fuzz_r4
 import fuzz_r5
@@ -171,6 +171,18 @@ class WorkflowTools(unittest.TestCase):
                 repo_file(path)
         with self.assertRaises(ValueError):
             source_for("tests/hand_r1.luau", "basic_arith", "fuzz_r1", 0)
+
+    def test_reduce_preserves_first_non_address_difference(self):
+        with patch.object(H, "Decompiler") as decompiler:
+            status = oracle(None, "O1g0", "normal", "mismatch")
+        tail = 'print(string.rep("x", 250))\n'
+        decompiler.return_value.decompile.return_value = (True, 'print("table: 0xAbC")\n' + tail, 0)
+        addresses = 'print("table: 0x123")\n' + tail
+        with self.assertRaisesRegex(ValueError, "got address_only"):
+            reduce_case(addresses, status, "mismatch")
+        self.assertEqual(status('print("before")\n' + addresses), "mismatch")
+        self.assertEqual(status('print("other")\n' + addresses), "different_mismatch")
+        self.assertEqual(status(addresses), "address_only")
 
     def test_reduce_reproduces_requested_kind(self):
         build = Path(".scratch/mutant.luau")
