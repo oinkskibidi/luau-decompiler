@@ -45,7 +45,8 @@ jobs:
         run: |
           git fetch --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
           git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
-          PYTHONPATH=tests python -u - <<'PY'
+          set -o pipefail
+          PYTHONPATH=tests python -u - <<'PY' | tee dv-scaling.txt
           import pluau, statistics
           from harness_r3 import compile_src, load_cases
           vms = []
@@ -115,4 +116,5 @@ jobs:
           path: |
             speed.txt
             speed.json
+            dv-scaling.txt
           overwrite: true
