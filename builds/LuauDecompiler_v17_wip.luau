@@ -9764,9 +9764,13 @@ local function isIdent(s)
 	return type(s) == "string" and string.match(s, "^[A-Za-z_][A-Za-z0-9_]*$") ~= nil and not RESERVED[s]
 end
 
-local function sanitize(name)
+local function sanitize(name, exact)
 	if type(name) ~= "string" then
 		return nil
+	end
+	-- Debug names are observable via debug.info; only shorten inferred names. "_" is still a placeholder.
+	if exact and name ~= "_" and isIdent(name) then
+		return name
 	end
 	name = string.gsub(name, "[^A-Za-z0-9_]", "_")
 	name = string.gsub(name, "_+", "_")
@@ -10043,7 +10047,7 @@ function FuncCtx:uniqueName(base, numbered)
 		end
 		base = "unused"
 	end
-	base = sanitize(base) or "v"
+	base = sanitize(base, true) or "v"
 	if not numbered and not self:isTaken(base) then
 		return base
 	end
@@ -10268,7 +10272,7 @@ function FuncCtx:freshDebugLocal(r, pc, var)
 				if lv.startpc ~= at then
 					break
 				end
-				local nm = sanitize(lv.name)
+				local nm = sanitize(lv.name, true)
 				if nm then
 					starts = true
 					if string.sub(var.name, 1, #nm) == nm then
@@ -10322,7 +10326,7 @@ function FuncCtx:debugName(r, pc, maxPc)
 	if best and maxPc and best.startpc > maxPc then
 		best = nil
 	end
-	return best and sanitize(best.name)
+	return best and sanitize(best.name, true)
 end
 
 -- v16j: debug-info name for the local that the value written to r at pc initializes. debugName (the earliest debug
@@ -10347,7 +10351,7 @@ function FuncCtx:initDebugName(r, pc, inclusive)
 	if uses then
 		for _, u in uses do
 			if u >= best.startpc and u < best.endpc then
-				return sanitize(best.name)
+				return sanitize(best.name, true)
 			end
 		end
 	end
@@ -10367,7 +10371,7 @@ function FuncCtx:initDebugName(r, pc, inclusive)
 			q += 1
 		end
 	end
-	return sanitize(best.name)
+	return sanitize(best.name, true)
 end
 
 -- v16k read1: does the write to r at pc initialize a debug local named `_` that nothing reads, captures or assigns
@@ -11288,7 +11292,7 @@ function Printer:selfAliases(e, p, fctx, out)
 			else
 				byVal = fctx.upByVal ~= nil and fctx.upByVal[c.i] == true
 			end
-			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1])
+			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1], true)
 			if fctx.dispatch or not byVal or not alias or alias == "self" then
 				return false
 			end
@@ -13601,7 +13605,7 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname)
+			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
 			name = fctx:uniqueName(name or "fn", name == nil)
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
@@ -16923,7 +16927,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	fctx.indent += 1
 	local capRecord = nil
 	if packed then
-		capRecord = fctx:uniqueName("__caps")
+		capRecord = fctx:uniqueName("_caps")
 		fctx:declare(-4, capRecord)
 		table.insert(params, capRecord)
 	end
@@ -17182,6 +17186,43 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 		end
 		return open
 	end dispatchRefOpenShared = dispatchRefOpen end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- DW: an open capture can observe the old table without mentioning its register.
+	-- Only cross instructions that cannot call Lua (including metamethods), raise or exit.
+	local function dispatchRefMayRun(cb, cpc, region, user, fillAt)
+		local safe = {}
+		for _, n in { "NOP", "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETUPVAL", "SETUPVAL", "CLOSEUPVALS",
+			"NEWTABLE", "DUPTABLE", "SETLIST", "NEWCLOSURE", "DUPCLOSURE", "CAPTURE", "JUMP", "JUMPBACK", "JUMPX", "JUMPIF",
+			"JUMPIFNOT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "NOT", "AND", "OR", "ANDK", "ORK", "COVERAGE",
+			"FORNLOOP", "GETVARARGS", "PREPVARARGS" } do
+			safe[OP[n]] = true
+		end
+		local function runs(x, from, upto)
+			for _, ii in x.insns do
+				if not ii.dead and (from == nil or ii.pc > from) and (upto == nil or ii.pc <= upto) and not safe[ii.op] then
+					return true
+				end
+			end
+			return false
+		end
+		if runs(cb, cpc, nil) then
+			return true
+		end
+		for x in region do
+			if x ~= cb and x ~= user and runs(x, nil, nil) then
+				return true
+			end
+		end
+		-- A statement's pc is its last defining instruction. The filler itself stays after the creation.
+		local last = nil
+		for k = 1, fillAt - 1 do
+			local pc = user.stmts[k].pc
+			if not pc then
+				return runs(user, nil, nil)
+			end
+			last = math.max(last or pc, pc)
+		end
+		return last ~= nil and runs(user, nil, last)
+	end
 	-- v16k fix_62127 (review R6, AB11): the temporaries split (= splitDispatchCtors) makes in one statement list (all blocks if list
 	-- is nil). AB12 (speed): the pass treats each statement on its own (its temporaries are fresh registers that only that
 	-- statement's rewrite reads, its scratch insertions are deduplicated only on those), so the count of a list is the sum
@@ -17411,6 +17452,9 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 					-- v16k fix_62127 (bug AB): the filling statement may be a SETLIST-emulation call and need not be the
 					-- block's first statement (dispatchCtorFillAt); the creation goes right before it
 					local fillAt = ok and user and dispatchCtorFillAt(user, R)
+					if fillAt and refOpen and dispatchRefMayRun(b, st.pc or -1, region, user, fillAt) then
+						fillAt = nil
+					end
 					if fillAt and not budget and not canSpill then -- v16k fix_62127 (AB14): no local budget when P spills
 						-- v16k fix_62127 (review R6, AB11): splitDispatchCtors' temporaries reserved exactly (see above)
 						budget = math.min(MAX_DISPATCH_LOCALS, 240 - p.maxstack) - dispatchUsedCount(p) - splitNeed(p)
@@ -18073,7 +18117,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 		if reuseParams then
 			frame, reusedPc = fctx:lookup(0).name, fctx:lookup(1).name
 		else
-			frame = fctx:uniqueName("__regs")
+			frame = fctx:uniqueName("_regs")
 		end
 		fctx:declare(-3, frame)
 		fctx:lookup(-3).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 0's local, already counted.
@@ -18510,7 +18554,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 				error("generic for exceeds the dispatch helper's local-variable limit", 0)
 			end
 			local packedIter = nvars > 100
-			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("__iter")
+			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("_iter")
 			fctx:declare(-2, iterHelper)
 			fctx:lookup(-2).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution; fix_p audit): a frame field there.
 			if not reuseParams then -- v16k fix_p: a frame field adds no local at the parameter limit.
@@ -18582,7 +18626,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			end
 		end
 	end
-	local pcVar = reusedPc or fctx:uniqueName("__pc") -- v16k fix_p: reuse copied parameter storage.
+	local pcVar = reusedPc or fctx:uniqueName("_pc") -- v16k fix_p: reuse copied parameter storage.
 	fctx:declare(-1, pcVar)
 	fctx:lookup(-1).field = reusedPc and true or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 1's local, already counted.
 	self:line(out, fctx, (reusedPc and "" or "local ") .. pcVar .. " = 0")
