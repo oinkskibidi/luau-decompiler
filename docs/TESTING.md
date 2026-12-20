@@ -47,7 +47,7 @@ planning CI capacity. This is an identity check, not a speed qualification.
 
 ```sh
 cd tests
-python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau local --jobs 2
+python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau local --jobs 2
 ```
 
 The general form is `python gate_r1.py ../builds/X.luau TAG`. The live gate
@@ -92,7 +92,7 @@ options identical throughout:
 
 By default, the gate is strict. For a development build, pass `--known FILE`
 to the normal gate or to all distributed invocations. For example, from
-`tests/`, use `python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau dev --known known.txt`.
+`tests/`, use `python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau dev --known known/v17_wip.txt`.
 The file is relative to the invoking directory. Each nonblank, non-comment
 line must contain an exact key followed by ` # ` and a **required bug
 reference**. There are no wildcards. Example entries (illustrative only):
@@ -148,7 +148,8 @@ workflow. All paths here are relative to the repository root.
 Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
 `ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
-runs per ref. Its `pr` profile uses five groups, eight suite shards, fuzz
+runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
+CI dispatch is strict unless `known` is supplied. The `pr` profile uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
 
 ## CI capacity
@@ -200,8 +201,8 @@ An interval wholly above 1 indicates a regression; one including 1 or below
 it means no measurable regression.
 
 After a successful PR gate, the informational speed job compares the PR
-head's v16k file with that file at the PR base SHA, skipping identical
-hashes. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
+head's v17_wip file with that file at the PR base SHA, skipping identical
+hashes or a base without v17_wip. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
 decision, extending the run if A/A is invalid.
 
 ## Permanent cases
