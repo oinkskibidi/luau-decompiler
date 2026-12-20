@@ -2,14 +2,30 @@ name: Speed comparison
 on:
   workflow_dispatch:
     inputs:
-      builds:
-        description: Space-separated build paths relative to the repository root, reference first
+      base:
+        description: Anchor build relative to the repository root
         type: string
-        default: builds/LuauDecompiler_v15d_verified.luau builds/LuauDecompiler_v16k_wip.luau
+        default: builds/LuauDecompiler_v16j_verified.luau
+      candidates:
+        description: Space-separated candidate paths relative to the repository root
+        type: string
+        default: builds/LuauDecompiler_v16k_wip.luau
       rounds:
         description: Interleaved rounds
         type: string
-        default: '9'
+        default: '45'
+      aa:
+        description: Include an independent copy of the base for noise calibration
+        type: boolean
+        default: true
+      frozen:
+        description: Frozen corpus directory
+        type: string
+        default: tests/frozen/v16j3_suite
+      fuzz:
+        description: Number of fuzz_r1 seeds starting at zero
+        type: string
+        default: '40'
 
 permissions:
   contents: read
@@ -17,7 +33,7 @@ permissions:
 jobs:
   speed:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,21 +42,28 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Time all builds in one process
-        working-directory: tests
         shell: bash
         env:
-          BUILDS: ${{ inputs.builds }}
+          BASE: ${{ inputs.base }}
+          CANDIDATES: ${{ inputs.candidates }}
           ROUNDS: ${{ inputs.rounds }}
+          AA: ${{ inputs.aa }}
+          FROZEN: ${{ inputs.frozen }}
+          FUZZ: ${{ inputs.fuzz }}
         run: |
-          read -ra builds <<< "$BUILDS"
-          [[ ${#builds[@]} -gt 0 && "$ROUNDS" =~ ^[1-9][0-9]*$ ]]
-          cat hand_r1.luau hand_r2.luau regress.luau > all.luau
+          read -ra candidates <<< "$CANDIDATES"
+          opts=(--rounds "$ROUNDS" --frozen "$FROZEN" --fuzz "$FUZZ" --json speed.json)
+          if [[ "$AA" == true ]]; then opts+=(--aa); fi
+          lscpu
+          python tests/cpugate_r1.py "${opts[@]}" -- "$BASE" "${candidates[@]}" > speed.txt
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          python speedtest_r1.py "${builds[@]/#/../}" --rounds "$ROUNDS" | tee -a log_speed.txt "$GITHUB_STEP_SUMMARY"
+          cat speed.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: speed
-          path: tests/log_speed.txt
+          path: |
+            speed.txt
+            speed.json
           overwrite: true

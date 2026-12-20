@@ -53,7 +53,11 @@ on:
       groups:
         description: Maximum number of runner groups
         type: string
-        default: '10'
+        default: '8'
+      max_parallel:
+        description: Concurrent runner limit (1–8)
+        type: string
+        default: '8'
   workflow_call:
     inputs:
       build: {type: string, default: builds/LuauDecompiler_v16k_wip.luau}
@@ -68,7 +72,8 @@ on:
       robust_subset: {type: string, default: ''}
       robust: {type: boolean, default: true}
       skip: {type: string, default: ''}
-      groups: {type: string, default: '10'}
+      groups: {type: string, default: '8'}
+      max_parallel: {type: string, default: '8'}
 
 permissions:
   contents: read
@@ -103,8 +108,10 @@ jobs:
       - id: partition
         env:
           GROUP_COUNT: ${{ inputs.groups }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
         shell: bash
         run: |
+          [[ "$MAX_PARALLEL" =~ ^[1-8]$ ]] || { echo 'max_parallel must be 1–8'; exit 2; }
           groups=$(bash .github/gate.sh --list-parts --groups "$GROUP_COUNT" | jq -ce '.groups')
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
 
@@ -114,7 +121,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.groups) }}
     steps:

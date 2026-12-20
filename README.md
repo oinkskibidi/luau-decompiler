@@ -10,7 +10,7 @@ Start with [v16j stable](builds/LuauDecompiler_v16j_verified.luau). It passed
 the November 2, 2026 gate on its frozen suite, not the newer live regressions.
 [v16k](builds/LuauDecompiler_v16k_wip.luau) includes subsequent fixes and is
 still being tested. [v15d](builds/LuauDecompiler_v15d_verified.luau) is the
-previous stable build and speed reference. See [build hashes and scope of
+previous stable build and historical speed reference. See [build hashes and scope of
 verification](builds/BUILDS.md).
 
 ## Use a build
@@ -74,6 +74,11 @@ python gate_r1.py "$build" local --jobs 2  # full local gate, considerably slowe
 
 Pull requests and pushes to `main` run a reduced gate. Use **Actions →
 Correctness gate** for a full run and **Speed comparison** for isolated timing.
+Speed results are **relative only**. A single process interleaves the base,
+an independent A/A copy and candidates on one VM, recording the CPU model
+and frozen corpus hash. Use 45 rounds against the v16j anchor for decisions.
+After a successful PR gate, a 15-round informational screen compares changed
+v16k builds against the PR base. Never compare absolute timings across jobs.
 See the [testing guide](docs/TESTING.md) for options and regression examples.
 
 Every bug gets a reduced permanent case in `tests/regress.luau`. Never edit

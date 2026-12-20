@@ -64,20 +64,67 @@ workflow. All paths here are relative to the repository root.
 | `robust_subset` | empty | How many initial robustness shards to include; empty means all |
 | `robust` | `true` | Boolean; all other inputs are strings |
 | `skip` | empty | Comma-separated part names to omit |
-| `groups` | `10` | Maximum groups; at most ten runners simultaneously |
+| `groups` | `8` | Maximum number of groups |
+| `max_parallel` | `8` | Concurrent matrix jobs, from 1 to 8 |
 
 Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
 `ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
-runs per ref. Its `pr` profile uses six groups, eight suite shards, fuzz
+runs per ref. Its `pr` profile uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
 
-Run **Speed comparison** (`speed.yml`) separately. Supply space-separated
-`builds` paths, reference first, and `rounds` (default 9). One process rotates
-the order on a single runner, reporting minimum and median CPU times and ratios
-to the reference in the step summary and `speed` artifact. The local sample
-`result.txt` is optional; without it, only the generated corpus is timed.
-Never benchmark alongside other work.
+## CI capacity
+
+The Free plan allows 20 concurrent jobs per account. **Always reserve at
+least three slots for speed jobs.** A PR-profile run uses at most five jobs
+at once, and a full gate uses at most eight. Run at most three PR profiles
+at once, or one full gate plus one PR profile. Count pushes to `main` as
+PR profiles. Postpone additional runs and allow for other repositories.
+
+From a checkout with authenticated `gh`, run `python tools/ci_jobs.py` to
+see running and queued jobs and estimated free slots. The script only reads
+this repository. Queued jobs do not yet occupy slots. Matrix caps apply per
+run; they cannot enforce the account-wide reserve across independent runs.
+
+## Relative speed
+
+Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
+(`builds/LuauDecompiler_v16j_verified.luau`), `candidates` (space-separated,
+default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
+`frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
+then a single, single-threaded Python process alone on its VM. It publishes
+the table in the summary and the text and JSON in the `speed` artifact.
+To reproduce from `tests/` on an otherwise idle machine:
+
+```sh
+python cpugate_r1.py ../builds/LuauDecompiler_v16j_verified.luau \
+  ../builds/LuauDecompiler_v16k_wip.luau --rounds 45 --aa --json speed.json
+```
+
+The corpus contains two scale programs (k=32 at O2g0 and O1g2), the frozen
+behaviour suite at O2g2 and O0g0, then fuzz_r1 seeds starting at zero at
+O2g0. Each bytecode is prefixed with its eight-byte big-endian length for
+the corpus SHA-256. Check the hash before comparing results. CPU model,
+core count, load averages, Python and pluau versions and build hashes are
+recorded. **Never compare absolute times between jobs or machines.**
+
+Each build, including the optional A/A copy of the base, gets a separate
+Luau VM in the same process. After one warm-up, each round rotates the VM
+order and reverses it on odd rounds. A full collection precedes every timed
+loop. In-loop collection counts toward the VM's `os.clock()` measurement.
+
+Read the median of paired round ratios, not a ratio of medians. With A/A,
+divide candidate time by the geometric mean of the two base times; otherwise
+divide by base time. A ratio above 1 means slower. The 95% bootstrap interval
+uses 10,000 fixed-seed resamples of round ratios. The copy/base interval
+must include 1; otherwise extend the run before drawing conclusions.
+An interval wholly above 1 indicates a regression; one including 1 or below
+it means no measurable regression.
+
+After a successful PR gate, the informational speed job compares the PR
+head's v16k file with that file at the PR base SHA, skipping identical
+hashes. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
+decision, extending the run if A/A is invalid.
 
 ## Permanent cases
 
@@ -136,7 +183,8 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `reduce_r3.py BUILD SRC O g MODE N` | Minimize while preserving the first N prelude lines. |
 | `reduce_fb.py BUILD SRC O g` | Minimize a runnable fallback case. |
 | `reduce_fb2.py BUILD SRC O g` | Alternative fallback reducer. |
-| `speedtest_r1.py A B --rounds 9 --tests TESTS` | Interleaved timing in one process. |
+| `cpugate_r1.py BASE CAND [CAND ...] --aa --rounds 45` | Paired relative timing, A/A noise check and bootstrap intervals. |
+| `speedtest_r1.py A B --rounds 9 --tests TESTS` | Legacy interleaved timing; use only within-run ratios. |
 | `bench_r2.py A B 5 TESTS` | Alternating warmed-up A/B timing. Specify TESTS explicitly. |
 | `speed_r1.py BUILD [--reps N]` | Time growing program families and check recompilation. |
 | `scale_r2.py BUILD [kmax]` | Measure scaling on a growing synthetic program. |

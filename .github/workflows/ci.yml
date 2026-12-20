@@ -22,4 +22,45 @@ jobs:
       fuzz2: '350:100'
       robust_shards: '24'
       robust_subset: '4'
-      groups: '6'
+      groups: '5'
+      max_parallel: '5'
+
+  speed:
+    needs: gate
+    if: github.event_name == 'pull_request' && needs.gate.result == 'success'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Compare build hashes
+        id: compare
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BUILD: builds/LuauDecompiler_v16k_wip.luau
+        run: |
+          mkdir -p .scratch
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git show "$BASE_SHA:$BUILD" > .scratch/base.luau
+          if [[ "$(sha256sum .scratch/base.luau | cut -d' ' -f1)" == "$(sha256sum "$BUILD" | cut -d' ' -f1)" ]]; then
+            echo "build unchanged" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        if: steps.compare.outputs.changed == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: steps.compare.outputs.changed == 'true'
+        run: pip install -r requirements.txt
+      - name: Screen PR head against its base (informational)
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          python tests/cpugate_r1.py .scratch/base.luau builds/LuauDecompiler_v16k_wip.luau \
+            --rounds 15 --aa > .scratch/speed.txt
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat .scratch/speed.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
