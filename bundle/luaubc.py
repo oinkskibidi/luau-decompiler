@@ -102,8 +102,11 @@ class Chunk:
                 r.varint()
                 i = r.byte()
         self.protos = []
+        self.count_offset = r.p
         for pid in range(r.varint()):
             p = Proto()
+            p.start = r.p
+            p.closure_offsets = []
             p.id = pid
             p.maxstack, p.numparams, p.nups, p.isvararg = r.byte(), r.byte(), r.byte(), r.byte()
             if self.version >= 4:
@@ -128,6 +131,7 @@ class Chunk:
                 elif t == 5:
                     ks.append(("table", tuple(r.varint() for _ in range(r.varint()))))
                 elif t == 6:
+                    p.closure_offsets.append(r.p)
                     ks.append(("closure", r.varint()))
                 elif t == 7:
                     ks.append(("vector", struct.unpack("<4f", r.take(16))))
@@ -136,7 +140,9 @@ class Chunk:
                 else:
                     raise ValueError("unknown constant type %d" % t)
             p.k = ks
+            p.child_offset = r.p
             p.children = [r.varint() for _ in range(r.varint())]
+            p.child_end = r.p
             p.linedefined = r.varint()
             dn = r.varint()
             p.debugname = strings[dn] if dn else None
@@ -170,6 +176,7 @@ class Chunk:
                 code.append((pc, op, (w >> 8) & 0xFF, (w >> 16) & 0xFF, (w >> 24) & 0xFF, d, aux))
                 pc += 2 if aux is not None else 1
             p.code = code
+            p.end = r.p
             self.protos.append(p)
         self.main = r.varint()
 

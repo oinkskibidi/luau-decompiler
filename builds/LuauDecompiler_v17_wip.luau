@@ -3693,8 +3693,8 @@ function Lifter:lift1(i)
 				pend.ctorBuf = nil
 			end
 			-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
+			-- Keyed items never change the positional count cached by SETLIST.
 			table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
-			pend.e.arrayCount = nil
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
@@ -4733,27 +4733,28 @@ local function treeSize(e, limit)
 end
 
 --[[v16k integ (kH): local ASSIGNS_LOCAL declared at H4]] -- v16j: (p, r, pc) -> the write assigns a live debug local (defined with the block code)
-function tryValueRegion(chunk, p, j, leaders)
+function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 	local f = j.pc + j.size
 	local t = jumpTarget(j)
-	if not t or t <= f then
+	if not t or t <= f or (badPc and badPc < t) then
 		return false
 	end
+	-- Only report unconditional blockers; openMulti depends on the preceding instructions.
 	local M = t
 	local pc = f
 	local openMulti = false
 	while pc < M do
 		local i = p.code[pc]
 		if not i or i.dead then
-			return false
+			return false, pc
 		end
 		if not REGION_OK_OPS[i.op] and not i.pseudo then
-			return false
+			return false, pc
 		end
 		-- v16j: an enclosing function used by a nested de-inlined call needs a declaration, not a value
 		-- hidden inside the region (regress RDI09_definition_inside_branch)
 		if p.keepClosureDefs and p.keepClosureDefs[pc] then
-			return false
+			return false, pc
 		end
 		-- variable-result values are allowed only when produced and consumed inside the region
 		local consumesMulti = (i.op == OP.CALL and i.b == 0) or (i.op == OP.SETLIST and i.c == 0)
@@ -4766,24 +4767,29 @@ function tryValueRegion(chunk, p, j, leaders)
 			return false -- anything between producer and consumer other than argument setup is unexpected
 		end
 		if i.op == OP.CALL and (i.c == 1 or i.c > 2) then
-			return false
+			return false, pc
 		end
 		if i.op == OP.GETVARARGS and i.b ~= 2 and i.b ~= 0 then
-			return false
+			return false, pc
 		end
 		if (i.op == OP.CALL and i.c == 0) or (i.op == OP.GETVARARGS and i.b == 0) then
 			openMulti = true
 		end
 		if (i.op == OP.SETTABLE or i.op == OP.SETTABLEKS or i.op == OP.SETTABLEN or i.op == OP.SETLIST) and not i.ctor then
-			return false
+			return false, pc
 		end
 		local tt = jumpTarget(i)
 		if tt then
 			if tt <= pc or tt < f then
-				return false
+				return false, pc
 			end
 			if tt > M then
 				M = tt
+				-- calls(j.pc) includes calls(t). Extending a valid forward DAG cannot
+				-- reduce that count, so propagate the suffix's budget failure up the chain.
+				if t == budgetPc and M >= budgetEnd then
+					return false, nil, M
+				end
 			end
 		end
 		pc += i.size
@@ -4966,7 +4972,7 @@ function tryValueRegion(chunk, p, j, leaders)
 			return n
 		end
 		if calls(j.pc) > budget then
-			return false
+			return false, nil, M
 		end
 	end
 	local ok, tree = pcall(function()
@@ -7203,12 +7209,11 @@ function collapseValueRegions(chunk, p, leaders0)
 	for _ = 1, 4 do
 		local leaders = leaders0 or computeLeaders(p)
 		leaders0 = nil
-		local jumps, cands = {}, {}
+		local cands = {}
 		local byTarget = {}
 		for i in eachInsn(p) do
 			local t = jumpTarget(i)
 			if t then
-				table.insert(jumps, i)
 				local lst = byTarget[t]
 				if not lst then
 					lst = {}
@@ -7220,13 +7225,23 @@ function collapseValueRegions(chunk, p, leaders0)
 				table.insert(cands, i)
 			end
 		end
-		p.jumpList = jumps
 		p.jumpByTarget = byTarget
 		local changed = false
+		-- Reverse order puts every remembered blocker after the next jump.
+		-- A collapse changes the instruction stream, invalidating both shortcuts.
+		local badPc, budgetPc, budgetEnd
 		for n = #cands, 1, -1 do
 			local j = cands[n]
-			if not j.dead and p.code[j.pc] == j and tryValueRegion(chunk, p, j, leaders) then
-				changed = true
+			if not j.dead and p.code[j.pc] == j then
+				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
+				if ok then
+					changed = true
+					badPc, budgetPc, budgetEnd = nil, nil, nil
+				elseif bad then
+					badPc = bad
+				elseif limit then
+					budgetPc, budgetEnd = j.pc, limit
+				end
 			end
 		end
 		if not changed then
@@ -7234,7 +7249,6 @@ function collapseValueRegions(chunk, p, leaders0)
 			break
 		end
 	end
-	p.jumpList = nil
 	p.jumpByTarget = nil
 	p.regionFlow = nil -- v16k fix_k
 	return stable
@@ -12395,10 +12409,20 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local frame = { stmts = stmts, index = 0, scope = sc }
 	fctx.blockStack = fctx.blockStack or {}
 	table.insert(fctx.blockStack, frame)
+	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
+		if n <= consumed then
+			continue
+		end
+		if s.t == "assign" and #s.targets == 2 and #s.values == 1 and s.values[1].t == "call" then
+			local joined = self:joinResultMoves(fctx, stmts, n)
+			if joined then
+				s, consumed = joined, n + 2
+			end
+		end
 		-- a close right before an exit only ends the variables on that exit path
 		local nx = s.t == "close" and stmts[n + 1]
 		if not (nx and (nx.t == "return" or nx.t == "break" or nx.t == "continue")) then
@@ -12560,6 +12584,14 @@ end
 -- tree uses plan B only when plan A (the choice of every earlier version) exceeds the limit (Printer:placeWraps).
 function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local N, lineAt = node.N, node.lineAt
+	local own = active + #sc.list - list0
+	-- A leaf with no declarations cannot lower its inherited peak, even above the limit.
+	if #node.kids == 0 and (own <= WRAP_LIMIT or own == active) then
+		local opts = { { wraps = {}, peak = own } }
+		node.peak, node.hpeak, node.cpeak, node.dpeak = own, own, own, own
+		node.opts, node.optsB, node.optsC, node.optsD = opts, opts, opts, opts
+		return
+	end
 	-- peakAt[m] = the most locals active inside the blocks nested in statement m (counted as above)
 	local peakAt, nestedPeak = {}, 0
 	local peakAtB, nestedB, kidsDiffer = {}, 0, false
@@ -12587,7 +12619,6 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 			cDiffA = true
 		end
 	end
-	local own = active + #sc.list - list0
 	-- also when a nested block exceeds Luau's limit: ending this block's earlier locals before it can bring it down
 	-- (regress R4B_wrap_nested_block_over_limit)
 	if own <= WRAP_LIMIT and nestedPeak <= LOCAL_LIMIT then
@@ -12623,7 +12654,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 		return lo
 	end
 	-- v16k integ (read2 R2 x fix_scopes): placeWraps ends the printed locals of the wraps it picks (bookkeeping).
-	node.sc, node.seqAt, node.stmtOf = sc, seqAt, stmtOf
+	node.sc, node.seqAt = sc, seqAt
 	local reach, decls = {}, {}
 	for k = list0 + 1, #sc.list do
 		local v = sc.list[k]
@@ -13295,16 +13326,28 @@ function Printer:placeWraps(root)
 				for _, rec in w.recs or EMPTY_LIST do
 					hoisted[rec] = true
 				end
-				for _, v in node.sc.printedLocals do
-					local d = node.stmtOf(v.declSeq)
-					-- v16k integ (#30 read2 f69ec510 R2, port into the D1 x read2 R2 loop): parameters and enclosing
-					-- declarations (declSeq <= seqAt[1]) are not ended by this block's first wrap
-					if v.declSeq > node.seqAt[1] and d >= w[1] and d <= w[2] then
-						if v.hoist and hoisted[v.hoist] then
-							v.localStart = math.min(v.localStart or math.huge, node.seqAt[w[1]] + 0.5)
-						else
-							v.localEnd = math.min(v.localEnd or math.huge, node.seqAt[w[2] + 1] + 0.5)
-						end
+				-- trackLocal appends in sequence order. A wrap covers (lo, hi], excluding parameters
+				-- and enclosing declarations even when it starts at the first statement.
+				local locals = node.sc.printedLocals
+				local lo, hi = node.seqAt[w[1]], node.seqAt[w[2] + 1]
+				local a, b = 1, #locals + 1
+				while a < b do
+					local mid = (a + b) // 2
+					if locals[mid].declSeq <= lo then
+						a = mid + 1
+					else
+						b = mid
+					end
+				end
+				for i = a, #locals do
+					local v = locals[i]
+					if v.declSeq > hi then
+						break
+					end
+					if v.hoist and hoisted[v.hoist] then
+						v.localStart = math.min(v.localStart or math.huge, lo + 0.5)
+					else
+						v.localEnd = math.min(v.localEnd or math.huge, hi + 0.5)
 					end
 				end
 				endsAt[w[2]] = endsAt[w[2]] or {}
@@ -14312,6 +14355,53 @@ function Printer:emptyCtorBinding(fctx, r, pc)
 	return lv ~= nil and lv.startpc == nextPc
 end
 
+-- At the local limit, print `a, b = f()` instead of declaring two result slots
+-- and moving them into existing locals. Keep each destination's own definition pc.
+function Printer:joinResultMoves(fctx, stmts, n)
+	local s, p = stmts[n], fctx.p
+	local call = p.code[s.pc]
+	if fctx.dispatch or not (call and call.op == OP.CALL and call.c == 3 and call.defUses and stmts[n + 2]) then
+		return nil
+	end
+	local active = 0
+	for _, scope in fctx.scopes do
+		active += #(scope.list or EMPTY_LIST)
+	end
+	if active + 2 <= LOCAL_LIMIT then
+		return nil
+	end
+	local targets, pcs = {}, {}
+	local pc = s.pc + call.size
+	for k = 1, 2 do
+		local st, move = stmts[n + k], p.code[pc]
+		if not (move and move.op == OP.MOVE and st.pc == pc and st.t == "assign"
+			and #st.targets == 1 and st.targets[1].t == "reg" and st.targets[1].r == move.a
+			and #st.values == 1 and st.values[1].t == "reg" and st.values[1].r == move.b) then
+			return nil
+		end
+		local r, dest = move.b, move.a
+		local slot = r - call.a + 1
+		local uses, defs = call.defUses[r], move.useDefs and move.useDefs[r]
+		if not (s.targets[slot] and s.targets[slot].t == "reg" and s.targets[slot].r == r
+			and uses and #uses == 1 and uses[1] == pc and defs and #defs == 1 and defs[1] == s.pc)
+			or targets[slot] or fctx:activeVar(r) or liveLocvar(p, r, pc)
+			or (p.captureOpenAt and p.captureOpenAt(r, s.pc)) then
+			return nil
+		end
+		local var = fctx:activeVar(dest)
+		if dest >= call.a or not var or fctx:freshDebugLocal(dest, pc, var)
+			or otherWeb(fctx, var, dest, pc, st.values) then
+			return nil
+		end
+		targets[slot], pcs[slot] = st.targets[1], pc
+		pc += move.size
+	end
+	if targets[1].r == targets[2].r then
+		return nil
+	end
+	return { t = "assign", targets = targets, values = s.values, pc = s.pc, movePcs = pcs }
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -14610,12 +14700,12 @@ function Printer:assign(s, fctx, out)
 	-- A nested target needs a declaration even though its enclosing variable stays active.
 	-- Keep these target keys separate from the register-keyed `fresh` variables below.
 	local nestedNew = {}
-	for _, tg in targets do
+	for n, tg in targets do
 		local av = tg.t == "reg" and fctx:activeVar(tg.r)
 		if av then
 			local other, nested = false, false
 			if not av.capturedVal then
-				other, nested = otherWeb(fctx, av, tg.r, s.pc, s.values)
+				other, nested = otherWeb(fctx, av, tg.r, s.movePcs and s.movePcs[n] or s.pc, s.values)
 			end
 			if av.capturedVal or other then
 				if nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides av in its block
@@ -14685,7 +14775,7 @@ function Printer:assign(s, fctx, out)
 				end
 				var.lastUse = fctx.seq
 				if var.web and fctx.p.webOf and s.pc then
-					var.web = fctx.p.webOf(s.pc, tg.r)
+					var.web = fctx.p.webOf(s.movePcs and s.movePcs[n] or s.pc, tg.r)
 				end
 				self:fixfAssign(var, values[n], fctx) -- v16k fix-f (past the values: nil or more results)
 			end

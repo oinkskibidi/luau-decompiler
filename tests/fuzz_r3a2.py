@@ -649,7 +649,7 @@ def gen(seed, safe_edges=False):
     return Gen(seed, safe_edges=safe_edges).program()
 
 
-def run(generator, name, families, header_lines):
+def run(generator, name, family_name, header_lines):
     args = sys.argv[1:]
     if "--dump" in args:
         print(generator(int(args[args.index("--dump") + 1])), end="")
@@ -684,7 +684,7 @@ def run(generator, name, families, header_lines):
                     plain_text = text
                     if text and "state machine" in text:
                         fallback[f"O{O}g{g}"] += 1
-                        print(f"FALLBACK seed={seed} O{O}g{g} family={families[seed % len(families)]}", flush=True)
+                        print(f"FALLBACK seed={seed} O{O}g{g} family={family_name(seed)}", flush=True)
                 if mode == "roblox" and status == "pass":
                     if plain_text is None:
                         _, plain_text, _ = plain_dec.decompile(bc)
@@ -709,7 +709,7 @@ def run(generator, name, families, header_lines):
 
 
 def main():
-    run(gen, "fuzz_r3a2", FAMILIES, HEADER_LINES)
+    run(gen, "fuzz_r3a2", lambda seed: FAMILIES[seed % len(FAMILIES)], HEADER_LINES)
 
 
 if __name__ == "__main__":

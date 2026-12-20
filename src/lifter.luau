@@ -1109,8 +1109,8 @@ function Lifter:lift1(i)
 				pend.ctorBuf = nil
 			end
 			-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
+			-- Keyed items never change the positional count cached by SETLIST.
 			table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
-			pend.e.arrayCount = nil
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)

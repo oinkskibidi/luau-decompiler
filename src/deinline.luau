@@ -1831,12 +1831,11 @@ function collapseValueRegions(chunk, p, leaders0)
 	for _ = 1, 4 do
 		local leaders = leaders0 or computeLeaders(p)
 		leaders0 = nil
-		local jumps, cands = {}, {}
+		local cands = {}
 		local byTarget = {}
 		for i in eachInsn(p) do
 			local t = jumpTarget(i)
 			if t then
-				table.insert(jumps, i)
 				local lst = byTarget[t]
 				if not lst then
 					lst = {}
@@ -1848,13 +1847,23 @@ function collapseValueRegions(chunk, p, leaders0)
 				table.insert(cands, i)
 			end
 		end
-		p.jumpList = jumps
 		p.jumpByTarget = byTarget
 		local changed = false
+		-- Reverse order puts every remembered blocker after the next jump.
+		-- A collapse changes the instruction stream, invalidating both shortcuts.
+		local badPc, budgetPc, budgetEnd
 		for n = #cands, 1, -1 do
 			local j = cands[n]
-			if not j.dead and p.code[j.pc] == j and tryValueRegion(chunk, p, j, leaders) then
-				changed = true
+			if not j.dead and p.code[j.pc] == j then
+				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
+				if ok then
+					changed = true
+					badPc, budgetPc, budgetEnd = nil, nil, nil
+				elseif bad then
+					badPc = bad
+				elseif limit then
+					budgetPc, budgetEnd = j.pc, limit
+				end
 			end
 		end
 		if not changed then
@@ -1862,7 +1871,6 @@ function collapseValueRegions(chunk, p, leaders0)
 			break
 		end
 	end
-	p.jumpList = nil
 	p.jumpByTarget = nil
 	p.regionFlow = nil -- v16k fix_k
 	return stable
