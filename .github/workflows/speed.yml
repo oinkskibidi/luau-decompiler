@@ -41,6 +41,39 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare repeated conditional updates against main
+        run: |
+          git fetch --no-tags --depth=1 origin b60027c3e5c07f88d6ee7711054664fdaa2ccebb
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
+          sha256sum base.luau builds/LuauDecompiler_v17_wip.luau
+          PYTHONPATH=tests python -u - <<'PY' > scaling.txt
+          from pathlib import Path
+          from statistics import median
+          from cpugate_r1 import Runner
+          from harness_r3 import compile_src
+
+          sources = [Path(f).read_bytes() for f in ("base.luau", "builds/LuauDecompiler_v17_wip.luau")]
+          for opt, debug in [(2, 0), (1, 2)]:
+              prev = None
+              for n in (250, 500, 1000, 2000):
+                  src = "local function f(x, y)\nlocal r = 0\n"
+                  src += "".join(f"if x == {i} then r = r + {i} end\n" for i in range(n))
+                  src += "return r\nend\nprint(f(3, true), f(77, false), f(-1, nil))\n"
+                  bc = compile_src(src, opt, debug)
+                  assert bc and bc[0], bc[:100]
+                  pair = [Runner(source, [bc]) for source in sources]
+                  outputs = [r.vm.load_chunk("return DEC.decompile(..., {header=false})")(r.vm.create_string(bc))[0].as_bytes() for r in pair]
+                  assert outputs[0] == outputs[1] and outputs[0]
+                  samples = [[], []]
+                  for k in range(5):
+                      for i in (k % 2, 1 - k % 2):
+                          samples[i].append(pair[i].run())
+                  times = list(map(median, samples))
+                  growth = [round(t/p, 3) for t,p in zip(times, prev)] if prev else []
+                  print(f"O{opt}g{debug} n={n} bytes={len(outputs[0])} equal=True CPU={times} growth={growth} speedup={times[0]/times[1]:.3f}")
+                  prev = times
+          PY
+          cat scaling.txt
       - name: Time all builds in one process
         shell: bash
         env:
@@ -68,4 +101,5 @@ jobs:
           path: |
             speed.txt
             speed.json
+            scaling.txt
           overwrite: true
