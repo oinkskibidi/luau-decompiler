@@ -15,7 +15,7 @@ For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 | `fuzz_r2` | 103600–116399 | `e93a58e40a6b` | [50604263560](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50604263560) | 345,330 | 0 | None |
 | `fuzz_r3b` | 104000–106799 | `e93a58e40a6b` | [50613815382](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50613815382) | 75,600 | 0 | None |
 | `fuzz_r3a2` | 102800–117199 | `a27700f47b1f` | [50616977442](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50616977442) | 388,800 | 0 | None |
-| `fuzz_r4` | 116000–155999 | `9ffef76cc6de` | [50630146278](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630146278) | Pending | Pending | Pending |
+| `fuzz_r4` | 116000–155999 | `9ffef76cc6de` | [50630146278](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630146278) | 1,080,000 | 0 | None |
 
 The first two `fuzz_r3b` batches counted 3,212 and 2,408 normal-mode
 state-machine fallbacks, respectively. These are aggregate diagnostics, not per-seed failure keys.
