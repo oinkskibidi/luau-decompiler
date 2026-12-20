@@ -923,9 +923,10 @@ local function markConstructors(p, leaders)
 			-- hash entries seen so far (NEWTABLE only): a store from a local register belongs to the constructor
 			-- only while the declared hash size still needs more entries
 			local hashSeen = 0
-			local function needHash()
-				return i.op == OP.NEWTABLE and encHash(hashSeen) < i.b
-			end
+			-- Invert encHash once: B=0 admits only zero, B=1 only one, then each
+			-- bucket starts just above half its capacity.
+			local hashMax = i.op == OP.NEWTABLE and i.b > 0 and 2 ^ (i.b - 1) or 0
+			local hashMin = hashMax > 0 and math.floor(hashMax / 2) + 1 or 0
 			-- v10: a keyed store is a constructor entry only if the constructor's declared shape still has room for
 			-- it (NEWTABLE: encoded hash size; DUPTABLE: key present in the template). Otherwise folding it would
 			-- change the table's allocation and thus #t for tables with holes (regress_r1 R004).
@@ -954,6 +955,7 @@ local function markConstructors(p, leaders)
 			-- (only for constructors without positional items: with positional items the compiler sizes the array
 			-- part from them and [k] keys are hash entries; regress R018)
 			local hasPositional = false
+			local mayHaveNumericKey = false
 			do
 				local q = i.pc + i.size
 				while q < p.sizecode and not leaders[q] do
@@ -961,10 +963,15 @@ local function markConstructors(p, leaders)
 					if jj.op == OP.SETLIST and jj.a == r then
 						hasPositional = true
 						break
+					elseif (jj.op == OP.SETTABLE or jj.op == OP.SETTABLEN) and jj.b == r then
+						mayHaveNumericKey = true
 					end
 					q += jj.size
 				end
 			end
+			-- Only numeric keys can advance idxSeen or seqIdx. Decide before the
+			-- scan so records preceding the first numeric key are still tracked.
+			local trackOverwrite = i.op == OP.NEWTABLE and mayHaveNumericKey and not hasPositional
 			local function inArray(j)
 				return i.op == OP.NEWTABLE and not hasPositional and j.op == OP.SETTABLEN and (j.c + 1) <= (i.aux or 0)
 			end
@@ -980,7 +987,7 @@ local function markConstructors(p, leaders)
 				if DI_CHUNK and DI_CHUNK.buOff then
 					return false
 				end
-				if j.op ~= OP.SETTABLEKS or hasPositional or encHash(hashSeen) ~= i.b then
+				if j.op ~= OP.SETTABLEKS or hashSeen < hashMin or hashSeen > hashMax then
 					return false
 				end
 				local kk = p.k[j.aux]
@@ -1023,14 +1030,14 @@ local function markConstructors(p, leaders)
 				end
 				if i.op == OP.NEWTABLE then
 					-- v16k fix_62127 (BU): flagged for the Lifter / rejoinCtors (recomputed whenever the scan reaches j)
-					j.ctorStop = surplusOverwrite(j) or nil
+					j.ctorStop = trackOverwrite and surplusOverwrite(j) or nil
 					if j.ctorStop then
 						if DI_CHUNK then
 							DI_CHUNK.buRefused = true -- v16k fix_62127 (BU2)
 						end
 						return false
 					end
-					return encHash(hashSeen + 1) <= i.b
+					return hashSeen < hashMax
 				end
 				if j.op == OP.SETTABLEKS then
 					local kk = p.k[j.aux]
@@ -1061,7 +1068,7 @@ local function markConstructors(p, leaders)
 				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
 					local pid = op == OP.NEWCLOSURE and p.p[j.d] or (p.k[j.d] and p.k[j.d].proto)
 					closureName[j.a] = pid and DI_CHUNK and DI_CHUNK.protos[pid] and DI_CHUNK.protos[pid].debugname or nil
-				elseif op ~= OP.CAPTURE then
+				elseif op ~= OP.CAPTURE and op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						closureName[w] = nil
 					end
@@ -1087,7 +1094,7 @@ local function markConstructors(p, leaders)
 					local kk = p.k[j.aux]
 					regConst[j.a] = kk and kk.type == "string" and kk.value or nil
 					regNum[j.a] = kk and kk.type == "number" and kk.value or nil -- v16k fix_62127 (BU)
-				else
+				elseif op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						regConst[w] = nil
 						regNum[w] = nil -- v16k fix_62127 (BU)
@@ -1108,7 +1115,7 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETTABLE and j.b == r and j.a > r and j.c > r then
 					j.ctor = true
 					i.ctorEnd = j.pc
@@ -1116,9 +1123,9 @@ local function markConstructors(p, leaders)
 						table.insert(named.marked, j)
 					end
 					hashSeen += 1
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN or op == OP.SETTABLE) and j.b == r and j.a ~= r
-					and (op ~= OP.SETTABLE or j.c ~= r) and (needHash() or tmplKeys ~= nil) then
+					and (op ~= OP.SETTABLE or j.c ~= r) and (hashSeen < hashMin or tmplKeys ~= nil) then
 					-- v11: SETTABLEN included ([n] = local; regress R009)
 					-- key / value read from a local below the table register
 					-- v16k read2: an unfilled DUPTABLE template key fits independently of value register (RD5).
@@ -1130,7 +1137,7 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETLIST and j.a == r and j.b > r then
 					j.ctor = true
 					i.ctorEnd = j.pc
@@ -16453,6 +16460,13 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 					and not mentionsReg(x.values[1], R) then
 					table.insert(stores, m)
 					lastStore = m
+					-- Without SETLIST every further store adds a hash item. For a
+					-- zero-array target the first matching prefix wins; if there
+					-- are positional items already, no prefix can match at all.
+					if not hasSetlist and #stores == 1 and tbl.ntAux == 0
+						and encodedHashSize(#tbl.items + 1) >= tbl.ntB then
+						break
+					end
 					if x.setlist then
 						namedAt = nil
 					end
