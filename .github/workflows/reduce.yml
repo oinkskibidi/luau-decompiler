@@ -83,3 +83,4 @@ jobs:
           path: reduced.luau
           if-no-files-found: error
           overwrite: true
+          retention-days: 7

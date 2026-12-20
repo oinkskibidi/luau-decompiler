@@ -2,7 +2,8 @@
 -- Blocks + per-block lifting
 ----------------------------------------------------------------------------------------------------
 -- debug locals grouped by register (original order kept within each register)
-local EMPTY_LIST = {}
+local EMPTY_LIST = table.freeze({})
+local EMPTY_LOCVAR_INDEX = table.freeze({ lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end })
 -- v16k perf: sorted = true returns the sorted index of register r instead: rec.lvs = r's debug locals ordered by
 -- (startpc, position in the original list), rec.orig[n] = that position, rec.maxEnd[n] = the largest endpc of
 -- lvs[1..n], rec.from(x) = the first n with lvs[n].startpc >= x (#lvs + 1 if none). Built once per register and
@@ -26,14 +27,25 @@ local function locvarsOf(p, r, sorted)
 		p.locvarsByReg = by
 	end
 	if sorted then
+		local l = by[r]
+		if not l then
+			return EMPTY_LOCVAR_INDEX
+		end
 		local idx = p.locvarsSorted
 		if not idx or idx.by ~= by then
 			idx = { by = by, regs = {} }
 			p.locvarsSorted = idx
 		end
 		local rec = idx.regs[r]
+		if not rec and #l == 1 then
+			local lv = l[1]
+			rec = { lvs = l, orig = { 1 }, maxEnd = { lv.endpc } }
+			function rec.from(x)
+				return if lv.startpc < x then 2 else 1
+			end
+			idx.regs[r] = rec
+		end
 		if not rec then
-			local l = by[r] or EMPTY_LIST
 			local order = table.create(#l)
 			for n = 1, #l do
 				order[n] = n
@@ -602,7 +614,18 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			return false
 		end
 		if isLocalDef(p, i.pc, r, u) then
-			return false
+			-- O2g2 names an inlined parameter even when its only use is returning
+			-- it straight into a constructor item (sometimes through a MOVE).
+			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
+				return false
+			end
+			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
+			local tbl = store.ctor and pending[store.b]
+			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
+				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
+				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
+				return false
+			end
 		end
 		-- v16j: a write while a debug local of r is live assigns that local (`x = x or 1`, `s = tostring(s)`, `y = x`
 		-- in a swap): an assignment of the source, never a temporary to fold into its only read (style_names
@@ -654,9 +677,10 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 
 	-- registers captured by reference: assignments are visible to closures, never inline them
-	local refCaptured = refCapturedSet(p)
+	local refCaptured = p.refCaptured
 	REF_CAPTURED = refCaptured
-	CLOSURE_WRITTEN = next(refCaptured) ~= nil and closureWrittenSet(chunk, p) or nil -- v16k fix_k (AK)
+	local hasRefs = next(refCaptured) ~= nil
+	CLOSURE_WRITTEN = hasRefs and closureWrittenSet(chunk, p) or nil -- v16k fix_k (AK)
 	-- Dispatch reads boxed captures in order. Otherwise defer the closure
 	-- graph walk until an operand actually needs a shared-cell check.
 	Lifter.csLate = nil
@@ -670,11 +694,13 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	-- by-reference capture ranges as a forward dataflow over tracked registers (see opt_openflow.py)
 	local OP_CAPTURE, OP_CLOSE = OP.CAPTURE, OP.CLOSEUPVALS
 	local capIdx, capRegs = {}, {}
-	for i in eachInsn(p) do
-		for _, r in refCapsOf(i) or EMPTY_LIST do
-			if not capIdx[r] then
-				table.insert(capRegs, r)
-				capIdx[r] = #capRegs - 1
+	if hasRefs then
+		for i in eachInsn(p) do
+			for _, r in refCapsOf(i) or EMPTY_LIST do
+				if not capIdx[r] then
+					table.insert(capRegs, r)
+					capIdx[r] = #capRegs - 1
+				end
 			end
 		end
 	end

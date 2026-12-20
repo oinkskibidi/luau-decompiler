@@ -365,7 +365,7 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
-function Printer:expr(e, fctx, ctxPrec)
+function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
 	if t == "k" then
@@ -524,7 +524,11 @@ function Printer:expr(e, fctx, ctxPrec)
 			self.errors += 1
 			return obj .. "[" .. fmtString(e.method) .. "](--[[self]] " .. self:exprList(e.args, fctx) .. ")"
 		end
-		return self:prefix(e.fn, fctx) .. "(" .. self:exprList(e.args, fctx) .. ")"
+		local fn = self:prefix(e.fn, fctx)
+		if e.fastcall then
+			fn = self:runtimeBuiltin(e, fn, fctx)
+		end
+		return fn .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "vararg" then
 		return "..."
 	elseif t == "helper" then
@@ -547,11 +551,19 @@ function Printer:expr(e, fctx, ctxPrec)
 		end
 		local prec = PREC[op]
 		local ls, rs
+		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
-			ls = self:expr(l, fctx, prec)
+			-- fixfFold stops at an empty left fold. Share that fact only up this left spine,
+			-- across plain register reads that cannot change bindings while printing the right side.
+			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*") and r.t == "reg" and not r.cqConst then
+				foldChain = foldChain or {}
+				ls = self:expr(l, fctx, prec, foldChain)
+			else
+				ls = self:expr(l, fctx, prec)
+			end
 			-- v16h: `and` / `or` are associative (same value, same evaluation order): print `a and (b and c)` as
 			-- `a and b and c`, the way the source most likely wrote it
 			rs = self:expr(r, fctx, ((op == "and" or op == "or") and r.t == "bin" and r.op == op) and prec or prec + 1)
@@ -566,7 +578,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- `(k :: any)` (markers until then)
 		-- review R6: cfold = the condition under which l folds into a number (or a constant of unknown kind)
 		local fixf = Printer.fixf
-		local cfold = (op == "+" or op == "*") and fixf.number(fixf.fold(l, fctx))
+		local cfold
+		if checkFold and not (foldChain and foldChain.empty) then
+			local folds = fixf.fold(l, fctx)
+			if foldChain and next(folds) == nil then
+				foldChain.empty = true
+			end
+			cfold = fixf.number(folds)
+		end
 		if cfold then
 			local lt = fixf.tree(l, fctx)
 			local rt = lt and fixf.tree(r, fctx)
@@ -824,6 +843,11 @@ function Printer:expr(e, fctx, ctxPrec)
 		local visibleLength = #flat
 		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
 			visibleLength -= #marker - 1
+		end
+		if self.runtimeCalls then
+			for marker in string.gmatch(flat, "\14%d+\15") do
+				visibleLength -= #marker - 1
+			end
 		end
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
@@ -1197,6 +1221,13 @@ function Printer:functionBody(p, fctx)
 	if last and last.t == "return" and #last.values == 0 then
 		stmts = table.clone(stmts)
 		table.remove(stmts)
+	end
+	-- A lone return has no stores to predict, declarations to wrap or child statement blocks.
+	if #stmts == 1 and stmts[1].t == "return" then
+		local out = {}
+		self:stmt(stmts[1], fctx, out, true)
+		fctx.seq += 1 -- end of the block, as in Printer:block
+		return out[1] .. "\n"
 	end
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
@@ -2510,7 +2541,7 @@ end
 -- statements may not start with '(' (ambiguous with the previous line)
 local function guardLine(s)
 	local c = string.sub(s, 1, 1)
-	if c == "(" or c == "`" or c == '"' or c == "{" then
+	if c == "(" or c == "`" or c == '"' or c == "{" or c == "\14" then
 		return "do " .. s .. " end"
 	end
 	return s
@@ -4313,10 +4344,89 @@ do
 			var.fixfDirty = true
 		end
 	end
+	-- A FASTCALL survived folding in the input. Inlining or combining assignments can expose
+	-- constant arguments on the second compile, replacing a runtime lookup with a builtin result.
+	-- Grouping just the callee disables builtin recognition without using another local (DD, BV).
+	-- It also moves the lookup before the arguments: only group inert values, never another call,
+	-- a field read, or arithmetic that could invoke a metamethod.
+	function Printer:runtimeBuiltin(e, fn, fctx)
+		-- Only scalar builtins. Vector constants print as constructor calls themselves;
+		-- keep those on the existing vector typing/constructor path (S021_SY03).
+		local kind = FIXF_FOLD[fixfPath(e.fn, fctx)]
+		if not kind or kind == "V" or #e.args == 0 then
+			return fn
+		end
+		local c = FIXF_ALWAYS
+		for _, a in e.args do
+			if a.t == "reg" or a.t == "upval" then
+				local v = fixfVar(a, fctx)
+				-- A parameter alone isn't evidence of a constant in the printed program.
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM then
+					return fn
+				end
+				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
+			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+				return fn
+			end
+		end
+		if c == FIXF_ALWAYS then
+			return "(" .. fn .. ")"
+		end
+		-- A later assignment (including in another closure) rules out constant propagation.
+		local calls = self.runtimeCalls or {}
+		self.runtimeCalls = calls
+		table.insert(calls, c)
+		return "\14" .. #calls .. "\15" .. fn .. "\16"
+	end
 	-- v16k fix-f: after the whole chunk is printed: `: any` / `(k :: any)` where Luau would swap a printed `k + e` /
 	-- `k * e` whose e may be something else than a number at run time (see FIXF_BUILTIN); other markers vanish
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
+		-- An operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
+		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
+		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
+		-- limit; a cycle (impossible for printed initializers) answers "may fold"
+		local function constant(root)
+			local stack = { root }
+			while #stack > 0 do
+				local n = stack[#stack]
+				if n.fixfHv ~= nil then
+					table.remove(stack)
+				else
+					local value, pending
+					if n.w then
+						value = not n.w.fixfWritten
+					else
+						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
+						for _, d in n.all or n.any do
+							local dv = d.fixfHv
+							if dv == nil and (d == n or d.fixfOpen) then
+								dv = true
+							end
+							if dv == nil then
+								pending = pending or d
+							elseif dv ~= value then
+								value, pending = dv, nil
+								break
+							end
+						end
+					end
+					if pending then
+						n.fixfOpen = true
+						table.insert(stack, pending)
+					else
+						n.fixfHv, n.fixfOpen = value, nil
+						table.remove(stack)
+					end
+				end
+			end
+			return root.fixfHv
+		end
+		if self.runtimeCalls then
+			body = string.gsub(body, "\14(%d+)\15([^\16]+)\16", function(id, fn)
+				return constant(self.runtimeCalls[tonumber(id)]) and "(" .. fn .. ")" or fn
+			end)
+		end
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
 		end
@@ -4470,46 +4580,6 @@ do
 			end
 			v.fixfAny = true
 			return true
-		end
-		-- a left operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
-		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
-		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
-		-- limit; a cycle (impossible for printed initializers) answers "may fold"
-		local function constant(root)
-			local stack = { root }
-			while #stack > 0 do
-				local n = stack[#stack]
-				if n.fixfHv ~= nil then
-					table.remove(stack)
-				else
-					local value, pending
-					if n.w then
-						value = not n.w.fixfWritten
-					else
-						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
-						for _, d in n.all or n.any do
-							local dv = d.fixfHv
-							if dv == nil and (d == n or d.fixfOpen) then
-								dv = true
-							end
-							if dv == nil then
-								pending = pending or d
-							elseif dv ~= value then
-								value, pending = dv, nil
-								break
-							end
-						end
-					end
-					if pending then
-						n.fixfOpen = true
-						table.insert(stack, pending)
-					else
-						n.fixfHv, n.fixfOpen = value, nil
-						table.remove(stack)
-					end
-				end
-			end
-			return root.fixfHv
 		end
 		-- v16k fix-f BY: a site's guard depends on its RIGHT operand e only. Luau constant-folds through a type
 		-- assertion, so a guard never changes whether k folds; a folded k is a compile-time number and an unfolded k is
