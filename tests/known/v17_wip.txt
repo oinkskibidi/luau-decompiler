@@ -28,15 +28,6 @@ fbcount R077_P02_big_chunk_preserves_elseif_exit O1g2 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g0 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g1 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g2 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g0 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g1 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g2 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g0 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g1 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g2 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g0 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g1 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g2 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g0 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g1 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g2 # issue 86
