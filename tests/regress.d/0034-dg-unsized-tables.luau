@@ -55,3 +55,43 @@ local z, t = 0, {}
 if ... then t[1] = true end
 t[2] = true
 print(z, #t)
+--== DG_F1_ONE_ARRAY_SLOT
+-- Unlike a single hash slot, one array slot changes whether inserting index
+-- 2 during the RHS triggers a rehash before index 1 has been assigned.
+local function g(t)
+	t.c = 1
+	t.on = 1
+	t.name = 1
+	t[2] = 1
+	return 1
+end
+local z, t = 0, {}
+t[1] = g(t)
+for k in pairs(t) do print(z, k) end
+--== DG_F2_NUMERIC_FOR
+-- Luau counts the loop's constant range even when the store never runs.
+local z, t = 0, {}
+for i = 1, 10 do
+	if c then t[i] = true end
+end
+t[2] = true
+print(z, #t)
+--== DG_F2_NUMERIC_FOR_OVER_LIMIT
+-- Control: the default-step range exceeds TableShape's 16-slot limit.
+local z, t = 0, {}
+for i = 1, 17 do
+	if c then t[i] = true end
+end
+t[2] = true
+print(z, #t)
+--== DG_F2_CAPTURED_STORES
+-- The compiler sees stores through an upvalue, even though the enclosing
+-- function's own statement list has no field assignments.
+local z, t = 0, {}
+local function f()
+	t.c = "w"
+	t.on = "w"
+	t.name = 27
+end
+f()
+for k in pairs(t) do print(z, k) end
