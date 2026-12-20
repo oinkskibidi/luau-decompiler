@@ -1,15 +1,3 @@
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g0 # RD11 (issue 58)
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g1 # RD11 (issue 58)
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O1g2 # RD11 (issue 58)
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g0 # RD11 (issue 58)
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g1 # RD11 (issue 58)
-fbcount R082_R4A_NEW7_one_shot_loop_exit_past_if_merge_tail_dropped O2g2 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g0 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g1 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g2 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g0 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g1 # RD11 (issue 58)
-fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g2 # RD11 (issue 58)
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g0 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g1 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g2 # issue 86

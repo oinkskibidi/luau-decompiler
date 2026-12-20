@@ -3,10 +3,11 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import fuzz_r4
 import fuzz_r5
+import fuzz_r6
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
@@ -15,6 +16,19 @@ from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_r6_reference(self):
+        seeds = range(20 * len(fuzz_r6.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r6", seed)
+            self.assertEqual(src, fuzz_r6.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertTrue(trace.endswith("\n=> RET 0: "), trace[-200:])
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r6 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
     def test_scaling_final_rounds(self):
         for screen, initial in ((True, 0.5), (False, 2), (False, 1.5)):
             with self.subTest(screen=screen, initial=initial):
@@ -171,6 +185,18 @@ class WorkflowTools(unittest.TestCase):
                 repo_file(path)
         with self.assertRaises(ValueError):
             source_for("tests/hand_r1.luau", "basic_arith", "fuzz_r1", 0)
+
+    def test_reduce_preserves_first_non_address_difference(self):
+        with patch.object(H, "Decompiler") as decompiler:
+            status = oracle(None, "O1g0", "normal", "mismatch")
+        tail = 'print(string.rep("x", 250))\n'
+        decompiler.return_value.decompile.return_value = (True, 'print("table: 0xAbC")\n' + tail, 0)
+        addresses = 'print("table: 0x123")\n' + tail
+        with self.assertRaisesRegex(ValueError, "got address_only"):
+            reduce_case(addresses, status, "mismatch")
+        self.assertEqual(status('print("before")\n' + addresses), "mismatch")
+        self.assertEqual(status('print("other")\n' + addresses), "different_mismatch")
+        self.assertEqual(status(addresses), "address_only")
 
     def test_reduce_reproduces_requested_kind(self):
         build = Path(".scratch/mutant.luau")

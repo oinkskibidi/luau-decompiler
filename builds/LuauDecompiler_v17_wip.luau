@@ -1045,9 +1045,56 @@ local function encHash(n)
 end
 -- mark stores that belong to a table constructor
 DI_CHUNK = nil -- chunk being decompiled (function names for constructor folding)
+-- A run of nested record literals allocates increasing registers, then fills them
+-- inside out. Each inner scan stops at the very next store (it reads the table
+-- as its value). Leave the outermost scan to handle any subsequent fields.
+local function nestedRecords(p, leaders, first)
+	local code = p.code
+	local last = first
+	local j = code[last.pc + last.size]
+	while j and j.op == OP.DUPTABLE and not j.dead and not leaders[j.pc] and j.a == last.a + 1 do
+		last = j
+		j = code[j.pc + j.size]
+	end
+	-- DUPTABLE occupies one word. Validate the entire run before marking
+	-- anything: an inner field must not read any of the still-open records.
+	if last == first or not j or j.op ~= OP.SETTABLEKS or (j.a >= first.a and j.a <= last.a) then
+		return first.pc
+	end
+	local store = j
+	for pc = last.pc, first.pc + 1, -1 do
+		local i = code[pc]
+		if j.dead or leaders[j.pc] or j.op ~= OP.SETTABLEKS or j.b ~= i.a then
+			return first.pc
+		end
+		local template, key = p.k[i.d], p.k[j.aux]
+		if not template or not template.keys or #template.keys ~= 1 or not key or key.type ~= "string" or not key.value
+			or template.keys[1] ~= j.aux then
+			return first.pc
+		end
+		j = code[j.pc + j.size]
+		if not j or j.dead or leaders[j.pc] or j.op ~= OP.SETTABLEKS or j.a ~= i.a or j.b ~= i.a - 1 then
+			return first.pc
+		end
+	end
+	for pc = last.pc, first.pc + 1, -1 do
+		store.ctor = true
+		code[pc].ctorEnd = store.pc
+		store = code[store.pc + store.size]
+	end
+	return last.pc
+end
+
 local function markConstructors(p, leaders)
+	local nestedEnd = -1
 	for i in eachInsn(p) do
 		if i.op == OP.NEWTABLE or i.op == OP.DUPTABLE then
+			if i.pc <= nestedEnd then
+				continue
+			end
+			if i.op == OP.DUPTABLE and p.code[i.pc + 1] and p.code[i.pc + 1].op == OP.DUPTABLE then
+				nestedEnd = nestedRecords(p, leaders, i)
+			end
 			local r = i.a
 			-- hash entries seen so far (NEWTABLE only): a store from a local register belongs to the constructor
 			-- only while the declared hash size still needs more entries
@@ -2976,7 +3023,7 @@ function Lifter:get(r, conditional)
 			self.seqInfo[pe.seq] = { pc = pe.pc, r = pe.reg or r }
 			-- v16k read2: an order retry may need to write out the whole completed constructor,
 			-- not a call item whose reused register would cut its DUPTABLE template (N).
-			if pe.e.t == "table" and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
+			if pe.e.t == "table" and not pe.plainRecord and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
 				markOuter(pe.e, pe.seq)
 			end
 			-- table constructors / closures are created before their items run; that order is not observable
@@ -4308,6 +4355,11 @@ function Lifter.cqExpand(e)
 	return copy(e)
 end
 
+local function recordClosure(p, pc, proto, home)
+	p.closureSites = p.closureSites or {}
+	table.insert(p.closureSites, { pc = pc, proto = proto, home = home })
+end
+
 function Lifter:lift1(i)
 	local op, p = i.op, self.p
 	local A, B, C = i.a, i.b, i.c
@@ -4459,6 +4511,7 @@ function Lifter:lift1(i)
 		end
 		if pend and pend.e.t == "table" then
 			local key = stmtKey(p, op, i, self)
+			local child = self.pending[A]
 			local v = self:get(A)
 			if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
 				-- The printer may need this store kept separate to preserve NEWTABLE allocation.
@@ -4471,6 +4524,16 @@ function Lifter:lift1(i)
 					-- the item value regardless of the lookup's truthiness.
 					v = Bin("or", Bin("and", first.values[1], K(false)), v)
 				else
+					-- TableShape sees stores in this generated closure, but the
+					-- printer's statement scan and the original CAPTUREs do not.
+					for _, st in pend.ctorBuf do
+						for _, target in st.targets or {} do
+							if target.t == "index" and target.obj.r ~= nil then
+								p.bufferedStores = p.bufferedStores or {}
+								p.bufferedStores[target.obj.r] = true
+							end
+						end
+					end
 					v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				end
 				pend.ctorBuf = nil
@@ -4481,6 +4544,14 @@ function Lifter:lift1(i)
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
+			-- A completed single string field with an unsequenced leaf has an exact
+			-- summary and nothing for markOuter to tag, including through nested records.
+			if i.pc == pend.ctorEnd and #pend.e.items == 1 and self.mode == "main" and op == OP.SETTABLEKS
+				and pend.e.templateKeys and #pend.e.templateKeys == 1 and pend.e.templateKeys[1].kind == "string"
+				and not v.seq and not v.cqConst
+				and (v.t == "reg" or v.t == "vararg" or (child and child.plainRecord and child.e == v)) then
+				pend.plainRecord, pend.exact = true, true
+			end
 			-- v16k fix_62127 (AR): inserting a key that may be nil / NaN raises right here: an observable effect, so later
 			-- effects must not move before the constructor
 			if key.t ~= "k" or not (key.kind == "string" or key.kind == "boolean" or (key.kind == "number" and key.v == key.v)) then
@@ -4504,6 +4575,8 @@ function Lifter:lift1(i)
 		-- an unused closure: nothing to print (and printing it would repeat the whole nested function body)
 		-- v16j: retain the exact closure definition, not every web of its register (regress R3B_B1b, RDI04)
 		local bindPc = p.keepClosureDefs and p.keepClosureDefs[i.pc] and i.pc
+		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		local unusedHome, keepBinding
 		-- v16k fix_k: defUses only lists register reads of this function; while a by-reference capture of A is open
 		-- (a closure created earlier shares the local), that closure reads the value later: the store is not unused.
 		-- Captures by closures that are themselves unused (elided here, never called) do not count (liveOpenAt)
@@ -4517,9 +4590,7 @@ function Lifter:lift1(i)
 			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
 			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
 			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
-			-- nothing calls (or whose calls were all inlined): print it, its body appears nowhere else (r4b: 311 of
-			-- 315 never-called `local function`s were missing from the output)
-			local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+			-- nothing calls (or whose calls were all inlined). Keep it unless another printed copy has its body.
 			local chunk = self.chunk
 			local home = chunk.protoHome
 			if not home then
@@ -4527,13 +4598,11 @@ function Lifter:lift1(i)
 				for id = 0, #chunk.protos do
 					local q = chunk.protos[id]
 					for _, child in q.p do
-						if home[child] == nil or id < home[child] then
-							home[child] = id
-						end
+						home[child] = home[child] or id
 					end
 					for _, k in q.k do
-						if k.type == "closure" and (home[k.proto] == nil or id < home[k.proto]) then
-							home[k.proto] = id
+						if k.type == "closure" then
+							home[k.proto] = home[k.proto] or id
 						end
 					end
 				end
@@ -4541,14 +4610,38 @@ function Lifter:lift1(i)
 			end
 			-- Children are analyzed first. Don't restore a dead definition as a state machine
 			-- when its calls have already been inlined (R112 BZW12).
-			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
-				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
+			keepBinding = p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i)
+			local child = chunk.protos[protoId]
+			-- With no debug names, avoid restoring an anonymous wrapper whose
+			-- body was inlined here: the caller recreates its nested function.
+			if home[protoId] == p.id and not child.lines and not p.inlinedChildren then
+				local inlined = {}
+				for _, id in p.p do
+					if home[id] ~= p.id then
+						inlined[home[id]] = true
+					end
+				end
+				for _, k in p.k do
+					if k.type == "closure" and home[k.proto] ~= p.id then
+						inlined[home[k.proto]] = true
+					end
+				end
+				p.inlinedChildren = inlined
+			end
+			if home[protoId] ~= p.id or (child.structErrors or 0) > 0
+				or (not child.lines and p.inlinedChildren[protoId]) then
+				if keepBinding then
 					self:set(i, A, K(nil, "nil"))
 				end
 				return true
 			end
+			unusedHome = true
+			p.hasUnusedHome = true
+			chunk.hasUnusedHome = true
 		end
-		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+		if self.mode == "main" then
+			recordClosure(p, i.pc, protoId, unusedHome)
+		end
 		local caps = {}
 		local pc = i.pc + i.size
 		while p.code[pc] and p.code[pc].op == OP.CAPTURE do
@@ -4565,7 +4658,8 @@ function Lifter:lift1(i)
 			pc += 1
 		end
 		-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
-		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A })
+		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A,
+			unusedHome = unusedHome, keepBinding = keepBinding })
 	elseif op == OP.NAMECALL then
 		local obj = self:get(B)
 		local name = p.k[i.aux].value
@@ -4870,6 +4964,10 @@ function Lifter:liftPseudo(i)
 			return
 		elseif e.t == "bin" and e.op == "^" then
 			hasPower = true
+		elseif e.t == "closure" and self.mode == "main" and (i.target == nil
+			or (i.defUses and i.defUses[i.target] and #i.defUses[i.target] > 0)) then
+			-- A collapsed value region prints its closures at the pseudo-instruction.
+			recordClosure(self.p, i.pc, e.proto)
 		end
 		for k, v in e do
 			if k ~= "t" and type(v) == "table" then
@@ -10869,6 +10967,10 @@ function Structurer:conditional(out, b, e, ctx)
 	-- printed only the other exit, so leave the loop here (R4A_U1 = bug U); likewise a resolved continue edge
 	-- (`else if not b then continue else return end end`, U's continue variant: review R1, RG07)
 	if pc > e then
+		if self.relocatedJoin and pc ~= self.relocatedJoin then
+			self:unstructured(out, "unexpected relocated arm exit to " .. pc, b.term.pc)
+			return pc
+		end
 		local last = out[#out]
 		if not (last and (last.t == "break" or last.t == "continue" or last.t == "return")) then
 			local seq = self:breakSeq(pc, ctx)
@@ -10949,6 +11051,117 @@ function Structurer:exitsPast(from, to, e, ctx)
 		end
 	end
 	return false
+end
+
+-- A folded one-shot loop has no break/continue to print. One arm alone
+-- enters [x,t); the other ends in a choice between jumping to t and
+-- returning. Keep the tail in its owning arm and join at t (R082).
+function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
+	if ctx.brk or ctx.cont or not ch.inChain or ch.keepFt or x >= e then
+		return nil
+	end
+	local p = self.p
+	local ret = self:blockEndingAt(x)
+	if isJumpOnly(ret) and not self.reachable[ret] then
+		ret = self:blockEndingAt(ret.start)
+	end
+	if not (ret and self.reachable[ret] and ret.term and ret.term.op == OP.RETURN) then
+		return nil
+	end
+	local jump = self:blockEndingAt(ret.start)
+	local prefix = x ~= other and p.blockAt[ft]
+	local skip = x == other and ft or other
+	if not (isJumpOnly(jump) and self.reachable[jump] and jump.start > skip) then
+		return nil
+	end
+	local t = jumpTarget(jump.term)
+	if t <= x or t > e or not p.blockAt[t] or not p.blockAt[x] then
+		return nil
+	end
+
+	-- NEW7: a single nonempty then block jumps over the skip arm.
+	-- NEW7b: the chain itself branches to x; its fall-through may pass
+	-- through a bare jump and dead padding before the skip arm.
+	local route = p.blockAt[ch.ft]
+	if x ~= other then
+		if not (prefix and ft == ch.ft and prefix.endPc == other and prefix.term
+			and (prefix.term.op == OP.JUMP or prefix.term.op == OP.JUMPX) and jumpTarget(prefix.term) == x) then
+			return nil
+		end
+	elseif ft ~= ch.ft then
+		if not (isJumpOnly(route) and jumpTarget(route.term) == ft and ft >= route.endPc
+			and self:allUnreachable(route.endPc, ft)) then
+			return nil
+		end
+	end
+	if not route then
+		return nil
+	end
+	for _, pred in route.preds do
+		if self.reachable[pred] and not ch.inChain[pred.start] then
+			return nil
+		end
+	end
+
+	local owner
+	for _, pred in p.blockAt[x].preds do
+		if self.reachable[pred] then
+			if owner or (prefix and pred ~= prefix) or (not prefix and not ch.inChain[pred.start]) then
+				return nil
+			end
+			owner = pred
+		end
+	end
+	if not owner then
+		return nil
+	end
+	local pc = skip
+	while pc < t do
+		local bb = p.blockAt[pc]
+		local first, limit = pc < x and skip or x, pc < x and x or t
+		if not bb or bb.endPc > limit then
+			return nil
+		end
+		if self.reachable[bb] then
+			for _, pred in bb.preds do
+				if self.reachable[pred] and (pred.start < first or pred.start >= limit) then
+					if not ((pc == x and pred == owner) or (pc == skip and (ch.inChain[pred.start] or pred == route))) then
+						return nil
+					end
+				end
+			end
+			if bb ~= ret and #bb.succ == 0 then
+				return nil
+			end
+			for _, dest in bb.succ do
+				if dest.start ~= t and (dest.start <= pc or dest.start >= limit) then
+					return nil
+				end
+			end
+		end
+		pc = bb.endPc
+	end
+
+	-- Isolate all routing/copy marks until both closed subgraphs succeed.
+	-- Share the immutable graph, not the enclosing retry's mutable state.
+	local trial = setmetatable({ p = p, chunk = self.chunk, reachable = self.reachable, backSrc = self.backSrc,
+		endAt = self.endAt, errors = 0, dupBudget = self.dupBudget, singleExitRecovery = true, relocatedJoin = t }, Structurer)
+	local depth = ctx.depth or 0
+	local skipB = trial:range(skip, x, { depth = prefix and depth or depth + 1, follows = { [t] = true }, followsFor = x })
+	local tail = trial:range(x, t, { depth = prefix and depth + 1 or depth })
+	if trial.errors ~= 0 then
+		return nil
+	end
+	self.dupBudget = trial.dupBudget
+	local thenB, elseB = skipB, tail
+	if prefix then
+		thenB, elseB = table.clone(prefix.stmts), skipB
+		self:appendStmts(thenB, tail)
+	end
+	local s = ch.nodes[1].term.pc
+	table.insert(out, { t = "if", cond = cond, thenB = thenB, elseB = elseB, pc = s, s = s, m = t,
+		hoist = self:hoistInfo(s, t) })
+	return t
 end
 
 function Structurer:conditionalBody(out, b, e, ctx)
@@ -11132,6 +11345,8 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			end
 		end
 		local cond = self:chainCond(ch, ft)
+		local join = self.tailExitRecovery and self:oneShotTail(out, ch, ft, other, merge, e, ctx, cond)
+		if join then return join end
 		-- then-branch ending in a conditional jump past the else-region: duplicate the else part
 		if merge == other and lastI and COND_JUMPS[lastI.op] and lastI.pc + lastI.size == other and self.reachable[lastBlock] then
 			local x = jumpTarget(lastI)
@@ -12694,6 +12909,40 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
+-- Keep simple record chains together. Each matching template emits exactly
+-- one named field, with no padding, result markers or constructor retries.
+local function recordChain(self, e, fctx)
+	local names = {}
+	while e.t == "table" do
+		local keys, item = e.templateKeys, e.items[1]
+		if e.ntB or not keys or #keys ~= 1 or #e.items ~= 1 or item.positional
+			or item.k.t ~= "k" or item.k.kind ~= "string" or keys[1].v ~= item.k.v or not isIdent(item.k.v) then
+			return nil
+		end
+		table.insert(names, item.k.v)
+		e = item.v
+	end
+	if e.t ~= "vararg" and not (e.t == "reg" and not e.cqConst and fctx:lookup(e.r)) then
+		return nil
+	end
+	local value = self:expr(e, fctx, 0)
+	local parts, width = {}, 0
+	for n, name in names do
+		table.insert(parts, "{")
+		width += 1
+		local tail = if n == #names then #value + #names else 1
+		if n > 1 and width + #name + 3 + tail > 100 then
+			table.insert(parts, "\n" .. string.rep("\t", fctx.indent + 1))
+			width = 0
+		end
+		table.insert(parts, name .. " = ")
+		width += #name + 3
+	end
+	table.insert(parts, value)
+	table.insert(parts, string.rep("}", #names))
+	return table.concat(parts)
+end
+
 function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
@@ -12968,6 +13217,12 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		return s
 	elseif t == "table" then
+		if not self.specTable and #e.items == 1 and e.items[1].v.t == "table" and e.templateKeys then
+			local chain = recordChain(self, e, fctx)
+			if chain then
+				return chain
+			end
+		end
 		-- v16k perf_c1 (AY): a multi-line table rendered its items twice (at fctx.indent to find a newline, then a
 		-- reindented copy at fctx.indent + 1): 2^depth renders for nested constructors. Now the outermost table
 		-- re-enters under pcall with self.specTable set, and every table inside renders its items once, at
@@ -13850,7 +14105,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 				end
-				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
+				local incomplete = unsized and (captured[r] or (p.bufferedStores and p.bufferedStores[r])
+					or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
 				for m = n + 1, #flat do
 					local x = flat[m]
@@ -18070,6 +18326,7 @@ end
 local PROFILE = nil
 
 local function analyzeProto(chunk, p)
+	p.bufferedStores = nil
 	for _, i in p.code do
 		if i.unsupported then
 			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)
@@ -18265,6 +18522,7 @@ local function analyzeProto(chunk, p)
 		end
 	end
 	lap("defuse")
+	p.closureSites, p.hasUnusedHome = nil, nil
 	buildBlocks(chunk, p, leaders)
 	do
 		-- temporaries for rejoined constructors (block statements first, then the structured AST)
@@ -18370,6 +18628,9 @@ local function analyzeProto(chunk, p)
 	rejoinCtors(p.ast, p.nextTemp, p) -- v16k read2: share constructor ownership across passes (M/R2).
 	joinMultiAssign(p.ast, p)
 	p.structErrors = st.errors
+	if p.closureSites then
+		p.closureReachable = st.reachable
+	end
 	lap("structure")
 	-- v16j: value regions kept as statements because they assign a live debug local (tryValueRegion) can leave
 	-- control flow the structurer cannot express, which would print the state machine: analyze the function again
@@ -18611,6 +18872,70 @@ parseAuto = function(bytecode, options)
 	plain.detection = "plain"
 	return plain
 end end --[[v16k integ: close R3]]
+
+-- O2 can inline a chain of calls but leave a used copy at each depth limit.
+-- Printing both that copy and its unused definition doubles nested bodies.
+local function pruneUnusedHomes(chunk, options)
+	local refused = chunk.forceRefusals and chunk.forceRefusals.known
+	local printed, live, drop = { [chunk.main.id] = true }, {}, {}
+	local work = { chunk.main }
+	while #work > 0 do
+		local p = table.remove(work)
+		if p.failed or not p.closureSites then
+			continue
+		end
+		-- Dispatch emits even unreachable blocks, except on a structured retry.
+		local all = options.dispatchFallback ~= false and ((p.structErrors or 0) > 0
+			or (options.forceDispatch and not (refused and refused[p.id] ~= nil)))
+		for _, site in p.closureSites do
+			local block = p.blockOf[site.pc]
+			if block and (all or p.closureReachable[block]) then
+				local id = site.proto
+				if not site.home then
+					live[id] = true
+					local home = chunk.protoHome[id]
+					if home and chunk.protos[home].hasUnusedHome then
+						drop[home] = true
+					end
+				end
+				if not printed[id] and chunk.protos[id] then
+					printed[id] = true
+					table.insert(work, chunk.protos[id])
+				end
+			end
+		end
+	end
+	local function prune(list)
+		for n = #list, 1, -1 do
+			local s = list[n]
+			local v = s.t == "assign" and #s.targets == 1 and #s.values == 1 and s.values[1]
+			if v and v.unusedHome and live[v.proto] then
+				if v.keepBinding then
+					s.values[1] = K(nil, "nil")
+				else
+					table.remove(list, n)
+				end
+			else
+				if s.thenB then prune(s.thenB) end
+				if s.elseB then prune(s.elseB) end
+				if s.body then prune(s.body) end
+			end
+		end
+	end
+	for id in drop do
+		local p = chunk.protos[id]
+		if printed[id] and not p.failed then
+			prune(p.ast)
+			for _, b in p.blocks do
+				prune(b.stmts)
+				if b.dispatchLift then
+					prune(b.dispatchLift.stmts)
+				end
+			end
+		end
+	end
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -19134,6 +19459,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
+	end
+	if chunk.hasUnusedHome then
+		pruneUnusedHomes(chunk, options)
 	end
 	local printer = Printer.new(chunk, options)
 	printer.globals = collectGlobals(chunk)
