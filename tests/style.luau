@@ -1403,7 +1403,7 @@ print(SEED)
 
 --== DA01_found_case_forin_tail
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1419,7 +1419,7 @@ print(a)
 
 --== DA02_numeric_for_tail
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1435,7 +1435,7 @@ print(a)
 
 --== DA03_while_tail
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1455,7 +1455,7 @@ print(a)
 
 --== DA04_repeat_tail
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1475,7 +1475,7 @@ print(a)
 
 --== DA05_loop_not_adjacent
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1493,7 +1493,7 @@ print(#t, t[3])
 
 --== DA06_in_function_body
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1514,8 +1514,8 @@ print(g(3), g(20))
 
 --== DA07_two_swapped_in_chain
 --@ absent: state machine
---@ present: N(4) >= 
---@ present: N(2) > 
+--@ present: N(4) >=
+--@ present: N(2) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1531,7 +1531,7 @@ print(a)
 
 --== DA08_not_swapped_in_chain
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1547,8 +1547,8 @@ print(a)
 
 --== DA09_or_and_mix
 --@ absent: state machine
---@ present: N(2) > 
---@ present: N(3) >= 
+--@ present: N(2) >
+--@ present: N(3) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1564,7 +1564,7 @@ print(a)
 
 --== DA10_nested_if_in_else
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1584,9 +1584,9 @@ print(a)
 
 --== DA11_elseif_ladder
 --@ absent: state machine
---@ present: N(2) >= 
---@ present: N(7) >= 
---@ present: N(1) > 
+--@ present: N(2) >=
+--@ present: N(7) >=
+--@ present: N(1) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1606,7 +1606,7 @@ print(a)
 
 --== DA12_inside_loop_body
 --@ absent: state machine
---@ present: N(2) >= 
+--@ present: N(2) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1625,8 +1625,8 @@ print(s)
 --== DA13_value_context
 --@ absent: N(9) <=
 --@ absent: N(1) <
---@ present: N(2) >= 
---@ present: N(5) > 
+--@ present: N(2) >=
+--@ present: N(5) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1637,7 +1637,7 @@ print(b, c)
 
 --== DA14_if_assign_value_region
 --@ absent: N(9) <
---@ present: N(2) > 
+--@ present: N(2) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1651,8 +1651,8 @@ end
 print(x)
 
 --== DA15_while_condition
---@ absent: <= 
---@ present: N(5) >= 
+--@ absent: <=
+--@ present: N(5) >=
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1665,7 +1665,7 @@ print(i)
 
 --== DA16_repeat_until_condition
 --@ absent: N(3) <
---@ present: ) > 
+--@ present: ) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1678,7 +1678,7 @@ print(i)
 
 --== DA17_two_operand_and
 --@ absent: N(2) <
---@ present: N(5) > 
+--@ present: N(5) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1691,8 +1691,8 @@ print(a)
 
 --== DA18_return_value
 --@ absent: N(4) <
---@ present: ) >= 
---@ present: ) > 
+--@ present: ) >=
+--@ present: ) >
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1706,8 +1706,8 @@ print(g(3), g(4), g(5))
 -- DA: a constant evaluated before the other operand keeps its side (the Printer FLIP would load it after the call)
 --@ absent: >= 5
 --@ absent: > 3
---@ present: 5 <= 
---@ present: 3 < 
+--@ present: 5 <=
+--@ present: 3 <
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1898,7 +1898,7 @@ print(fib(10), connect(true), connect(false))
 
 --== DF_or_and_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1919,7 +1919,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_or_and_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1940,7 +1940,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF_or_not_and_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1961,7 +1961,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_or_not_and_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -1982,7 +1982,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF_not_or_and_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2003,7 +2003,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_not_or_and_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2024,7 +2024,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF_not_and_or_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2045,7 +2045,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_not_and_or_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2066,7 +2066,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF_or_and_or_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2087,7 +2087,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_or_and_or_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2108,7 +2108,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF_calls_or_and_if_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2129,7 +2129,7 @@ print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true
 
 --== DF_calls_or_and_in_loop_elseif
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.N(i)
 	return i
@@ -2150,7 +2150,7 @@ print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
 
 --== DF2_repeat_tail
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, y, c)
 	local r, n = "", 0
@@ -2169,7 +2169,7 @@ print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(
 
 --== DF2_forin_tail
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, y, c, list)
 	local r = ""
@@ -2190,7 +2190,7 @@ print(M.f(1, 2, true, { "a" }), M.f(2, 2, false, {}), M.f(2, 3, false, { "b", "c
 
 --== DF2_elseif_cond
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(n, x, y, c)
 	local r = 0
@@ -2210,7 +2210,7 @@ print(M.f(0, 1, 2, false), M.f(1, 1, 2, false), M.f(1, 2, 2, false), M.f(1, 2, 2
 
 --== DF2_or3_and
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, c, d, y)
 	local r = "e"
@@ -2228,7 +2228,7 @@ print(M.f(1, false, false, 2), M.f(2, true, false, 2), M.f(2, false, 1, 2), M.f(
 
 --== DF2_or_and_and
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, c, y, d)
 	local r = "e"
@@ -2392,7 +2392,7 @@ print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(
 
 --== DFR_calls_order
 
---@ absent: if if 
+--@ absent: if if
 local log = {}
 local function t(n, v) table.insert(log, n) return v end
 local function f(a, b, c)
@@ -2412,7 +2412,7 @@ end
 
 --== DFR_meta_lt_order
 
---@ absent: if if 
+--@ absent: if if
 local seen = {}
 local mt = { __lt = function(a, b) table.insert(seen, a.n .. "<" .. b.n) return a.n < b.n end }
 local function O(n) return setmetatable({ n = n }, mt) end
@@ -2430,7 +2430,7 @@ print(f(O(2), O(1), true, O(0)), table.concat(seen, ";"))
 
 --== DF2_nested_if
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(a, x, y, c)
 	local r = 0
@@ -2450,7 +2450,7 @@ print(M.f(true, 1, 2, false), M.f(true, 2, 2, false), M.f(false, 1, 2, true), M.
 
 --== DF2_while_cond
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(n, m, c)
 	local k = 0
@@ -2465,7 +2465,7 @@ print(M.f(0, 0, false), M.f(5, 0, true), M.f(5, 0, false), M.f(0, 9, true), M.f(
 
 --== DF2_until_cond
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(n, m, c)
 	repeat
@@ -2478,7 +2478,7 @@ print(M.f(0, 0, false), M.f(0, 0, true), M.f(5, -3, false), M.f(0, 5, nil))
 
 --== DF2_not_paren_or_and
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, y, c)
 	local r = "e"
@@ -2494,7 +2494,7 @@ print(M.f(1, 2, false), M.f(2, 2, false), M.f(2, 2, true), M.f(2, 3, nil))
 
 --== DF2_or_and_not
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, c, d)
 	local r = "e"
@@ -2510,7 +2510,7 @@ print(M.f(1, false, false), M.f(2, true, false), M.f(2, false, false), M.f(1, tr
 
 --== DF2_and_or_else_loop
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(x, c, y)
 	local r = "e"
@@ -2528,7 +2528,7 @@ print(M.f(1, true, 3), M.f(1, false, 3), M.f(2, true, 3), M.f(2, nil, 2), M.f(1,
 
 --== DF2_ands_ors
 
---@ absent: if if 
+--@ absent: if if
 local M = setmetatable({}, nil)
 function M.f(a, b, c, d)
 	local r = "e"
@@ -2604,7 +2604,7 @@ end
 
 --== DFR_nan_not_or_and
 
---@ absent: if if 
+--@ absent: if if
 local function f(x, y, c, z)
 	local r = "e"
 	if (not (x < y) or c) and z ~= 3 then
