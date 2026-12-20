@@ -312,7 +312,9 @@ Use repository paths or `REF:PATH` for the base and space-separated candidates.
 `families` accepts `all` (four shards), comma-separated names from `FAMILIES`
 in `tests/scale_r3.py`, or `screen` (one measurement job, reduced caps).
 For example, `gh workflow run scale.yml -f families=screen` runs a quick
-check, not a promotion gate. Changes to the benchmark or its workflow run
+check, not a promotion gate. Non-draft PRs changing `src/` also run this
+informational screen against the PR base in `ci.yml`, with a five-minute
+job limit. Changes to the benchmark or its workflow run
 the full comparison on PRs without publishing. Dispatches append the report
 to `SCALING.md` on `speed-results`, including failing comparisons.
 

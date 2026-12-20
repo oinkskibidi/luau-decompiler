@@ -124,9 +124,9 @@ FAMILIES = {
     "du": Family(lambda n: "print(#{function() end})", 2048, 32768, 48),
     "dn": Family(dn, 4, 32, 41),
     "dq": Family(lambda n: 'local s = "' + "ab" * (n // 2) + '"\nprint(#s, string.sub(s, 1, 3))', 4000, 64000, 44),
-    "ds": Family(lambda n: folded(n, "do"), 250, 8000, 46),
+    "ds": Family(lambda n: folded(n, "do"), 250, 32000, 46),
     "dv": Family(dv, 32, 512, 49),
-    "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 16384),
+    "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 32768),
     "locals": Family(stress.do_blocks, 128, 4096),
     "nested_if": Family(stress.source_nesting_locals, 12, 192),
     "elseif": Family(stress.elseif_chain, 50, 800),
@@ -135,12 +135,12 @@ FAMILIES = {
     "closures": Family(stress.many_closures, 64, 2048),
     "nested_functions": Family(lambda n: "return function()\n" * n + "return 1\n" + "end\n" * n, 8, 128),
     "guards": Family(lambda n: stress.guards_plain("while", n), 125, 2000),
-    "line": Family(lambda n: "local x = ...; return x" + " + x" * n, 50, 800),
+    "line": Family(lambda n: "local x = ...; return x" + " + x" * n, 25, 200),
     "functions": Family(lambda n: "local t = {}\n" + "".join(
         f"function t.f{i}(x) return x + {i} end\n" for i in range(n)) + "return t", 128, 4096),
-    "constants": Family(lambda n: "".join(f"print('constant{i}')\n" for i in range(n)), 256, 16384),
+    "constants": Family(lambda n: "".join(f"print('constant{i}')\n" for i in range(n)), 256, 65536),
     "expression": Family(lambda n: "return " + "f(" * n + "x" + ")" * n, 12, 192),
-    **{kind: Family(lambda n, k=kind: table(n, k), 256, 16384) for kind in ("array", "hash", "mixed")},
+    **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536) for kind in ("array", "hash", "mixed")},
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
