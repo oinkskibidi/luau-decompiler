@@ -148,7 +148,10 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    from scale_r3 import table, compile_src
+    import hashlib
+    corpus = [compile_src(table(65536, "hash"), o, g) for o, g in ((1, 2), (2, 0))]
+    digest = hashlib.sha256(b"".join(corpus)).hexdigest()
     print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
           f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
     sources = [args.base.read_text()]
@@ -156,6 +159,8 @@ def main():
         sources.extend([sources[0], args.candidate.read_text()])
     for wrapped in (False, True):
         profile(sources, corpus, args.reps, wrapped)
+    print("Array control")
+    profile(sources, [compile_src(table(65536, "array"), o, g) for o, g in ((1, 2), (2, 0))], args.reps, False)
 
 
 if __name__ == "__main__":
