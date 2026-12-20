@@ -1,0 +1,8 @@
+tests/all.luau
+tests/gate_*/
+tests/log_*
+tests/tier_*/
+__pycache__/
+*.pyc
+.scratch/
+.DS_Store

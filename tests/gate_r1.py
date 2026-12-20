@@ -1,0 +1,243 @@
+"""gate_r1.py BUILD TAG [--fuzz1 S0:N] [--fuzz2 S0:N] [--fuzz3b S0:N] [--fuzz3a2 S0:N] [--chunk N] [--jobs N] [--no-robust] [--fb]
+Full correctness gate, parts run in parallel (correctness only -- never benchmark while this runs):
+  suite   harness_r3 BUILD all.luau normal forced roblox       (all.luau rebuilt from hand_r1+hand_r2+regress)
+  seeds   seeds_r1 BUILD <38 historical fuzz_r1 seeds> --modes normal,forced
+  fuzz1   fuzz_r1 BUILD in chunks, modes normal forced roblox
+  fuzz2   fuzz_r2 BUILD in chunks, modes normal forced roblox
+  robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
+  style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
+  stress  stress_r1 BUILD --modes normal,roblox (programs near Luau's local / nesting limits)
+  fbcount fallback count over all.luau (must be 0) [+ the fuzz1 range with --fb] (normal mode)
+  --speed REF1,REF2  after everything else: speedtest_r1 REF1 REF2 BUILD (interleaved timing; log_speed_<TAG>.txt)
+Raw logs: gate_<TAG>/<part>.txt (pluau's 'Lua VM is being closed' noise removed). Summary: log_gate_<TAG>.txt.
+Verdict PASS only if every part printed '# COMPLETE' and there is no FAIL line other than 'badtest' (the original
+program itself fails to run, e.g. a non-terminating generated program); badtests are listed separately."""
+import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
+from pathlib import Path
+
+SEEDS = "5 26 62 65 67 74 78 93 96 125 142 147 162 194 200 203 208 226 234 297 300 329 422 425 436 469 486 496 597 " \
+        "832 1045 1215 1242 1427 1462 1529 1566 2361".split()
+
+def positive(value):
+    if int(value) < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return int(value)
+
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("build")
+parser.add_argument("tag")
+for name, default in (("fuzz1", "5000:300"), ("fuzz2", "350:200"), ("fuzz3b", "0"), ("fuzz3a2", "0")):
+    parser.add_argument("--" + name, default=default, metavar="S0:N")
+for name, default in (("chunk", 100), ("jobs", 9), ("suite-shards", 1), ("robust-shards", 6), ("groups", 1)):
+    parser.add_argument("--" + name, type=positive, default=default)
+parser.add_argument("--robust-subset", type=int)
+parser.add_argument("--no-robust", action="store_true")
+parser.add_argument("--fb", action="store_true")
+parser.add_argument("--speed", default="")
+parser.add_argument("--frozen", type=Path)
+parser.add_argument("--skip", default="")
+parser.add_argument("--fixed", action="store_true")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--list-parts", action="store_true")
+mode.add_argument("--only")
+mode.add_argument("--summarize", action="store_true")
+args = parser.parse_args()
+if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.tag):
+    parser.error("tag must contain only letters, digits, dots, underscores or hyphens")
+if args.robust_subset is not None and not 0 <= args.robust_subset <= args.robust_shards:
+    parser.error("--robust-subset must be between 0 and --robust-shards")
+f1, f2, f3b, f3a2 = args.fuzz1, args.fuzz2, args.fuzz3b, args.fuzz3a2
+build, tag = os.path.abspath(args.build), args.tag
+source = args.frozen.resolve() if args.frozen else Path(".")
+os.chdir(Path(__file__).resolve().parent)
+py = sys.executable
+logdir = Path(f"gate_{tag}")
+suite = logdir / "all.luau" if args.frozen else Path("all.luau")
+parts = {}
+weights = {}
+skip = {name.strip() for name in args.skip.split(",") if name.strip()}
+
+
+def add(name, weight, *cmd):
+    if name in skip:
+        skip.remove(name)
+        return
+    parts[name] = [py, *map(str, cmd)]
+    weights[name] = weight
+
+
+def seed_range(spec):
+    if spec == "0":
+        return 0, 0
+    if not re.fullmatch(r"\d+:\d+", spec):
+        parser.error(f"expected S0:N or 0, got {spec!r}")
+    return tuple(map(int, spec.split(":")))
+
+
+nsh = args.robust_shards
+no_robust = args.no_robust or args.robust_subset == 0
+if not no_robust:
+    for k in range(args.robust_subset or nsh):
+        add(f"robust_{k}", 5000 / nsh, "memwatch_r1.py", "2500", py, "robust_r2.py", build, suite,
+            "--shard", f"{k}/{nsh}")
+for k in range(args.suite_shards):
+    shard = ["--shard", f"{k}/{args.suite_shards}"] if args.suite_shards > 1 else []
+    add(f"suite_{k}" if shard else "suite", 500 / args.suite_shards, "harness_r3.py", build, suite,
+        "normal", "forced", "roblox", *shard)
+add("seeds", 40, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
+for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", f3b, 650), ("fuzz_r3a2", f3a2, 360)):
+    start, count = seed_range(spec)
+    for a in range(start, start + count, args.chunk):
+        size = min(args.chunk, start + count - a)
+        add(f"{gen}_{a}", cost * size / 100, f"{gen}.py", build, a, size, "normal", "forced", "roblox")
+if (source / "style.luau").exists():
+    add("style", 5, "style_r1.py", build, source / "style.luau")
+add("stress", 670, "stress_r1.py", build, "--modes", "normal,roblox")
+s0, n = seed_range(f1) if args.fb else (0, 0)
+add("fbcount", 550 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
+if skip:
+    print(f"warning: --skip names not defined: {', '.join(sorted(skip))}", file=sys.stderr)
+if not parts:
+    parser.error("no parts selected")
+if args.list_parts:
+    groups = [[] for _ in range(min(args.groups, len(parts)))]
+    loads = [0] * len(groups)
+    for name in sorted(parts, key=weights.get, reverse=True):
+        i = loads.index(min(loads))
+        groups[i].append(name)
+        loads[i] += weights[name]
+    print(json.dumps({"parts": [{"name": name, "weight": weights[name]} for name in parts],
+                      "groups": [{"id": i, "parts": ",".join(group)} for i, group in enumerate(groups)]}))
+    sys.exit(0)
+
+selected = list(parts) if args.only is None else list(dict.fromkeys(args.only.split(",")))
+for name in selected:
+    if name not in parts:
+        parser.error(f"unknown part: {name!r}")
+if not args.summarize:
+    if not args.only and logdir.exists():
+        shutil.rmtree(logdir)
+    logdir.mkdir(exist_ok=True)
+    if args.only:
+        for name in selected:
+            for suffix in (".txt", ".meta.json"):
+                (logdir / (name + suffix)).unlink(missing_ok=True)
+
+build_sha = hashlib.sha256(Path(build).read_bytes()).hexdigest()
+suite_text = "".join((source / f).read_text() for f in ("hand_r1.luau", "hand_r2.luau", "regress.luau"))
+ncases = len(re.findall(r"^--== ", suite_text, flags=re.M))
+if not args.summarize:
+    # Other gates may be reading the live suite.
+    tmp = suite.with_suffix(f".luau.tmp{os.getpid()}")
+    tmp.write_text(suite_text)
+    tmp.replace(suite)
+
+
+# Different runners can check out identical inputs in different directories.
+normalized = {py: "<python>", build: "<build>",
+              str(suite): "suite:" + hashlib.sha256(suite_text.encode()).hexdigest()}
+if "style" in parts:
+    style = source / "style.luau"
+    normalized[str(style)] = "style:" + hashlib.sha256(style.read_bytes()).hexdigest()
+
+
+def fingerprint(cmd):
+    canonical = [normalized.get(arg, arg) for arg in cmd]
+    return hashlib.sha256(json.dumps(canonical).encode()).hexdigest()
+
+
+def run(name):
+    cmd = parts[name]
+    t0 = time.time()
+    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    text = "\n".join(l for l in (p.stdout + p.stderr).splitlines() if l.strip() != "Lua VM is being closed")
+    (logdir / f"{name}.txt").write_text(text + "\n")
+    seconds = time.time() - t0
+    if args.only:
+        meta = {"rc": p.returncode, "seconds": seconds, "cmd": cmd,
+                "build_sha256": build_sha, "fingerprint": fingerprint(cmd)}
+        (logdir / f"{name}.meta.json").write_text(json.dumps(meta))
+        print(f"{name} rc={p.returncode} {seconds:.1f}s", flush=True)
+    return name, p.returncode, seconds, text
+
+
+def read_result(name):
+    try:
+        text = (logdir / f"{name}.txt").read_text()
+        meta = json.loads((logdir / f"{name}.meta.json").read_text())
+        if not isinstance(meta, dict) or meta.get("build_sha256") != build_sha:
+            return name, 1, 0, f"FAIL stale {name}: build sha256 differs"
+        if meta.get("fingerprint") != fingerprint(parts[name]):
+            return name, 1, 0, f"FAIL stale {name}: command or suite differs"
+        return name, int(meta["rc"]), float(meta["seconds"]), text
+    except FileNotFoundError as e:
+        return name, 1, 0, f"FAIL missing {e.filename}"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return name, 1, 0, f"FAIL invalid result: {e}"
+
+
+t0 = time.time()
+if args.summarize:
+    results = [read_result(name) for name in parts]
+else:
+    if args.fixed:
+        with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(run, selected))
+        peak = min(args.jobs, len(selected))
+    else:
+        import resources_r1
+        log = None if args.only else lambda m: print("# " + m, flush=True)
+        results = resources_r1.run_adaptive(selected, run, max_jobs=args.jobs, log=log)
+        peak = resources_r1.run_adaptive.peak
+    if args.only:
+        sys.exit(0 if len(results) == len(selected) else 1)
+    print(f"# peak parallel parts: {peak}", flush=True)
+    by_name = {result[0]: result for result in results}
+    results = [by_name.get(name, (name, 1, 0, "FAIL missing worker result")) for name in parts]
+summary = [f"# gate_r1 build={os.path.basename(build)} sha256={build_sha} "
+           f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} robust={not no_robust} python={sys.version.split()[0]}"]
+ok = True
+badtests = []
+def judge(name, rc, dt, text):
+    complete = "# COMPLETE" in text
+    fails = [l for l in text.splitlines() if l.startswith("FAIL") or "TRUNC ACCEPTED" in l or "NONSTRING" in l
+             or l.startswith("BADTEST") or "MEMWATCH: killed" in l]
+    real = [l for l in fails if "badtest" not in l and not l.startswith("BADTEST")]
+    badtests.extend(l for l in fails if l not in real)
+    keep = [l for l in text.splitlines() if l.startswith(("SUMMARY", "still failing", "chunks=", "corruptions=", "#  MEM",
+                                                           "# MEMWATCH")) or "decompilations use the state machine" in l]
+    if name == "seeds":
+        m = re.search(r"still failing: (\[.*\])", text)
+        if not m or m.group(1) != "[]":
+            real.append("seeds still failing: " + (m.group(1) if m else "?"))
+    if name == "fbcount":
+        m = re.search(r"tests: (\d+) of", text)
+        if not m or m.group(1) != "0":
+            real.append("fbcount: suite tests use the state machine: " + (m.group(1) if m else "?"))
+    if name.startswith("robust"):
+        m = re.search(r"accepted_truncations=(\d+).*\n.*nonstring_errors=(\d+)", text)
+        if not m or m.group(1) != "0" or m.group(2) != "0":
+            real.append("robust: accepted truncations / nonstring errors / missing summary")
+    status = "OK " if complete and not real and rc == 0 else "BAD"
+    summary.append(f"{status} {name:14s} rc={rc} {dt:6.0f}s complete={complete} real_fails={len(real)} | " + " | ".join(keep))
+    summary.extend("      " + l[:220] for l in real[:30])
+    return status == "OK "
+
+
+for result in results:
+    ok = judge(*result) and ok
+if badtests:
+    summary.append(f"badtests (original program does not run; not decompiler failures): {len(badtests)}")
+    summary += ["      " + l[:160] for l in sorted(set(badtests))[:20]]
+summary.append(f"VERDICT {'PASS' if ok else 'FAIL'}  wall {time.time() - t0:.0f}s")
+if args.speed and not args.summarize:
+    refs = [os.path.abspath(b) for b in args.speed.split(",") if b]
+    sp = subprocess.run([py, "speedtest_r1.py"] + refs + [build, "--rounds", "5", "--tests", str(suite)], capture_output=True, text=True, errors="replace")
+    stext = "\n".join(l for l in (sp.stdout + sp.stderr).splitlines() if l.strip() != "Lua VM is being closed")
+    open(f"log_speed_{tag}.txt", "w").write(stext + "\n")
+    summary += [l for l in stext.splitlines() if l.startswith(("SPEED", "# speedtest"))]
+summary.append("# COMPLETE")
+open(f"log_gate_{tag}.txt", "w").write("\n".join(summary) + "\n")
+print("\n".join(summary))
+sys.exit(0 if ok else 1)

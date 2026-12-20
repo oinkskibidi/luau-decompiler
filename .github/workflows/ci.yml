@@ -1,0 +1,25 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    uses: ./.github/workflows/gate.yml
+    with:
+      build: builds/LuauDecompiler_v16k_wip.luau
+      tag: pr
+      suite_shards: '8'
+      fuzz1: '5000:200'
+      fuzz2: '350:100'
+      robust_shards: '24'
+      robust_subset: '4'
+      groups: '6'

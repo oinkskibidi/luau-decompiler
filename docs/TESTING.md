@@ -1,0 +1,143 @@
+# Testing the decompiler
+
+Use Python 3.12 with `python -m pip install -r requirements.txt` from the
+repository root. Unless marked **root**, run the commands below from `tests/`.
+
+## Running a gate
+
+```sh
+cd tests
+python gate_r1.py ../builds/LuauDecompiler_v16k_wip.luau local --jobs 2
+```
+
+The general form is `python gate_r1.py ../builds/X.luau TAG`. The live gate
+assembles `all.luau` from `hand_r1.luau`, `hand_r2.luau` and `regress.luau`.
+For a standalone tool, create it with `cat hand_r1.luau hand_r2.luau regress.luau > all.luau`.
+`--frozen frozen/v16j3_suite` instead assembles `gate_TAG/all.luau` and uses
+that directory's source snapshot for style, leaving the live suite untouched.
+See [the historical v16j command](../builds/BUILDS.md) for all four seed ranges.
+
+The default local gate runs up to nine parts adaptively (`--jobs N` sets
+the ceiling). `--fixed` uses a fixed pool instead. The suite runs as one part
+unless split with `--suite-shards N`. Robustness runs in six shards by default.
+`--robust-shards N --robust-subset K` runs only shards 0 through K−1 of N;
+`--no-robust` omits them. `--skip stress,style` omits named parts. Use
+`--chunk N` for fuzz chunk size (default 100) and `--fb` to count fuzz_r1
+fallbacks as well as suite fallbacks. Reduced runs do not qualify for promotion.
+
+For distributed runs, choose a fresh tag. A normal run **deletes** the
+matching `gate_TAG/` directory before rebuilding the suite. Each `--only`
+invocation first removes the logs and metadata of its selected parts.
+Keep the build, suite and part
+options identical throughout:
+
+1. `--list-parts --groups G` prints JSON names, estimated seconds and up to
+   G comma-separated groups. The heaviest remaining part goes to the lightest
+   group. Estimates are for scheduling, not benchmark results.
+2. Run `--only PARTS --fixed --jobs 4` once per group on separate runners.
+   Collect `gate_TAG/*.txt` and `gate_TAG/*.meta.json` in one directory.
+   Workers report completion, not the verdict. A completed child with a
+   nonzero exit is judged by the verdict. A worker launch or gate error fails
+   the job; an unknown name exits 2.
+3. Run `--summarize` to judge the collected files without executing tests.
+   The normal gate and this command both write `log_gate_TAG.txt` and return
+   0 for PASS or 1 for FAIL. Missing files, stale build hashes or normalized
+   command fingerprints, nonzero part exits, incomplete logs
+   and real failures fail the gate. Original programs that cannot run
+   (`badtest`) are reported separately. Historical seeds must have no remaining
+   failures, the suite must have zero fallbacks and robustness must have no
+   accepted truncations or non-string errors.
+
+## GitHub Actions
+
+Run **Correctness gate** (`gate.yml`) manually or call it as a reusable
+workflow. All paths here are relative to the repository root.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `build` | `builds/LuauDecompiler_v16k_wip.luau` | Single module to test |
+| `tag` | `ci` | Log and artifact identifier |
+| `frozen` | empty | Live suite, or a directory such as `tests/frozen/v16j3_suite` |
+| `fuzz1`, `fuzz2` | `5000:300`, `350:200` | Start seed and count; `0` disables a generator |
+| `fuzz3b`, `fuzz3a2` | `0`, `0` | Same syntax for the harder generators |
+| `suite_shards`, `robust_shards` | `8`, `24` | Total partitions for each suite |
+| `robust_subset` | empty | How many initial robustness shards to include; empty means all |
+| `robust` | `true` | Boolean; all other inputs are strings |
+| `skip` | empty | Comma-separated part names to omit |
+| `groups` | `10` | Maximum groups; at most ten runners simultaneously |
+
+Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
+job merges groups, publishes the summary and uploads the log even on failure.
+`ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
+runs per ref. Its `pr` profile uses six groups, eight suite shards, fuzz
+`5000:200` and `350:100`, and the first four of 24 robustness shards.
+
+Run **Speed comparison** (`speed.yml`) separately. Supply space-separated
+`builds` paths, reference first, and `rounds` (default 9). One process rotates
+the order on a single runner, reporting minimum and median CPU times and ratios
+to the reference in the step summary and `speed` artifact. The local sample
+`result.txt` is optional; without it, only the generated corpus is timed.
+Never benchmark alongside other work.
+
+## Permanent cases
+
+Reduce a failing program, then append an independently runnable section to
+`regress.luau` with a unique name and a comment explaining the bug. Use
+deterministic prints or returns to expose the difference. For example:
+
+```luau
+--== RNNN_capture_after_store
+-- A closure must see the later store, not a copy of the original value.
+local x = 1
+local function read() return x end
+x = 2
+return read()
+```
+
+Run `python harness_r3.py BUILD regress.luau normal forced roblox --filter RNNN`.
+The harness compares printed output, returns and normalized errors in fresh
+VMs for each O0–2 × g0–2 pair. Forced mode uses `forceDispatch`; Roblox mode
+re-encodes opcodes and adds 24 trailing bytes, checking the listing against
+plain output as well as behaviour. Use separate `style.luau` sections with
+`--@ present:` or `--@ absent:` assertions for source-shape requirements.
+
+## Tool reference
+
+Prefix each invocation with `python`. `BUILD`, `A`, `B`, `REF` are build
+paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
+`S N` means first seed and count; `MODES` means space-separated mode names.
+
+| Invocation | Purpose |
+| --- | --- |
+| `decompile_r1.py BUILD INPUT [OUTPUT] [--opts 'header=false']` | Decompile one binary and check compilation. |
+| `gate_r1.py BUILD TAG [--jobs N]` | Run and judge the correctness gate. |
+| `tier_r1.py BUILD TIER [--ref REF]` | Escalate through smoke, quick, merge and gate; compare optimizations with a reference. |
+| `harness_r3.py BUILD TESTS MODES [--shard K/N]` | Differential execution oracle. |
+| `fuzz_r1.py BUILD S N MODES` | Closures, loops, sparse tables and multiple returns. |
+| `fuzz_r2.py BUILD S N MODES` | Metatables, swaps, coroutines, protected calls and iterators. |
+| `fuzz_r3a.py BUILD S N MODES` | Control flow, joins, lifetime and register pressure. |
+| `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
+| `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
+| `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
+| `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
+| `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |
+| `memwatch_r1.py 2500 python robust_r2.py BUILD TESTS` | Monitor child RSS in MB and stop over-limit runs. |
+| `resources_r1.py [MAX_JOBS]` | Show adaptive parallelism from CPU, memory and thermal data; `DECOMPILER_QUIET_FILE` overrides `tests/.quiet`. |
+| `style_r1.py BUILD style.luau [--show NAME]` | Check text assertions and behaviour in normal mode. |
+| `stress_r1.py BUILD --modes normal,roblox` | Exercise local-variable and nesting limits. |
+| `readability_r1.py A B --gen fuzz_r2 --seeds 0:10` | Compare readability symptoms on generated programs. |
+| `equiv_r2.py REF BUILD TESTS --fuzz N --malformed N` | Require identical output across an optimization, including malformed cases. |
+| `same_output_r1.py A B TESTS [--forced]` | Compare decompiled text for nine configurations. |
+| `fbcount_r2.py BUILD S N --tests TESTS --gen fuzz_r1` | Count state-machine fallbacks separately for suite and generator. |
+| `tests/fbcount.py BUILD S N` (**root**) | Legacy combined count using `tests/all.luau` and fuzz_r1. |
+| `tests/fbwhy.py BUILD S N` (**root**) | Group fallback reasons for `tests/all.luau` and fuzz_r1. |
+| `fbwhy2.py BUILD S N` | Group fallback reasons for fuzz_r2. |
+| `reduce_r2.py BUILD SRC O g [mode]` | Minimize a behaviour failure by deleting lines and simplifying blocks. |
+| `reduce_r3.py BUILD SRC O g MODE N` | Minimize while preserving the first N prelude lines. |
+| `reduce_fb.py BUILD SRC O g` | Minimize a runnable fallback case. |
+| `reduce_fb2.py BUILD SRC O g` | Alternative fallback reducer. |
+| `speedtest_r1.py A B --rounds 9 --tests TESTS` | Interleaved timing in one process. |
+| `bench_r2.py A B 5 TESTS` | Alternating warmed-up A/B timing. Specify TESTS explicitly. |
+| `speed_r1.py BUILD [--reps N]` | Time growing program families and check recompilation. |
+| `scale_r2.py BUILD [kmax]` | Measure scaling on a growing synthetic program. |
+| `tests/prof_r3.py BUILD [--reps N]` (**root**) | Phase and exclusive hotspot profiler. Legacy input: first copy `tests/all.luau` to `tests/all_r13.luau` locally; remove that copy afterwards. |

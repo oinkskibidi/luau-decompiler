@@ -1,0 +1,46 @@
+name: Speed comparison
+on:
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: Space-separated build paths relative to the repository root, reference first
+        type: string
+        default: builds/LuauDecompiler_v15d_verified.luau builds/LuauDecompiler_v16k_wip.luau
+      rounds:
+        description: Interleaved rounds
+        type: string
+        default: '9'
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Time all builds in one process
+        working-directory: tests
+        shell: bash
+        env:
+          BUILDS: ${{ inputs.builds }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          read -ra builds <<< "$BUILDS"
+          [[ ${#builds[@]} -gt 0 && "$ROUNDS" =~ ^[1-9][0-9]*$ ]]
+          cat hand_r1.luau hand_r2.luau regress.luau > all.luau
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python speedtest_r1.py "${builds[@]/#/../}" --rounds "$ROUNDS" | tee -a log_speed.txt "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed
+          path: tests/log_speed.txt
+          overwrite: true

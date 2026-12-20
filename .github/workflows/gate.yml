@@ -1,0 +1,178 @@
+name: Correctness gate
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Repository-relative build path
+        type: string
+        default: builds/LuauDecompiler_v16k_wip.luau
+      tag:
+        description: Log and artifact tag
+        type: string
+        default: ci
+      frozen:
+        description: Repository-relative suite directory (empty for live)
+        type: string
+        default: ''
+      fuzz1:
+        description: 'fuzz_r1 start:count or 0'
+        type: string
+        default: '5000:300'
+      fuzz2:
+        description: 'fuzz_r2 start:count or 0'
+        type: string
+        default: '350:200'
+      fuzz3b:
+        description: 'fuzz_r3b start:count or 0'
+        type: string
+        default: '0'
+      fuzz3a2:
+        description: 'fuzz_r3a2 start:count or 0'
+        type: string
+        default: '0'
+      suite_shards:
+        description: Suite shards
+        type: string
+        default: '8'
+      robust_shards:
+        description: Total robustness shards
+        type: string
+        default: '24'
+      robust_subset:
+        description: First K robustness shards (empty for all)
+        type: string
+        default: ''
+      robust:
+        description: Include robustness checks
+        type: boolean
+        default: true
+      skip:
+        description: Comma-separated part names to omit
+        type: string
+        default: ''
+      groups:
+        description: Maximum number of runner groups
+        type: string
+        default: '10'
+  workflow_call:
+    inputs:
+      build: {type: string, default: builds/LuauDecompiler_v16k_wip.luau}
+      tag: {type: string, default: ci}
+      frozen: {type: string, default: ''}
+      fuzz1: {type: string, default: '5000:300'}
+      fuzz2: {type: string, default: '350:200'}
+      fuzz3b: {type: string, default: '0'}
+      fuzz3a2: {type: string, default: '0'}
+      suite_shards: {type: string, default: '8'}
+      robust_shards: {type: string, default: '24'}
+      robust_subset: {type: string, default: ''}
+      robust: {type: boolean, default: true}
+      skip: {type: string, default: ''}
+      groups: {type: string, default: '10'}
+
+permissions:
+  contents: read
+
+env:
+  BUILD: ${{ inputs.build }}
+  TAG: ${{ inputs.tag }}
+  FROZEN: ${{ inputs.frozen }}
+  FUZZ1: ${{ inputs.fuzz1 }}
+  FUZZ2: ${{ inputs.fuzz2 }}
+  FUZZ3B: ${{ inputs.fuzz3b }}
+  FUZZ3A2: ${{ inputs.fuzz3a2 }}
+  SUITE_SHARDS: ${{ inputs.suite_shards }}
+  ROBUST_SHARDS: ${{ inputs.robust_shards }}
+  ROBUST_SUBSET: ${{ inputs.robust_subset }}
+  ROBUST: ${{ inputs.robust }}
+  SKIP: ${{ inputs.skip }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.partition.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - id: partition
+        env:
+          GROUP_COUNT: ${{ inputs.groups }}
+        shell: bash
+        run: |
+          groups=$(bash .github/gate.sh --list-parts --groups "$GROUP_COUNT" | jq -ce '.groups')
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - env:
+          PARTS: ${{ matrix.parts }}
+        run: bash .github/gate.sh --only "$PARTS" --jobs 4 --fixed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-${{ inputs.tag }}-g${{ matrix.id }}
+          path: tests/gate_${{ inputs.tag }}/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  verdict:
+    needs: [plan, run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gate-${{ inputs.tag }}-*
+          merge-multiple: true
+          path: tests/gate_${{ inputs.tag }}/
+      - name: Judge all expected parts
+        if: always()
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          RUN_RESULT: ${{ needs.run.result }}
+        shell: bash
+        run: |
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          rc=0
+          bash .github/gate.sh --summarize | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PLAN_RESULT" != success || "$RUN_RESULT" != success ]]; then
+            echo "Gate infrastructure failed: plan=$PLAN_RESULT run=$RUN_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log_gate_${{ inputs.tag }}
+          path: tests/log_gate_${{ inputs.tag }}.txt
+          if-no-files-found: error
+          overwrite: true
