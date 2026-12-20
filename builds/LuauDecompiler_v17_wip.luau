@@ -13378,6 +13378,34 @@ do
 	local function fixfNumber(r)
 		return fixfAny(r.N, r["*"])
 	end
+	-- Fold maps are read-only once returned. Only the conditions they contain are resolved later.
+	local FIXF_NONE = {}
+	local FIXF_NUM = { N = FIXF_ALWAYS }
+	local FIXF_LITERAL = {
+		number = FIXF_NUM, integer = FIXF_NUM, string = { S = FIXF_ALWAYS },
+		vector = { V = FIXF_ALWAYS }, ["nil"] = { L = FIXF_ALWAYS },
+	}
+	local FIXF_TRUE, FIXF_FALSE = { T = FIXF_ALWAYS }, { F = FIXF_ALWAYS }
+	local function literalFolds(e)
+		if e.kind == "boolean" then
+			return e.v and FIXF_TRUE or FIXF_FALSE
+		end
+		return FIXF_LITERAL[e.kind] or FIXF_NONE
+	end
+	local function localFolds(v)
+		if not v or not v.fixfFolds then
+			return FIXF_NONE
+		end
+		if not v.fixfUse then
+			-- All uses of this binding require the same never-written condition, including captured uses.
+			local w, use = { w = v }, {}
+			for k, c in v.fixfFolds do
+				use[k] = fixfAll(w, c)
+			end
+			v.fixfUse = use
+		end
+		return v.fixfUse
+	end
 	-- v16k fix-f: the constants Luau -O2 may fold printed expression e into (Compiler/ConstantFolding.cpp analyze, with
 	-- builtin folding), as a table kind -> condition (review R6): kinds "N" number, "S" string, "V" vector, "B" boolean,
 	-- "T" true, "F" false, "L" nil, "*" a constant of some kind; the condition (see FIXF_ALWAYS) names the locals that
@@ -13389,35 +13417,14 @@ do
 	-- of inlined calls and the variable of an unrolled numeric `for` (fixfFolds set by Printer:closure / the `fornum`
 	-- statement; review R5)
 	local function fixfFold(e, fctx)
-		local r = {}
 		local t = e.t
 		if t == "k" then
-			local kind = e.kind
-			if kind == "number" or kind == "integer" then
-				r.N = FIXF_ALWAYS
-			elseif kind == "string" then
-				r.S = FIXF_ALWAYS
-			elseif kind == "vector" then
-				r.V = FIXF_ALWAYS
-			elseif kind == "boolean" then
-				r[e.v and "T" or "F"] = FIXF_ALWAYS
-			elseif kind == "nil" then
-				r.L = FIXF_ALWAYS
-			end
+			return literalFolds(e)
 		elseif t == "reg" or t == "upval" then
-			local v = fixfVar(e, fctx)
-			if v and v.fixfFolds then
-				-- the local's alternatives, each also requiring the local itself to be never written (nodes shared by
-				-- every use)
-				v.fixfW = v.fixfW or { w = v }
-				v.fixfUse = v.fixfUse or {}
-				for k, c in v.fixfFolds do
-					local u = v.fixfUse[k] or fixfAll(v.fixfW, c)
-					v.fixfUse[k] = u
-					r[k] = u
-				end
-			end
-		elseif t == "un" then
+			return localFolds(fixfVar(e, fctx))
+		end
+		local r = {}
+		if t == "un" then
 			for k, c in fixfFold(e.e, fctx) do
 				if e.op == "not" then
 					local tr = FIXF_TRUTHY[k]
@@ -13676,8 +13683,34 @@ do
 		if not v then
 			return nil
 		end
+		local t = v.t
+		if t == "k" then
+			local folds = literalFolds(v)
+			if folds == FIXF_NONE then
+				return nil
+			end
+			local exact = fixfExact(v, fctx)
+			return { tree = fixfTree(v, fctx), folds = folds, exact = exact, nan = exact ~= exact }
+		elseif t == "reg" or t == "upval" then
+			local src = fixfVar(v, fctx)
+			if not src then
+				return nil
+			end
+			local tree = (src.fixfTree or src.fixfLoop) and { v = src }
+			local folds = src.fixfFolds and localFolds(src)
+			if not (tree or src.fixfAlias or folds) then
+				return nil
+			end
+			-- fixfMark already recorded the NaN result; an inlinable parameter has no such proof.
+			return { tree = tree, alias = src.fixfAlias, folds = folds, exact = folds and src.fixfExact,
+				nan = folds ~= nil and src.fixfNaN ~= false }
+		elseif t == "table" or t == "closure" or t == "vararg" then
+			return nil
+		elseif t == "global" then
+			return FIXF_BUILTIN[v.name] and { alias = v.name, nan = false } or nil
+		end
 		local tree = fixfTree(v, fctx)
-		local path = fixfPath(v, fctx)
+		local path = t == "index" and fixfPath(v, fctx)
 		if not (path and FIXF_BUILTIN[path]) then
 			path = nil
 		end
