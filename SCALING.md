@@ -1352,3 +1352,24 @@ A/A: identical build bytes; relative timing differences are noise.
 | straight | O2g0 | 32768 | 2.174 | 2.214 | 2.000 | 2.000 |
 
 </details>
+
+### Full gate after k63/DG/DK (2026-12-20)
+
+[Run 50652121020](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50652121020) compared stable v16j with `65adfe1` (same v17 build as `10ef113`, SHA-256 prefix `14e62d0590c7`). **15 of 58 configurations failed across nine families.** Two families have since been fixed. The seven remaining families below are from this run, not a new full gate on `b20549d`. CPU q is candidate/base at the largest measured size; a dash means no hard failure in that configuration.
+
+| Family | Max n | O1g2 q | O2g0 q | Open issue and reason |
+|---|---:|---:|---:|---|
+| hash | 65,536 | 1.231 | 1.223 | #113 CPU time |
+| db | 2,000 | 1.146 | 1.141 | #114 CPU time; #29 quadratic growth |
+| du | 32,768 | 1.304 | 1.289 | #115 CPU time |
+| functions | 4,096 | 1.251 | - | #116 CPU time |
+| line | 200 | 1.264 | 1.197 | #117 CPU time |
+| dn | 32 | 1.152 | 0.797 | #118 O1g2 CPU time; O2g0 failed only on output growth (p 0.911 to 1.087), related to #41 |
+| nested_functions | 128 | 1.180 | - | #121 O1g2 CPU time; #95 output growth in both modes (O2g0 XFAIL) |
+
+**Fixed by `b20549d`**, based on the individual PR scaling runs:
+
+- `locals` failed O2g0 at 4,096 blocks (q 1.146). [#136 scaling](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637226592) resolved #122 and #108: O2g0 q 0.958 and O1g2 q 0.154 at 4,096, both XPASS.
+- `dq` failed at 64,000 characters (O1g2 q 2.430, O2g0 q 1.692). [#138 scaling](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634805599) resolved #119: candidate q 0.978 and 0.805 respectively, both XPASS. The unmodified comparator failed that run.
+
+The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), `nested_if` (#102) in both modes, and `nested_functions` O2g0 (#95). These exceed growth limits without a relative regression. `elseif` (#96) and `ds` (#120) were XPASS in both modes.
