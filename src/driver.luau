@@ -552,6 +552,7 @@ end
 local PROFILE = nil
 
 local function analyzeProto(chunk, p)
+	p.bufferedStores = nil
 	for _, i in p.code do
 		if i.unsupported then
 			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)
@@ -1685,7 +1686,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end
-	if chunk.protoHome then
+	if chunk.hasUnusedHome then
 		pruneUnusedHomes(chunk, options)
 	end
 	local printer = Printer.new(chunk, options)

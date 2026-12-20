@@ -1235,6 +1235,10 @@ function Structurer:conditional(out, b, e, ctx)
 	-- printed only the other exit, so leave the loop here (R4A_U1 = bug U); likewise a resolved continue edge
 	-- (`else if not b then continue else return end end`, U's continue variant: review R1, RG07)
 	if pc > e then
+		if self.relocatedJoin and pc ~= self.relocatedJoin then
+			self:unstructured(out, "unexpected relocated arm exit to " .. pc, b.term.pc)
+			return pc
+		end
 		local last = out[#out]
 		if not (last and (last.t == "break" or last.t == "continue" or last.t == "return")) then
 			local seq = self:breakSeq(pc, ctx)
@@ -1315,6 +1319,117 @@ function Structurer:exitsPast(from, to, e, ctx)
 		end
 	end
 	return false
+end
+
+-- A folded one-shot loop has no break/continue to print. One arm alone
+-- enters [x,t); the other ends in a choice between jumping to t and
+-- returning. Keep the tail in its owning arm and join at t (R082).
+function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
+	if ctx.brk or ctx.cont or not ch.inChain or ch.keepFt or x >= e then
+		return nil
+	end
+	local p = self.p
+	local ret = self:blockEndingAt(x)
+	if isJumpOnly(ret) and not self.reachable[ret] then
+		ret = self:blockEndingAt(ret.start)
+	end
+	if not (ret and self.reachable[ret] and ret.term and ret.term.op == OP.RETURN) then
+		return nil
+	end
+	local jump = self:blockEndingAt(ret.start)
+	local prefix = x ~= other and p.blockAt[ft]
+	local skip = x == other and ft or other
+	if not (isJumpOnly(jump) and self.reachable[jump] and jump.start > skip) then
+		return nil
+	end
+	local t = jumpTarget(jump.term)
+	if t <= x or t > e or not p.blockAt[t] or not p.blockAt[x] then
+		return nil
+	end
+
+	-- NEW7: a single nonempty then block jumps over the skip arm.
+	-- NEW7b: the chain itself branches to x; its fall-through may pass
+	-- through a bare jump and dead padding before the skip arm.
+	local route = p.blockAt[ch.ft]
+	if x ~= other then
+		if not (prefix and ft == ch.ft and prefix.endPc == other and prefix.term
+			and (prefix.term.op == OP.JUMP or prefix.term.op == OP.JUMPX) and jumpTarget(prefix.term) == x) then
+			return nil
+		end
+	elseif ft ~= ch.ft then
+		if not (isJumpOnly(route) and jumpTarget(route.term) == ft and ft >= route.endPc
+			and self:allUnreachable(route.endPc, ft)) then
+			return nil
+		end
+	end
+	if not route then
+		return nil
+	end
+	for _, pred in route.preds do
+		if self.reachable[pred] and not ch.inChain[pred.start] then
+			return nil
+		end
+	end
+
+	local owner
+	for _, pred in p.blockAt[x].preds do
+		if self.reachable[pred] then
+			if owner or (prefix and pred ~= prefix) or (not prefix and not ch.inChain[pred.start]) then
+				return nil
+			end
+			owner = pred
+		end
+	end
+	if not owner then
+		return nil
+	end
+	local pc = skip
+	while pc < t do
+		local bb = p.blockAt[pc]
+		local first, limit = pc < x and skip or x, pc < x and x or t
+		if not bb or bb.endPc > limit then
+			return nil
+		end
+		if self.reachable[bb] then
+			for _, pred in bb.preds do
+				if self.reachable[pred] and (pred.start < first or pred.start >= limit) then
+					if not ((pc == x and pred == owner) or (pc == skip and (ch.inChain[pred.start] or pred == route))) then
+						return nil
+					end
+				end
+			end
+			if bb ~= ret and #bb.succ == 0 then
+				return nil
+			end
+			for _, dest in bb.succ do
+				if dest.start ~= t and (dest.start <= pc or dest.start >= limit) then
+					return nil
+				end
+			end
+		end
+		pc = bb.endPc
+	end
+
+	-- Isolate all routing/copy marks until both closed subgraphs succeed.
+	-- Share the immutable graph, not the enclosing retry's mutable state.
+	local trial = setmetatable({ p = p, chunk = self.chunk, reachable = self.reachable, backSrc = self.backSrc,
+		endAt = self.endAt, errors = 0, dupBudget = self.dupBudget, singleExitRecovery = true, relocatedJoin = t }, Structurer)
+	local depth = ctx.depth or 0
+	local skipB = trial:range(skip, x, { depth = prefix and depth or depth + 1, follows = { [t] = true }, followsFor = x })
+	local tail = trial:range(x, t, { depth = prefix and depth + 1 or depth })
+	if trial.errors ~= 0 then
+		return nil
+	end
+	self.dupBudget = trial.dupBudget
+	local thenB, elseB = skipB, tail
+	if prefix then
+		thenB, elseB = table.clone(prefix.stmts), skipB
+		self:appendStmts(thenB, tail)
+	end
+	local s = ch.nodes[1].term.pc
+	table.insert(out, { t = "if", cond = cond, thenB = thenB, elseB = elseB, pc = s, s = s, m = t,
+		hoist = self:hoistInfo(s, t) })
+	return t
 end
 
 function Structurer:conditionalBody(out, b, e, ctx)
@@ -1498,6 +1613,8 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			end
 		end
 		local cond = self:chainCond(ch, ft)
+		local join = self.tailExitRecovery and self:oneShotTail(out, ch, ft, other, merge, e, ctx, cond)
+		if join then return join end
 		-- then-branch ending in a conditional jump past the else-region: duplicate the else part
 		if merge == other and lastI and COND_JUMPS[lastI.op] and lastI.pc + lastI.size == other and self.reachable[lastBlock] then
 			local x = jumpTarget(lastI)

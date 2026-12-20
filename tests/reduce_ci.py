@@ -2,10 +2,14 @@
 import argparse
 from functools import lru_cache
 import importlib
+from itertools import zip_longest
 from pathlib import Path
+import re
 
 import harness_r3 as H
 from hunt_r1 import GENERATORS
+
+ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
 
 
 def repo_file(value):
@@ -37,12 +41,14 @@ def source_for(case_file, case_name, generator, seed):
 
 def oracle(build, config, mode, kind):
     o, g = int(config[1]), int(config[3])
+    first_difference = None
     dec = H.Decompiler(build, ", forceDispatch=true" if mode == "forced" else "")
     if mode == "roblox":
         keep, offsets = H.code_offsets(build.read_text())
         plain = H.Decompiler(build)
 
     def status(src):
+        nonlocal first_difference
         bc = H.compile_src(src, o, g)
         if bc[:1] == b"\0":
             return "badtest"
@@ -51,6 +57,21 @@ def oracle(build, config, mode, kind):
             ok, text, _ = dec.decompile(encoded)
             return "fbcount" if ok and "state machine" in text else "no fallback"
         result, _, text = H.check(dec, src, o, g, bc=bc, decomp_input=encoded)
+        if result == "mismatch" and kind == "mismatch":
+            # H.check only reports the last 200 characters of each trace.
+            ok, expected = H.run_bytecode(bc)
+            ok2, got = H.run_bytecode(H.compile_src(text, o, g))
+            if not ok or not ok2:
+                return "rerun_failed"
+            pairs = zip_longest(ADDRESS.sub("<address>", expected).split("\n"),
+                                ADDRESS.sub("<address>", got).split("\n"))
+            difference = next(((a, b) for a, b in pairs if a != b), None)
+            if difference is None:
+                return "address_only"
+            if first_difference is None:
+                first_difference = difference
+            elif difference != first_difference:
+                return "different_mismatch"
         if mode == "roblox" and result == "pass":
             note = "-- note: 24 trailing bytes after the chunk were ignored\n"
             if plain.decompile(bc)[1] != text.removeprefix(note):

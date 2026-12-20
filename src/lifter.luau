@@ -332,7 +332,7 @@ function Lifter:get(r, conditional)
 			self.seqInfo[pe.seq] = { pc = pe.pc, r = pe.reg or r }
 			-- v16k read2: an order retry may need to write out the whole completed constructor,
 			-- not a call item whose reused register would cut its DUPTABLE template (N).
-			if pe.e.t == "table" and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
+			if pe.e.t == "table" and not pe.plainRecord and pe.ctorEnd and self.curPc and self.curPc > pe.ctorEnd then
 				markOuter(pe.e, pe.seq)
 			end
 			-- table constructors / closures are created before their items run; that order is not observable
@@ -1739,6 +1739,7 @@ function Lifter:lift1(i)
 		end
 		if pend and pend.e.t == "table" then
 			local key = stmtKey(p, op, i, self)
+			local child = self.pending[A]
 			local v = self:get(A)
 			if v.t == "closure" and #pend.e.items == 0 and pend.e.ntB and self.mode == "main" then
 				-- The printer may need this store kept separate to preserve NEWTABLE allocation.
@@ -1751,6 +1752,16 @@ function Lifter:lift1(i)
 					-- the item value regardless of the lookup's truthiness.
 					v = Bin("or", Bin("and", first.values[1], K(false)), v)
 				else
+					-- TableShape sees stores in this generated closure, but the
+					-- printer's statement scan and the original CAPTUREs do not.
+					for _, st in pend.ctorBuf do
+						for _, target in st.targets or {} do
+							if target.t == "index" and target.obj.r ~= nil then
+								p.bufferedStores = p.bufferedStores or {}
+								p.bufferedStores[target.obj.r] = true
+							end
+						end
+					end
 					v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				end
 				pend.ctorBuf = nil
@@ -1761,6 +1772,14 @@ function Lifter:lift1(i)
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
+			-- A completed single string field with an unsequenced leaf has an exact
+			-- summary and nothing for markOuter to tag, including through nested records.
+			if i.pc == pend.ctorEnd and #pend.e.items == 1 and self.mode == "main" and op == OP.SETTABLEKS
+				and pend.e.templateKeys and #pend.e.templateKeys == 1 and pend.e.templateKeys[1].kind == "string"
+				and not v.seq and not v.cqConst
+				and (v.t == "reg" or v.t == "vararg" or (child and child.plainRecord and child.e == v)) then
+				pend.plainRecord, pend.exact = true, true
+			end
 			-- v16k fix_62127 (AR): inserting a key that may be nil / NaN raises right here: an observable effect, so later
 			-- effects must not move before the constructor
 			if key.t ~= "k" or not (key.kind == "string" or key.kind == "boolean" or (key.kind == "number" and key.v == key.v)) then
@@ -1807,13 +1826,11 @@ function Lifter:lift1(i)
 				for id = 0, #chunk.protos do
 					local q = chunk.protos[id]
 					for _, child in q.p do
-						if home[child] == nil or id < home[child] then
-							home[child] = id
-						end
+						home[child] = home[child] or id
 					end
 					for _, k in q.k do
-						if k.type == "closure" and (home[k.proto] == nil or id < home[k.proto]) then
-							home[k.proto] = id
+						if k.type == "closure" then
+							home[k.proto] = home[k.proto] or id
 						end
 					end
 				end
@@ -1822,7 +1839,25 @@ function Lifter:lift1(i)
 			-- Children are analyzed first. Don't restore a dead definition as a state machine
 			-- when its calls have already been inlined (R112 BZW12).
 			keepBinding = p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i)
-			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
+			local child = chunk.protos[protoId]
+			-- With no debug names, avoid restoring an anonymous wrapper whose
+			-- body was inlined here: the caller recreates its nested function.
+			if home[protoId] == p.id and not child.lines and not p.inlinedChildren then
+				local inlined = {}
+				for _, id in p.p do
+					if home[id] ~= p.id then
+						inlined[home[id]] = true
+					end
+				end
+				for _, k in p.k do
+					if k.type == "closure" and home[k.proto] ~= p.id then
+						inlined[home[k.proto]] = true
+					end
+				end
+				p.inlinedChildren = inlined
+			end
+			if home[protoId] ~= p.id or (child.structErrors or 0) > 0
+				or (not child.lines and p.inlinedChildren[protoId]) then
 				if keepBinding then
 					self:set(i, A, K(nil, "nil"))
 				end
@@ -1830,6 +1865,7 @@ function Lifter:lift1(i)
 			end
 			unusedHome = true
 			p.hasUnusedHome = true
+			chunk.hasUnusedHome = true
 		end
 		if self.mode == "main" then
 			recordClosure(p, i.pc, protoId, unusedHome)
