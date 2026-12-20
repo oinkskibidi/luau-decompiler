@@ -3282,6 +3282,7 @@ function Printer:assign(s, fctx, out)
 		local nc = fctx.p.nonConstDefs
 		if nc and s.pc and nc[s.pc] and Lifter.mayFold(v) then
 			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
 			self:line(out, fctx, name .. " = " .. str)
 			return
 		end

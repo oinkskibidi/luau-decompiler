@@ -2654,7 +2654,7 @@ function Lifter:constReg(i, r)
 	local p = self.p
 	local d = defs[1]
 	local di = p.code[d]
-	if not di or di.pseudo then
+	if not di or di.pseudo or Lifter.cqCaptured(p, r, d, i) then
 		return false
 	end
 	local op = di.op
@@ -3582,7 +3582,7 @@ function Lifter:constValue(i, r, depth, memo)
 	end
 	local p = self.p
 	local di = p.code[defs[1]]
-	if not di or di.pseudo then
+	if not di or di.pseudo or Lifter.cqCaptured(p, r, defs[1], i) then
 		return nil
 	end
 	memo = memo or {}
@@ -3663,14 +3663,14 @@ end
 -- write that dominates d and may be the same variable's declaration: one whose value is never read (`local e; e = 0.5`)
 -- or is read as a variable (more than once, captured, or by an instruction writing a higher register: `local p = 2;
 -- local y = x ^ p; p = 0.5`). An earlier write read once into registers at or below its own, by a call (function or
--- argument slot) or by an instruction without register writes (a store, a condition) is treated as a temporary of an earlier
+-- argument slot) is treated as a temporary of an earlier
 -- statement (the next local takes the next free register, which earlier statements used for temporaries: `local m =
--- -0.5` = LOADK R2 0.5; MINUS R1 R2, then `local e = -m` in R2; `t.v = 5`).
+-- -0.5` = LOADK R2 0.5; MINUS R1 R2, then `local e = -m` in R2).
 -- A write d dominates may still be a new variable after d's block ended (`do local e = 0.5 ... end local q = 3`): the
 -- byte-identical reassignment twin is AMBIG, the reassignment is assumed. Conversely, without debug locals
 -- `local e = 3; t.v = e; e = 0.5` and `do local e = 3; t.v = e end; local e = 0.5` can be identical,
--- as can the two forms with `if e > 2 then print("before") end` instead of the store. Assume reuse for
--- these earlier single reads. Memoized per analysis (p.insns).
+-- as can the two forms with `if e > 2 then print("before") end` instead of the store. Do not assume
+-- reuse for these earlier reads without a destination register. Memoized per analysis (p.insns).
 function Lifter:crNeverReassigned(r, d, lv)
 	local p = self.p
 	local memo = p.crNR
@@ -3706,17 +3706,18 @@ function Lifter:crNeverReassigned(r, d, lv)
 				break
 			end
 		end
-		for pc, ins in p.code do
+		for _, ins in p.insns do
 			if not v then
 				break
 			end
-			if pc ~= d and not ins.dead and table.find(writesOf(ins), r) then
+			local pc = ins.pc
+			if pc ~= d and table.find(ins.writes, r) then
 				if dom(p, d, pc) then
 					v = false
 				elseif dom(p, pc, d) then
 					local uses = ins.defUses and ins.defUses[r]
 					local j = uses and #uses == 1 and p.code[uses[1]]
-					if not j or j.op == OP.CAPTURE then
+					if not j or j.op == OP.CAPTURE or (j.op ~= OP.CALL and #writesOf(j) == 0) then
 						v = false
 					elseif j.op ~= OP.CALL then
 						-- a temporary flows into a register at or below its own (an expression's target is allocated
@@ -3871,15 +3872,19 @@ function Lifter:constExprOf(i, r, depth, memo)
 		local e = self:constExprOf(i, r, depth, m)
 		return e and Lifter.cqExpand(e)
 	end
-	local mi = memo[i]
-	local hit = mi and mi[r]
-	if hit then
-		return hit
-	end
 	local defs = i and i.useDefs and i.useDefs[r]
 	if depth > 200 or not defs or #defs ~= 1 or defs[1] < 0 then
 		return nil
 	end
+	local mi = memo[i]
+	if not mi then
+		mi = {}
+		memo[i] = mi
+	elseif mi[r] ~= nil then
+		return mi[r] or nil
+	end
+	-- A back edge or a previously failed proof cannot supply a constant.
+	mi[r] = false
 	-- v16k fix_k (CQ v5): not when a by-reference capture of this definition's variable can have rewritten it
 	if Lifter.cqCaptured(self.p, r, defs[1], i) then
 		return nil
@@ -3909,14 +3914,12 @@ function Lifter:constExprOf(i, r, depth, memo)
 		local a = self:constExprOf(di, di.b, depth + 1, memo)
 		local k = p.k[di.c]
 		res = a and k and k.type == "number" and Bin(ARITHK[op], a, K(k.value, "number")) or nil
+	elseif op == OP.SUBRK or op == OP.DIVRK then
+		local b = self:constExprOf(di, di.c, depth + 1, memo)
+		local k = p.k[di.b]
+		res = b and k and k.type == "number" and Bin(op == OP.SUBRK and "-" or "/", K(k.value, "number"), b) or nil
 	end
-	if res then
-		if not mi then
-			mi = {}
-			memo[i] = mi
-		end
-		mi[r] = res
-	end
+	mi[r] = res or false
 	return res
 end
 
@@ -4238,6 +4241,7 @@ function Lifter:lift1(i)
 		-- A value region is lifted before def-use analysis: a constant exponent computed inside it refuses the
 		-- region, one read at the region's start is bound by liftPseudo
 		local o1Pow = op == OP.POW and self:o1Evidence()
+		local cqCe = nil
 		if o1Pow and self.mode ~= "region" then
 			local isConst, kv = self:constReg(i, C)
 			if isConst and (kv == nil or kv == 2 or kv == 0.5 or kv == 3) then
@@ -4256,29 +4260,20 @@ function Lifter:lift1(i)
 			-- expression CQ prints below): folded with pow() at every level, the value POW computes
 			local kv = self:constValue(i, C)
 			if kv == 2 or kv == 0.5 or kv == 3 then
+				if l.t == "reg" then
+					cqCe = self:constExprOf(i, B)
+				end
 				if self.chunk.csDispatchAll then
-					if not (Lifter.constTree(l) or (l.t == "reg" and self:constExprOf(i, B))) then
+					if not (Lifter.constTree(l) or cqCe) then
 						self:bindNonConst(i, C)
 					end
-				elseif not self:constReg(i, B) then
+				elseif not (self:constReg(i, B) and self:crSourceConst(i, B, 1)) then
 					if self:crSourceConst(i, C, 1) then
 						crExp = true
 					else
 						self:bindNonConst(i, C)
 					end
 				end
-			end
-		end
-		-- v16k fix_k (CQ): O0 runs `x ^ k` as POW (pow()); a constant base read from a register that a dispatch
-		-- function prints as a predeclared variable would make O1/O2 run POWK where the original's constant local
-		-- was folded with pow(): the register node carries the base's constant expression (Printer:expr; in a value
-		-- region, Lifter:liftPseudo)
-		local cqCe = nil
-		if op == OP.POW and not o1Pow and l.t == "reg" then
-			-- v16k fix_k (CR v7): the exponent's value through copies and arithmetic too (Lifter:constValue)
-			local kv = self:constValue(i, C)
-			if kv == 2 or kv == 0.5 or kv == 3 then
-				cqCe = self:constExprOf(i, B)
 			end
 		end
 		local r = self:get(C, op == OP.AND or op == OP.OR)
@@ -4524,7 +4519,7 @@ function Lifter:liftPseudo(i)
 				if (kv == 2 or kv == 0.5 or kv == 3) and self.chunk.csDispatchAll then
 					self:bindNonConst(i, r)
 				elseif (kv == 2 or kv == 0.5 or kv == 3) and not Lifter.constTree(e.l)
-					and not (e.l.t == "regref" and self:constReg(i, e.l.r)) then
+					and not (e.l.t == "regref" and self:constReg(i, e.l.r) and self:crSourceConst(i, e.l.r, 2)) then
 					if self:crSourceConst(i, r, 2) then
 						crConstRegs = crConstRegs or {}
 						crConstRegs[r] = true
@@ -8191,6 +8186,15 @@ function Lifter.cellWrittenByOthers(chunk, pid, u, excl, depth)
 		local cap = s.caps[u + 1]
 		if not cap then
 			return true
+		end
+		-- A local recursive function captures its own destination. A nested
+		-- invocation can update this cell even without a sibling writer.
+		if pid == excl then
+			for _, c in s.caps do
+				if c.a ~= 2 and c.b == s.reg and upvalWritten(chunk, pid, u, 0) then
+					return true
+				end
+			end
 		end
 		if cap.a == 1 or cap.a == 2 then
 			for _, o in sites.byParent[s.X.id] or {} do
@@ -14768,6 +14772,7 @@ function Printer:assign(s, fctx, out)
 		local nc = fctx.p.nonConstDefs
 		if nc and s.pc and nc[s.pc] and Lifter.mayFold(v) then
 			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
 			self:line(out, fctx, name .. " = " .. str)
 			return
 		end
@@ -16573,6 +16578,7 @@ local function analyzeProto(chunk, p)
 		end
 		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
 		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
 	end

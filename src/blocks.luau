@@ -359,6 +359,15 @@ function Lifter.cellWrittenByOthers(chunk, pid, u, excl, depth)
 		if not cap then
 			return true
 		end
+		-- A local recursive function captures its own destination. A nested
+		-- invocation can update this cell even without a sibling writer.
+		if pid == excl then
+			for _, c in s.caps do
+				if c.a ~= 2 and c.b == s.reg and upvalWritten(chunk, pid, u, 0) then
+					return true
+				end
+			end
+		end
 		if cap.a == 1 or cap.a == 2 then
 			for _, o in sites.byParent[s.X.id] or {} do
 				if o.child ~= excl and o.child ~= pid then
