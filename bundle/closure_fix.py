@@ -128,7 +128,8 @@ def main():
     if bad:
         raise SystemExit(f"a cached callback has a written / non-chunk-level upvalue: {bad}")
     log.append(f"proof: every upvalue of the {len(targets)} cached callbacks is a never-written chunk-level local")
-    open(dst, "w", newline="").write(out)
+    with open(dst, "w", newline="") as f:
+        f.write(out)
     print("\n".join(log))
     print(f"# wrote {dst}: {len(log)} edits, {out.count(chr(10))} lines (unchanged)")
 
