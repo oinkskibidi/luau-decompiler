@@ -222,7 +222,7 @@ end
 -- lead rule 2026-11-03)
 do
 	local MULTI_STOP = {}
-	function FuncCtx.multiLocalStart(p, r, from)
+	function FuncCtx.multiLocalStart(p, r, from, anyPosition)
 		if not next(MULTI_STOP) then
 			for _, n in { "JUMPBACK", "FORNPREP", "FORNLOOP", "FORGLOOP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT",
 				"RETURN", "CLOSEUPVALS" } do
@@ -246,7 +246,7 @@ do
 				for _, reg in at do
 					if reg == r then
 						mine = true
-					elseif reg > r then
+					elseif reg > r or anyPosition then
 						above = true
 					end
 				end

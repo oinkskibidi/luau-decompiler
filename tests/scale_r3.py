@@ -190,40 +190,52 @@ class Runner:
         return cpu, output
 
 
-def measure(runners, bc):
+def measure(runners, bc, at_cap, previous_cpu):
     order = list(range(len(runners)))
     samples = [[] for _ in runners]
     outputs = [runner.run(bc)[1] for runner in runners]  # Warm-up, excluded from minima.
-    for _ in range(3):
+
+    def run_round():
         for i in order:
             cpu, output = runners[i].run(bc)
             samples[i].append(cpu)
             if outputs[i] != output:
                 raise ValueError("Unstable decompiler output")
-        order = order[1:] + order[:1]
-    return [{"cpu": min(times), "samples": times, "bytes": len(text), "equal": text == outputs[0],
-             "sha256": hashlib.sha256(text).hexdigest()} for times, text in zip(samples, outputs)]
+        order.append(order.pop(0))
+
+    for _ in range(3):
+        run_round()
+    # Freeze the stopping decision before refining the final minima.
+    cpu = min(samples[0])
+    final = at_cap or (previous_cpu is not None and (cpu >= 2 or cpu * (cpu / previous_cpu) > 4))
+    if final:
+        for _ in range(6):
+            run_round()
+    builds = [{"cpu": min(times), "samples": times, "bytes": len(text), "equal": text == outputs[0],
+               "sha256": hashlib.sha256(text).hexdigest()} for times, text in zip(samples, outputs)]
+    return builds, final
 
 
 def series(name, opt, debug, runners, screen):
     family = FAMILIES[name]
     n = family.start
     points = []
-    while n <= (SCREEN[name] if screen else family.cap):
+    cap = SCREEN[name] if screen else family.cap
+    while n <= cap:
         print(f"{name} O{opt}g{debug} n={n}", flush=True)
         bc = compile_src(family.source(n), opt, debug)
         if not bc or not bc[0]:
             raise ValueError(f"Compilation failed: {bc[1:160]!r}")
         if name == "du":
             bc = backward_chain(bc, n)
-        builds = measure(runners, bc)
+        previous_cpu = points[-1]["builds"][0]["cpu"] if len(points) >= 2 else None
+        builds, final = measure(runners, bc, n * 2 > cap, previous_cpu)
         if points:
             for current, previous in zip(builds, points[-1]["builds"]):
                 for key in ("cpu", "bytes"):
                     current[key + "_ratio"] = current[key] / previous[key]
         points.append({"n": n, "bytecode": len(bc), "builds": builds})
-        base = builds[0]
-        if len(points) >= 3 and (base["cpu"] >= 2 or base["cpu"] * base["cpu_ratio"] > 4):
+        if final:
             break
         n *= 2
     return {"family": name, "config": f"O{opt}g{debug}", "points": points}
