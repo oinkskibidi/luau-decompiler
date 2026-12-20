@@ -21487,3 +21487,582 @@ for _, s in {"0", "10", "11", "1"} do
 	print(s, pcall(f, 3), #CL, table.concat(LOG, " "))
 	table.clear(LOG)
 end
+
+--== RV_BUP_A_anchor_in_refused
+-- P rollback: preserve evaluation order in the R21/R22 cases.
+-- R22 (rev_fix_p): BU2 x P refusal path. Main: fix_62127 BUV8 (O0-direction BU refusal); `big` is refused in forced mode (register budget) and holds `local q = {}` + `q.k = x1` (O0: empty NEWTABLE -> keyed store = BU2 anchor). Check with tasks/fix_62127/resume/work/crosso.py BUILD FILE normal forced: BU2 builds k26_bu2 b43fe0d9 / chain_d k49+ forced O0->O1/O2 mismatch 6 (normal 27/27); + suggest_5 27/27.
+local bt = {a = 1, b = 2, c = 3, d = 4, [1] = 1}
+bt.a = 0
+local br = {}
+for k in pairs(bt) do br[#br + 1] = tostring(k) end
+print(table.concat(br, ","))
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {sum = function(self, ...)
+	return select("#", ...) + (self.base or 0)
+end}
+M.__index = M
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 35)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34 = a + 30, a + 31, a + 32, a + 33, a + 34
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	local q = {}
+	q.k = x1
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, w31, w32, w33, w34, w35 in gen, data, 0 do
+				acc += x12 - (x6 - (x4 - (x20 - (x6 - (x8 - (x23 - (x23 - (x20 - (x31 - (x32 - (x11 - (x10 - (x0 - (x19 - (x1 - (x11 - (x25 - (x18 - (x12 - (x0 - (x4 - (x22 - (x0 - (x1 - (x16 - (x9 - (x24 - (x8 - (x33 - (x29 - (x20 - (x18 - (x0 - (x32 - (x25 - (x12 - (x0 - (x2 - (x23 - (x29 - (x23 - (x25 - (x19 - (x1 - (x26 - (x0 - (x31 - (x22 - (x0 - (x19 - (x26 - (x7 - (x0 - (x7 - (x9 - (x8 - (x13 - (x11 - (x27 - (x18 - (x25 - (x17 - (x34 - (x26 - (x10 - (x19 - (x6 - (x20 - (x12 - (x22 - (x25 - (x4 - (x13 - (x14 - (x32 - (x31 - (x27 - (x33 - (x0 - (x17 - (x32 - (x30))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+				obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46, obj.f47, obj.f48, obj.f49, obj.f50, obj.f51, obj.f52, obj.f53, obj.f54, obj.f55, obj.f56, obj.f57, obj.f58, obj.f59 = g(x23), g(x34), x26, g(x17), x29, g(x33), g(x7), x8, x28, x0, x19, g(x8), x7, g(x9), x20, x18, x34, g(x14), g(x8), x30, g(x31), x19, g(x8), g(x27), g(x28), x27, g(x16), g(x34), x8, x27, x14, g(x34), g(x6), g(x27), x20, g(x26), g(x28), g(x9), g(x24), g(x19), g(x20), g(x23), x24, x15, g(x30), x12, x17, x26, g(x34), g(x22), x30, x0, g(x30), g(x26), g(x8), x18, g(x30), g(x0), g(x21), g(x21)
+				acc += obj.f0 + obj.f59
+				acc += select(2, cnt(#tostring(x1), #tostring(x23), -x2, x0 * x29, x19 * x23, #tostring(x33), #tostring(x9), -x33, x34 * x22, -x24, #tostring(x17), -x0, x15 .. "", x34 * x12, x2 .. ""))
+				acc += #(tostring(g(x2)) .. x18 .. tostring(g(x16)) .. x29 .. tostring(g(x24)) .. tostring(g(x7)) .. "s" .. "s" .. x30 .. "s" .. x31 .. x22 .. "s" .. "s" .. tostring(g(x0)) .. tostring(g(x0)) .. x12 .. "s" .. x23 .. x18 .. x16 .. x9 .. x34 .. "s" .. x17 .. "s" .. tostring(g(x17)) .. tostring(g(x21)) .. "s" .. x21 .. "s" .. tostring(g(x13)) .. "s" .. x7 .. "s" .. x34 .. tostring(g(x23)) .. "s" .. tostring(g(x1)) .. "s" .. x31 .. x9 .. tostring(g(x20)) .. tostring(g(x15)) .. tostring(g(x32)) .. tostring(g(x15)) .. x19 .. tostring(g(x11)) .. "s" .. tostring(g(x10)) .. tostring(g(x22)) .. x4 .. tostring(g(x9)) .. "s" .. "s" .. tostring(g(x20)) .. x15 .. "s" .. "s" .. tostring(g(x31)) .. "s" .. "s" .. x33 .. tostring(g(x22)) .. x30 .. "s" .. tostring(g(x14)) .. "s" .. tostring(g(x0)) .. x25 .. x24 .. tostring(g(x29)) .. x32 .. "s" .. x23 .. "s" .. x22 .. x14 .. x34 .. "s" .. x18 .. tostring(g(x18)) .. tostring(g(x6)) .. tostring(g(x27)) .. x15 .. "s" .. tostring(g(x18)) .. x14 .. tostring(g(x32)) .. x6 .. tostring(g(x21)) .. tostring(g(x4)) .. "s" .. "s" .. tostring(g(x21)) .. tostring(g(x20)) .. tostring(g(x19)) .. x30 .. tostring(g(x10)) .. "s" .. x24 .. "s" .. x0 .. x14 .. tostring(g(x20)) .. x28 .. x7 .. x9 .. tostring(g(x33)) .. "s" .. tostring(g(x16)) .. tostring(g(x11)) .. "s" .. "s" .. x29 .. tostring(g(x21)))
+				acc += (if x21 > x0 then (if x4 > x20 then (if x20 > x15 then (if x20 > x15 then (if x4 > x17 then (if x0 > x34 then (if x4 > x19 then (if x11 > x26 then (if x4 > x15 then (if x19 > x32 then (if x1 > x22 then (if x10 > x0 then (if x0 > x16 then (if x4 > x8 then (if x7 > x7 then (if x1 > x21 then (if x10 > x16 then (if x16 > x1 then (if x7 > x20 then (if x26 > x10 then (if x17 > x30 then (if x15 > x2 then (if x20 > x6 then (if x33 > x16 then (if x30 > x34 then (if x28 > x29 then (if x13 > x26 then (if x0 > x29 then (if x10 > x17 then (if x0 > x2 then (if x27 > x6 then (if x27 > x24 then (if x11 > x29 then (if x25 > x9 then (if x28 > x12 then (if x8 > x24 then (if x32 > x24 then (if x13 > x30 then (if x31 > x21 then (if x11 > x6 then x26 else g(x31)) else g(x1)) else g(x10)) else g(x6)) else g(x29)) else g(x1)) else g(x13)) else g(x4)) else g(x14)) else g(x0)) else g(x4)) else g(x0)) else g(x11)) else g(x0)) else g(x12)) else g(x0)) else g(x27)) else g(x0)) else g(x7)) else g(x18)) else g(x16)) else g(x11)) else g(x14)) else g(x4)) else g(x29)) else g(x17)) else g(x33)) else g(x34)) else g(x4)) else g(x23)) else g(x6)) else g(x26)) else g(x29)) else g(x1)) else g(x26)) else g(x24)) else g(x12)) else g(x0)) else g(x18)) else g(x0))
+				acc += w1 + w35
+				acc += q.k
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x34
+end
+print(pcall(big, 0, 1))
+
+--== RV_BUP_B_no_anchor
+-- R22 control: same program with `q` built as `{k = x1}` (no anchor): BU2 builds pass crosso normal and forced.
+local bt = {a = 1, b = 2, c = 3, d = 4, [1] = 1}
+bt.a = 0
+local br = {}
+for k in pairs(bt) do br[#br + 1] = tostring(k) end
+print(table.concat(br, ","))
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {sum = function(self, ...)
+	return select("#", ...) + (self.base or 0)
+end}
+M.__index = M
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 35)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34 = a + 30, a + 31, a + 32, a + 33, a + 34
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	local q = {k = x1}
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, w31, w32, w33, w34, w35 in gen, data, 0 do
+				acc += x12 - (x6 - (x4 - (x20 - (x6 - (x8 - (x23 - (x23 - (x20 - (x31 - (x32 - (x11 - (x10 - (x0 - (x19 - (x1 - (x11 - (x25 - (x18 - (x12 - (x0 - (x4 - (x22 - (x0 - (x1 - (x16 - (x9 - (x24 - (x8 - (x33 - (x29 - (x20 - (x18 - (x0 - (x32 - (x25 - (x12 - (x0 - (x2 - (x23 - (x29 - (x23 - (x25 - (x19 - (x1 - (x26 - (x0 - (x31 - (x22 - (x0 - (x19 - (x26 - (x7 - (x0 - (x7 - (x9 - (x8 - (x13 - (x11 - (x27 - (x18 - (x25 - (x17 - (x34 - (x26 - (x10 - (x19 - (x6 - (x20 - (x12 - (x22 - (x25 - (x4 - (x13 - (x14 - (x32 - (x31 - (x27 - (x33 - (x0 - (x17 - (x32 - (x30))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+				obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46, obj.f47, obj.f48, obj.f49, obj.f50, obj.f51, obj.f52, obj.f53, obj.f54, obj.f55, obj.f56, obj.f57, obj.f58, obj.f59 = g(x23), g(x34), x26, g(x17), x29, g(x33), g(x7), x8, x28, x0, x19, g(x8), x7, g(x9), x20, x18, x34, g(x14), g(x8), x30, g(x31), x19, g(x8), g(x27), g(x28), x27, g(x16), g(x34), x8, x27, x14, g(x34), g(x6), g(x27), x20, g(x26), g(x28), g(x9), g(x24), g(x19), g(x20), g(x23), x24, x15, g(x30), x12, x17, x26, g(x34), g(x22), x30, x0, g(x30), g(x26), g(x8), x18, g(x30), g(x0), g(x21), g(x21)
+				acc += obj.f0 + obj.f59
+				acc += select(2, cnt(#tostring(x1), #tostring(x23), -x2, x0 * x29, x19 * x23, #tostring(x33), #tostring(x9), -x33, x34 * x22, -x24, #tostring(x17), -x0, x15 .. "", x34 * x12, x2 .. ""))
+				acc += #(tostring(g(x2)) .. x18 .. tostring(g(x16)) .. x29 .. tostring(g(x24)) .. tostring(g(x7)) .. "s" .. "s" .. x30 .. "s" .. x31 .. x22 .. "s" .. "s" .. tostring(g(x0)) .. tostring(g(x0)) .. x12 .. "s" .. x23 .. x18 .. x16 .. x9 .. x34 .. "s" .. x17 .. "s" .. tostring(g(x17)) .. tostring(g(x21)) .. "s" .. x21 .. "s" .. tostring(g(x13)) .. "s" .. x7 .. "s" .. x34 .. tostring(g(x23)) .. "s" .. tostring(g(x1)) .. "s" .. x31 .. x9 .. tostring(g(x20)) .. tostring(g(x15)) .. tostring(g(x32)) .. tostring(g(x15)) .. x19 .. tostring(g(x11)) .. "s" .. tostring(g(x10)) .. tostring(g(x22)) .. x4 .. tostring(g(x9)) .. "s" .. "s" .. tostring(g(x20)) .. x15 .. "s" .. "s" .. tostring(g(x31)) .. "s" .. "s" .. x33 .. tostring(g(x22)) .. x30 .. "s" .. tostring(g(x14)) .. "s" .. tostring(g(x0)) .. x25 .. x24 .. tostring(g(x29)) .. x32 .. "s" .. x23 .. "s" .. x22 .. x14 .. x34 .. "s" .. x18 .. tostring(g(x18)) .. tostring(g(x6)) .. tostring(g(x27)) .. x15 .. "s" .. tostring(g(x18)) .. x14 .. tostring(g(x32)) .. x6 .. tostring(g(x21)) .. tostring(g(x4)) .. "s" .. "s" .. tostring(g(x21)) .. tostring(g(x20)) .. tostring(g(x19)) .. x30 .. tostring(g(x10)) .. "s" .. x24 .. "s" .. x0 .. x14 .. tostring(g(x20)) .. x28 .. x7 .. x9 .. tostring(g(x33)) .. "s" .. tostring(g(x16)) .. tostring(g(x11)) .. "s" .. "s" .. x29 .. tostring(g(x21)))
+				acc += (if x21 > x0 then (if x4 > x20 then (if x20 > x15 then (if x20 > x15 then (if x4 > x17 then (if x0 > x34 then (if x4 > x19 then (if x11 > x26 then (if x4 > x15 then (if x19 > x32 then (if x1 > x22 then (if x10 > x0 then (if x0 > x16 then (if x4 > x8 then (if x7 > x7 then (if x1 > x21 then (if x10 > x16 then (if x16 > x1 then (if x7 > x20 then (if x26 > x10 then (if x17 > x30 then (if x15 > x2 then (if x20 > x6 then (if x33 > x16 then (if x30 > x34 then (if x28 > x29 then (if x13 > x26 then (if x0 > x29 then (if x10 > x17 then (if x0 > x2 then (if x27 > x6 then (if x27 > x24 then (if x11 > x29 then (if x25 > x9 then (if x28 > x12 then (if x8 > x24 then (if x32 > x24 then (if x13 > x30 then (if x31 > x21 then (if x11 > x6 then x26 else g(x31)) else g(x1)) else g(x10)) else g(x6)) else g(x29)) else g(x1)) else g(x13)) else g(x4)) else g(x14)) else g(x0)) else g(x4)) else g(x0)) else g(x11)) else g(x0)) else g(x12)) else g(x0)) else g(x27)) else g(x0)) else g(x7)) else g(x18)) else g(x16)) else g(x11)) else g(x14)) else g(x4)) else g(x29)) else g(x17)) else g(x33)) else g(x34)) else g(x4)) else g(x23)) else g(x6)) else g(x26)) else g(x29)) else g(x1)) else g(x26)) else g(x24)) else g(x12)) else g(x0)) else g(x18)) else g(x0))
+				acc += w1 + w35
+				acc += q.k
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x34
+end
+print(pcall(big, 0, 1))
+
+--== RV_BUP_C_anchor_no_bu
+-- R22 control: anchor in the refused `big`, no BU snippet: passes everywhere (no BU refusal to turn off).
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {sum = function(self, ...)
+	return select("#", ...) + (self.base or 0)
+end}
+M.__index = M
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 35)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34 = a + 30, a + 31, a + 32, a + 33, a + 34
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	local q = {}
+	q.k = x1
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, w31, w32, w33, w34, w35 in gen, data, 0 do
+				acc += x12 - (x6 - (x4 - (x20 - (x6 - (x8 - (x23 - (x23 - (x20 - (x31 - (x32 - (x11 - (x10 - (x0 - (x19 - (x1 - (x11 - (x25 - (x18 - (x12 - (x0 - (x4 - (x22 - (x0 - (x1 - (x16 - (x9 - (x24 - (x8 - (x33 - (x29 - (x20 - (x18 - (x0 - (x32 - (x25 - (x12 - (x0 - (x2 - (x23 - (x29 - (x23 - (x25 - (x19 - (x1 - (x26 - (x0 - (x31 - (x22 - (x0 - (x19 - (x26 - (x7 - (x0 - (x7 - (x9 - (x8 - (x13 - (x11 - (x27 - (x18 - (x25 - (x17 - (x34 - (x26 - (x10 - (x19 - (x6 - (x20 - (x12 - (x22 - (x25 - (x4 - (x13 - (x14 - (x32 - (x31 - (x27 - (x33 - (x0 - (x17 - (x32 - (x30))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+				obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46, obj.f47, obj.f48, obj.f49, obj.f50, obj.f51, obj.f52, obj.f53, obj.f54, obj.f55, obj.f56, obj.f57, obj.f58, obj.f59 = g(x23), g(x34), x26, g(x17), x29, g(x33), g(x7), x8, x28, x0, x19, g(x8), x7, g(x9), x20, x18, x34, g(x14), g(x8), x30, g(x31), x19, g(x8), g(x27), g(x28), x27, g(x16), g(x34), x8, x27, x14, g(x34), g(x6), g(x27), x20, g(x26), g(x28), g(x9), g(x24), g(x19), g(x20), g(x23), x24, x15, g(x30), x12, x17, x26, g(x34), g(x22), x30, x0, g(x30), g(x26), g(x8), x18, g(x30), g(x0), g(x21), g(x21)
+				acc += obj.f0 + obj.f59
+				acc += select(2, cnt(#tostring(x1), #tostring(x23), -x2, x0 * x29, x19 * x23, #tostring(x33), #tostring(x9), -x33, x34 * x22, -x24, #tostring(x17), -x0, x15 .. "", x34 * x12, x2 .. ""))
+				acc += #(tostring(g(x2)) .. x18 .. tostring(g(x16)) .. x29 .. tostring(g(x24)) .. tostring(g(x7)) .. "s" .. "s" .. x30 .. "s" .. x31 .. x22 .. "s" .. "s" .. tostring(g(x0)) .. tostring(g(x0)) .. x12 .. "s" .. x23 .. x18 .. x16 .. x9 .. x34 .. "s" .. x17 .. "s" .. tostring(g(x17)) .. tostring(g(x21)) .. "s" .. x21 .. "s" .. tostring(g(x13)) .. "s" .. x7 .. "s" .. x34 .. tostring(g(x23)) .. "s" .. tostring(g(x1)) .. "s" .. x31 .. x9 .. tostring(g(x20)) .. tostring(g(x15)) .. tostring(g(x32)) .. tostring(g(x15)) .. x19 .. tostring(g(x11)) .. "s" .. tostring(g(x10)) .. tostring(g(x22)) .. x4 .. tostring(g(x9)) .. "s" .. "s" .. tostring(g(x20)) .. x15 .. "s" .. "s" .. tostring(g(x31)) .. "s" .. "s" .. x33 .. tostring(g(x22)) .. x30 .. "s" .. tostring(g(x14)) .. "s" .. tostring(g(x0)) .. x25 .. x24 .. tostring(g(x29)) .. x32 .. "s" .. x23 .. "s" .. x22 .. x14 .. x34 .. "s" .. x18 .. tostring(g(x18)) .. tostring(g(x6)) .. tostring(g(x27)) .. x15 .. "s" .. tostring(g(x18)) .. x14 .. tostring(g(x32)) .. x6 .. tostring(g(x21)) .. tostring(g(x4)) .. "s" .. "s" .. tostring(g(x21)) .. tostring(g(x20)) .. tostring(g(x19)) .. x30 .. tostring(g(x10)) .. "s" .. x24 .. "s" .. x0 .. x14 .. tostring(g(x20)) .. x28 .. x7 .. x9 .. tostring(g(x33)) .. "s" .. tostring(g(x16)) .. tostring(g(x11)) .. "s" .. "s" .. x29 .. tostring(g(x21)))
+				acc += (if x21 > x0 then (if x4 > x20 then (if x20 > x15 then (if x20 > x15 then (if x4 > x17 then (if x0 > x34 then (if x4 > x19 then (if x11 > x26 then (if x4 > x15 then (if x19 > x32 then (if x1 > x22 then (if x10 > x0 then (if x0 > x16 then (if x4 > x8 then (if x7 > x7 then (if x1 > x21 then (if x10 > x16 then (if x16 > x1 then (if x7 > x20 then (if x26 > x10 then (if x17 > x30 then (if x15 > x2 then (if x20 > x6 then (if x33 > x16 then (if x30 > x34 then (if x28 > x29 then (if x13 > x26 then (if x0 > x29 then (if x10 > x17 then (if x0 > x2 then (if x27 > x6 then (if x27 > x24 then (if x11 > x29 then (if x25 > x9 then (if x28 > x12 then (if x8 > x24 then (if x32 > x24 then (if x13 > x30 then (if x31 > x21 then (if x11 > x6 then x26 else g(x31)) else g(x1)) else g(x10)) else g(x6)) else g(x29)) else g(x1)) else g(x13)) else g(x4)) else g(x14)) else g(x0)) else g(x4)) else g(x0)) else g(x11)) else g(x0)) else g(x12)) else g(x0)) else g(x27)) else g(x0)) else g(x7)) else g(x18)) else g(x16)) else g(x11)) else g(x14)) else g(x4)) else g(x29)) else g(x17)) else g(x33)) else g(x34)) else g(x4)) else g(x23)) else g(x6)) else g(x26)) else g(x29)) else g(x1)) else g(x26)) else g(x24)) else g(x12)) else g(x0)) else g(x18)) else g(x0))
+				acc += w1 + w35
+				acc += q.k
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x34
+end
+print(pcall(big, 0, 1))
+
+--== RV_AOD_PRNL_9_L77_M30_iter
+-- R18 / AO-d (rev_fix_p): native generic for (fix_wx) in a spilled state machine under register pressure; generator
+-- tasks/rev_fix_p/work/gen_pressure_nl.py seeds 0-299 (same text). injected normal/roblox O0-O1: P5 pass, v2/k20 loud budget refusal.
+-- Acceptance for an AO-d fix: forced pass 9/9 and injected (tasks/rev_fix_p/work/inject.py) pass in normal/forced/roblox.
+-- gen_pressure_nl seed 9 scale 1.00: 77 locals, 31-variable generic for (outer: iter), statements near the register limit
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {}
+M.__index = M
+function M:sum(...)
+	return select("#", ...) + (self.base or 0)
+end
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 30)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34, x35, x36, x37, x38, x39 = a + 30, a + 31, a + 32, a + 33, a + 34, a + 35, a + 36, a + 37, a + 38, a + 39
+	local x40, x41, x42, x43, x44, x45, x46, x47, x48, x49 = a + 40, a + 41, a + 42, a + 43, a + 44, a + 45, a + 46, a + 47, a + 48, a + 49
+	local x50, x51, x52, x53, x54, x55, x56, x57, x58, x59 = a + 50, a + 51, a + 52, a + 53, a + 54, a + 55, a + 56, a + 57, a + 58, a + 59
+	local x60, x61, x62, x63, x64, x65, x66, x67, x68, x69 = a + 60, a + 61, a + 62, a + 63, a + 64, a + 65, a + 66, a + 67, a + 68, a + 69
+	local x70, x71, x72, x73, x74, x75, x76 = a + 70, a + 71, a + 72, a + 73, a + 74, a + 75, a + 76
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	for ii, iv in Iter do
+		for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30 in gen, data, 0 do
+			acc += select(2, cnt(x56 .. "", #tostring(x42), x33 * x54, x24 * x55, x20 .. "", x66 .. "", x51 * x7, -x10, #tostring(x48), #tostring(x40), x28 .. "", x24 * x33, #tostring(x6), x64 .. "", -x64, x13 * x58, x48 * x49, x48 .. "", x63 * x60, -x43, x22 .. "", -x51, -x42, x0 * x37, x61 * x51, -x25, x21 .. "", -x48, #tostring(x14), -x76, x16 * x2, #tostring(x73), -x17, x9 * x71, x40 .. "", -x37, x33 * x67, x2 .. "", -x14, x55 .. "", #tostring(x36), -x29, -x30, -x37, #tostring(x0), x15 * x9, -x30, #tostring(x76), -x1, x42 * x20, x43 * x9, #tostring(x2), #tostring(x15), x59 .. "", #tostring(x31), x59 * x51, -x64, -x20, x71 * x41, #tostring(x51), x38 .. "", -x17, x40 .. "", #tostring(x52), -x26, #tostring(x58), #tostring(x74), x52 * x35, x56 * x48, #tostring(x17), x4 .. "", #tostring(x6), x16 .. "", #tostring(x20), -x42, -x6, x73 * x0, -x41, x49 * x20, #tostring(x65)))
+			acc += x62 - (x35 - (x11 - (x59 - (x27 - (x53 - (x2 - (x20 - (x21 - (x20 - (x42 - (x43 - (x46 - (x52 - (x70 - (x56 - (x37 - (x25 - (x14 - (x45 - (x49 - (x10 - (x17 - (x33 - (x27 - (x10 - (x58 - (x44 - (x26 - (x54 - (x51 - (x44 - (x60 - (x22 - (x25 - (x13 - (x34 - (x32 - (x28 - (x51 - (x11 - (x48 - (x17 - (x47 - (x41 - (x12 - (x74 - (x0 - (x47 - (x69 - (x6 - (x24 - (x0 - (x56)))))))))))))))))))))))))))))))))))))))))))))))))))))
+			acc += #("s" .. x75 .. x43 .. "s" .. "s" .. x36 .. "s" .. "s" .. tostring(g(x28)) .. "s" .. x15 .. "s" .. "s" .. x52 .. tostring(g(x17)) .. "s" .. "s" .. "s" .. "s" .. tostring(g(x0)) .. x44 .. x49 .. x11 .. "s" .. "s" .. x59 .. x67 .. x47 .. "s" .. tostring(g(x15)) .. tostring(g(x2)) .. "s" .. tostring(g(x61)) .. x10 .. x71 .. "s" .. "s" .. "s" .. "s" .. "s" .. "s" .. x57 .. x31 .. tostring(g(x0)) .. "s" .. tostring(g(x29)) .. tostring(g(x56)) .. tostring(g(x39)) .. tostring(g(x69)) .. "s" .. x20 .. x26 .. "s" .. tostring(g(x1)) .. tostring(g(x0)) .. tostring(g(x58)) .. tostring(g(x29)) .. "s" .. x2 .. tostring(g(x39)) .. tostring(g(x54)) .. tostring(g(x61)) .. x6 .. x33 .. tostring(g(x30)) .. "s" .. "s" .. tostring(g(x64)) .. x40 .. "s" .. x67 .. x54 .. "s" .. tostring(g(x67)) .. x56 .. "s" .. tostring(g(x41)) .. tostring(g(x19)) .. "s" .. "s" .. "s" .. tostring(g(x59)) .. "s" .. "s" .. tostring(g(x23)) .. "s" .. x17 .. tostring(g(x0)) .. x1 .. tostring(g(x23)) .. "s" .. x12 .. x64 .. "s" .. x18 .. "s" .. x4 .. x0 .. tostring(g(x14)) .. x46 .. tostring(g(x24)) .. x58 .. x51 .. tostring(g(x59)) .. x63 .. tostring(g(x16)) .. tostring(g(x67)) .. tostring(g(x73)) .. tostring(g(x71)) .. "s" .. x42 .. tostring(g(x21)) .. tostring(g(x8)) .. x30 .. tostring(g(x44)) .. "s" .. x18 .. "s" .. tostring(g(x20)) .. "s" .. x2 .. tostring(g(x7)) .. "s" .. x38 .. tostring(g(x15)) .. x0 .. x45)
+			acc += select(2, cnt(k, 4, g(x66), x11, x16, k, x47, g(x44), x74, 4, x24, g(x23), k, k, x34, k, x68, 3, x26, g(x63), k, k, k, k, x6, 4, g(x20), k, x59, 4, g(x59), 4, x27, x47, k, 2, x36, g(x50), x67, x36, g(x67), 0, 3, 0, k, 9, k, 2, k, k, x30, x34, k, k, g(x65), 7, k, k, g(x69), k, g(x44)))
+			obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37 = x43, g(x33), g(x63), x12, g(x65), g(x69), g(x0), g(x58), g(x49), x43, g(x10), g(x69), g(x20), x39, x70, x74, g(x39), x27, x8, g(x70), x72, g(x37), x50, x51, x51, g(x41), x0, x21, x51, g(x59), x57, x28, g(x40), g(x0), x57, x69, x51, x63
+			acc += obj.f0 + obj.f37
+			acc += w1 + w30
+			if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+				print("then", k)
+			elseif k == 2 then
+				print("elseif", k)
+			end
+			print("after", k, acc)
+		end
+	end
+	return acc, x0, x76
+end
+print(pcall(big, 0, 1))
+
+--== RV_AOD_PRNL_142_L80_M16_both
+-- R18 / AO-d (rev_fix_p): native generic for (fix_wx) in a spilled state machine under register pressure; generator
+-- tasks/rev_fix_p/work/gen_pressure_nl.py seeds 0-299 (same text). injected normal/roblox O0-O1 loud refusal; forced O0g0-O2g2: v2/k20 refuse forced dispatch -> structured body overflows 255 registers (recompile); P5 forced pass 9/9.
+-- Acceptance for an AO-d fix: forced pass 9/9 and injected (tasks/rev_fix_p/work/inject.py) pass in normal/forced/roblox.
+-- gen_pressure_nl seed 142 scale 1.00: 80 locals, 17-variable generic for (outer: both), statements near the register limit
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {}
+M.__index = M
+function M:sum(...)
+	return select("#", ...) + (self.base or 0)
+end
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 16)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34, x35, x36, x37, x38, x39 = a + 30, a + 31, a + 32, a + 33, a + 34, a + 35, a + 36, a + 37, a + 38, a + 39
+	local x40, x41, x42, x43, x44, x45, x46, x47, x48, x49 = a + 40, a + 41, a + 42, a + 43, a + 44, a + 45, a + 46, a + 47, a + 48, a + 49
+	local x50, x51, x52, x53, x54, x55, x56, x57, x58, x59 = a + 50, a + 51, a + 52, a + 53, a + 54, a + 55, a + 56, a + 57, a + 58, a + 59
+	local x60, x61, x62, x63, x64, x65, x66, x67, x68, x69 = a + 60, a + 61, a + 62, a + 63, a + 64, a + 65, a + 66, a + 67, a + 68, a + 69
+	local x70, x71, x72, x73, x74, x75, x76, x77, x78, x79 = a + 70, a + 71, a + 72, a + 73, a + 74, a + 75, a + 76, a + 77, a + 78, a + 79
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16 in gen, data, 0 do
+				acc += x38 - (x58 - (x64 - (x77 - (x10 - (x46 - (x30 - (x11 - (x62 - (x24 - (x29 - (x25 - (x52))))))))))))
+				acc += (if x38 > x28 then (if x49 > x4 then (if x44 > x62 then (if x79 > x7 then (if x49 > x29 then (if x69 > x40 then (if x21 > x79 then (if x33 > x46 then (if x73 > x43 then (if x19 > x39 then (if x7 > x52 then (if x22 > x8 then (if x39 > x34 then (if x50 > x11 then (if x69 > x15 then (if x41 > x62 then (if x17 > x42 then (if x45 > x17 then (if x35 > x42 then (if x16 > x22 then (if x56 > x27 then (if x76 > x47 then (if x66 > x77 then (if x33 > x26 then (if x0 > x1 then (if x36 > x24 then (if x46 > x67 then (if x41 > x26 then (if x35 > x40 then (if x23 > x8 then (if x12 > x50 then (if x53 > x61 then (if x8 > x23 then (if x65 > x52 then (if x15 > x60 then (if x27 > x51 then (if x50 > x0 then (if x51 > x46 then (if x20 > x0 then (if x67 > x65 then x21 else g(x57)) else g(x77)) else g(x60)) else g(x33)) else g(x16)) else g(x62)) else g(x0)) else g(x23)) else g(x14)) else g(x72)) else g(x7)) else g(x11)) else g(x41)) else g(x0)) else g(x13)) else g(x39)) else g(x78)) else g(x65)) else g(x1)) else g(x37)) else g(x38)) else g(x20)) else g(x4)) else g(x50)) else g(x23)) else g(x79)) else g(x24)) else g(x45)) else g(x24)) else g(x31)) else g(x18)) else g(x0)) else g(x43)) else g(x69)) else g(x24)) else g(x23)) else g(x70)) else g(x43)) else g(x6)) else g(x55))
+				acc += x48 - (x27 - (x44 - (x64 - (x27 - (x0 - (x16 - (x53 - (x59 - (x62 - (x61 - (x49 - (x11 - (x13 - (x70 - (x70 - (x34 - (x36 - (x23 - (x52 - (x62 - (x18 - (x24 - (x26 - (x73 - (x55 - (x75 - (x11 - (x18 - (x41 - (x36 - (x63 - (x1 - (x11 - (x12 - (x64 - (x48 - (x27 - (x16 - (x77 - (x52 - (x37 - (x50 - (x73 - (x20 - (x23 - (x65 - (x44 - (x68 - (x32 - (x46 - (x15 - (x38 - (x28 - (x25 - (x25 - (x18 - (x9 - (x77 - (x69 - (x21 - (x57 - (x6 - (x0 - (x31 - (x53 - (x43 - (x65 - (x31 - (x0 - (x61 - (x30 - (x57 - (x46 - (x51 - (x32 - (x37 - (x72 - (x8 - (x45 - (x72 - (x47 - (x0 - (x70 - (x67 - (x12 - (x69 - (x0 - (x2 - (x60 - (x73 - (x0 - (x6 - (x62 - (x22 - (x76 - (x79 - (x51 - (x55 - (x40 - (x24 - (x35 - (x78 - (x41 - (x73 - (x31 - (x48 - (x10 - (x0 - (x76 - (x48 - (x22 - (x15 - (x8 - (x46 - (x61 - (x65 - (x44 - (x35 - (x67 - (x59 - (x38 - (x10 - (x57 - (x60 - (x59 - (x44 - (x41 - (x16 - (x9 - (x77 - (x65)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+				acc += select(2, cnt(#tostring(x56), #tostring(x39), -x76, x23 .. "", x2 .. "", #tostring(x26), x25 * x56, x43 * x47, -x77, x77 .. "", #tostring(x33), x9 * x18, x68 * x51, x55 .. "", x12 .. "", #tostring(x59), x19 * x37, x25 * x71, x32 * x36, #tostring(x58), -x70, #tostring(x4), x44 .. "", x20 * x43, -x29, x32 .. "", #tostring(x52), x47 * x22, #tostring(x43), x0 .. "", #tostring(x0), #tostring(x24), -x36, #tostring(x6), x77 * x44, x34 * x47, #tostring(x67), x0 .. "", #tostring(x18), x76 * x64, -x0, x14 * x4, -x28, x2 .. "", -x24, #tostring(x51), x2 .. "", -x45, #tostring(x19), -x65, -x57, #tostring(x48), -x24, -x61, #tostring(x1), #tostring(x39), x75 * x51, #tostring(x4), x22 .. "", x73 * x34, -x68, x74 .. "", x73 .. "", #tostring(x1), x14 .. "", #tostring(x74), #tostring(x6), -x65, x22 .. "", x27 .. "", #tostring(x30), x26 * x72, #tostring(x27), x44 * x39, x12 .. "", -x23, x19 .. "", #tostring(x63), x35 * x70, -x19, x60 * x30, -x28, x1 * x4, x65 * x60, -x31, x16 * x8, x29 * x17, x47 * x66, -x11))
+				acc += #(x68 .. "s" .. "s" .. tostring(g(x0)) .. x58 .. "s" .. tostring(g(x21)) .. "s" .. tostring(g(x29)) .. tostring(g(x55)) .. x55 .. tostring(g(x30)) .. tostring(g(x65)) .. x29 .. x24 .. tostring(g(x78)) .. tostring(g(x16)) .. tostring(g(x48)) .. "s" .. tostring(g(x60)) .. "s" .. x43 .. "s" .. x33 .. "s" .. tostring(g(x78)) .. x34 .. tostring(g(x74)) .. tostring(g(x17)) .. x55 .. tostring(g(x49)) .. "s" .. tostring(g(x46)) .. tostring(g(x71)) .. "s" .. x32 .. "s" .. "s" .. x25 .. "s" .. x34 .. x20 .. tostring(g(x18)) .. "s" .. "s" .. "s" .. tostring(g(x15)) .. x22 .. tostring(g(x22)) .. "s" .. x24 .. x41 .. x7 .. tostring(g(x19)) .. x60 .. tostring(g(x79)) .. tostring(g(x67)) .. x51 .. x62 .. tostring(g(x25)) .. x56 .. x60 .. tostring(g(x59)) .. tostring(g(x16)) .. tostring(g(x16)) .. x19 .. tostring(g(x8)) .. x57 .. x13 .. x14 .. tostring(g(x2)) .. "s" .. x8 .. x0 .. "s" .. "s" .. "s" .. "s" .. x31 .. x53 .. "s" .. tostring(g(x66)) .. "s" .. x51 .. tostring(g(x72)) .. tostring(g(x18)) .. x0 .. "s" .. "s" .. x78 .. x41 .. x71 .. x23 .. tostring(g(x34)) .. "s" .. x55 .. tostring(g(x45)) .. "s" .. tostring(g(x0)) .. x55 .. "s" .. x30 .. "s" .. tostring(g(x66)) .. "s" .. x32 .. "s" .. "s" .. tostring(g(x68)) .. "s" .. x1 .. "s" .. "s" .. x65 .. tostring(g(x72)) .. "s" .. tostring(g(x50)) .. x4 .. "s" .. "s" .. x13 .. x27 .. "s" .. "s" .. x29 .. "s" .. tostring(g(x33)) .. tostring(g(x78)) .. "s" .. "s" .. "s" .. x77 .. tostring(g(x72)))
+				acc += w1 + w16
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x79
+end
+print(pcall(big, 0, 1))
+
+--== RV_AOD_PRNL_160_L34_M15_both
+-- R18 / AO-d (rev_fix_p): native generic for (fix_wx) in a spilled state machine under register pressure; generator
+-- tasks/rev_fix_p/work/gen_pressure_nl.py seeds 0-299 (same text). injected normal/roblox O0-O1: P5 pass, v2/k20 loud budget refusal.
+-- Acceptance for an AO-d fix: forced pass 9/9 and injected (tasks/rev_fix_p/work/inject.py) pass in normal/forced/roblox.
+-- gen_pressure_nl seed 160 scale 1.00: 34 locals, 16-variable generic for (outer: both), statements near the register limit
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {}
+M.__index = M
+function M:sum(...)
+	return select("#", ...) + (self.base or 0)
+end
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 15)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33 = a + 30, a + 31, a + 32, a + 33
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15 in gen, data, 0 do
+				acc += obj:sum(x30, g(x19), g(x15), g(x22), x30, x10, x25, g(x4), g(x26), x29, x4, g(x24), x2, g(x8), g(x2), x11, g(x25), x12, x13, g(x32), g(x23), x4, g(x24), g(x24), g(x24), x21, g(x1), g(x27), x0, g(x1), g(x27), g(x33), g(x9), x14, x14, x32, g(x0), g(x33), g(x31), g(x8), x4, x27, g(x27), x0, x22, g(x21), g(x1), g(x31), g(x0), g(x1), x4, g(x26), g(x21), g(x18), g(x27), x13, g(x15), x8, x13, x15, x16, g(x15), x2, x24, g(x13), g(x6), x2, x7, x29, x21, g(x15), g(x17), x0, g(x13), g(x1), g(x28), x15, g(x4), g(x31), x19, g(x13), g(x27), g(x10), g(x30), x27, g(x23), g(x19), g(x10), x19, x16, g(x32), g(x17), g(x19), g(x23), g(x12), x7, x12, g(x15), x27, g(x19), x27, g(x7), g(x26), x13, g(x0), g(x12), x18, x30, x11, g(x24), g(x0), g(x29), g(x28), x0, g(x12), x0, x25, g(x17), g(x9), x18, x30, g(x14), x12, g(x1), g(x26), g(x24), g(x26), x13, x0, g(x22), g(x16), x9, g(x0), x20, g(x22), x16, x9, g(x15), g(x21), x6, g(x0), x13, g(x30), g(x15), g(x27), g(x23), g(x8), x24, x19, g(x21), x6, x21, g(x7), x15, g(x16), g(x20), g(x0), x23, x25, g(x0), x17, x9, g(x26), x6, g(x16), g(x0), x16, x15, x19, x2)
+				acc += #("s" .. tostring(g(x29)) .. x0 .. tostring(g(x29)) .. tostring(g(x20)) .. "s" .. x11 .. x23 .. "s" .. "s" .. tostring(g(x11)) .. x10 .. x30 .. "s" .. x24 .. "s" .. "s" .. "s" .. "s" .. tostring(g(x20)) .. "s" .. x25 .. x18 .. x31 .. "s" .. x19 .. tostring(g(x0)) .. tostring(g(x15)) .. tostring(g(x2)) .. x19 .. "s" .. tostring(g(x4)) .. tostring(g(x26)) .. x22 .. x33 .. tostring(g(x26)) .. "s" .. tostring(g(x0)) .. tostring(g(x12)) .. "s" .. x6 .. x18 .. "s" .. "s" .. "s" .. x8 .. x23 .. "s" .. "s" .. x0 .. x13 .. tostring(g(x12)) .. x28 .. x7 .. x14 .. tostring(g(x29)) .. x0 .. tostring(g(x23)) .. x1 .. x0 .. x24 .. tostring(g(x32)) .. x21 .. x21 .. x4 .. x17 .. tostring(g(x10)) .. tostring(g(x26)) .. "s")
+				acc += #(x27 .. x10 .. "s" .. x15 .. x22 .. "s" .. x33 .. tostring(g(x9)) .. tostring(g(x7)) .. tostring(g(x29)) .. x12 .. "s" .. tostring(g(x12)) .. x6 .. "s" .. "s" .. "s" .. tostring(g(x24)) .. tostring(g(x11)) .. x31 .. "s" .. "s" .. tostring(g(x8)) .. tostring(g(x4)) .. tostring(g(x28)) .. "s" .. tostring(g(x28)) .. tostring(g(x12)) .. "s" .. "s" .. tostring(g(x27)) .. tostring(g(x16)) .. x21 .. tostring(g(x2)) .. tostring(g(x28)) .. x31 .. "s" .. x32 .. x1 .. tostring(g(x29)) .. tostring(g(x17)) .. x26 .. tostring(g(x11)) .. x9 .. "s" .. "s" .. tostring(g(x24)) .. x1 .. x14 .. tostring(g(x7)) .. tostring(g(x26)) .. tostring(g(x22)) .. "s" .. "s" .. tostring(g(x6)) .. "s" .. x17 .. tostring(g(x33)) .. x27 .. x26 .. "s" .. tostring(g(x0)) .. tostring(g(x30)) .. x8 .. x23 .. tostring(g(x29)) .. "s" .. tostring(g(x0)) .. "s" .. tostring(g(x19)) .. tostring(g(x0)) .. tostring(g(x20)) .. tostring(g(x7)) .. tostring(g(x0)) .. x4 .. x0 .. tostring(g(x29)) .. "s" .. "s" .. x19 .. "s" .. "s" .. tostring(g(x17)) .. x16 .. x6 .. "s" .. x10 .. tostring(g(x26)) .. x32 .. x32 .. tostring(g(x0)) .. x0 .. x0 .. x17 .. "s" .. "s" .. "s" .. "s" .. "s" .. tostring(g(x0)) .. tostring(g(x11)) .. x2 .. "s" .. x24 .. "s" .. x6 .. "s" .. x10 .. tostring(g(x8)) .. x31 .. tostring(g(x27)) .. "s" .. x1 .. x24 .. "s" .. "s" .. "s" .. tostring(g(x27)) .. x6 .. tostring(g(x12)) .. x10 .. "s" .. x27 .. x15 .. x16 .. "s" .. "s" .. tostring(g(x21)) .. x23 .. tostring(g(x25)) .. x0 .. tostring(g(x11)) .. "s" .. tostring(g(x9)) .. x14 .. "s" .. tostring(g(x26)) .. "s" .. tostring(g(x0)) .. tostring(g(x17)) .. tostring(g(x14)))
+				acc += w1 + w15
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x33
+end
+print(pcall(big, 0, 1))
+
+--== RV_AOD_PRNL_187_L32_M22_ipairs
+-- R18 / AO-d (rev_fix_p): native generic for (fix_wx) in a spilled state machine under register pressure; generator
+-- tasks/rev_fix_p/work/gen_pressure_nl.py seeds 0-299 (same text). injected normal/roblox O0-O1: P5 pass, v2/k20 loud budget refusal.
+-- Acceptance for an AO-d fix: forced pass 9/9 and injected (tasks/rev_fix_p/work/inject.py) pass in normal/forced/roblox.
+-- gen_pressure_nl seed 187 scale 1.00: 32 locals, 23-variable generic for (outer: ipairs), statements near the register limit
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {}
+M.__index = M
+function M:sum(...)
+	return select("#", ...) + (self.base or 0)
+end
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 22)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31 = a + 30, a + 31
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	for oi, ov in ipairs({4, 5}) do
+		for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22 in gen, data, 0 do
+			obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46 = x4, g(x29), g(x24), x4, g(x25), x19, x0, x0, x31, x17, x15, x29, x14, x12, g(x7), x21, x25, g(x4), g(x25), x24, g(x18), g(x7), x2, x24, g(x30), x17, g(x22), g(x13), x8, g(x18), x21, x24, x0, g(x21), x7, g(x11), g(x21), x7, x16, x28, x23, x28, g(x4), x0, x22, x17, g(x10)
+			acc += obj.f0 + obj.f46
+			acc += #("s" .. tostring(g(x8)) .. "s" .. x12 .. "s" .. x24 .. x0 .. "s" .. x10 .. tostring(g(x15)) .. x1 .. x22 .. x14 .. "s" .. x24 .. tostring(g(x17)) .. x21 .. "s" .. tostring(g(x21)) .. "s" .. "s" .. tostring(g(x24)) .. tostring(g(x24)) .. tostring(g(x7)) .. x28 .. x30 .. tostring(g(x11)) .. x24 .. x29 .. "s" .. "s" .. "s" .. x19 .. x30 .. x23 .. "s" .. "s" .. "s" .. x8 .. tostring(g(x19)) .. "s" .. "s" .. "s" .. x9 .. tostring(g(x14)) .. tostring(g(x26)) .. x28 .. x0 .. x31 .. x4 .. x4 .. "s" .. "s" .. x31 .. x16 .. "s" .. "s" .. "s" .. tostring(g(x13)) .. tostring(g(x17)) .. tostring(g(x21)) .. x30 .. tostring(g(x0)) .. "s" .. "s" .. tostring(g(x4)) .. x24 .. x0 .. "s" .. tostring(g(x10)) .. "s" .. "s" .. tostring(g(x2)) .. "s" .. tostring(g(x7)) .. "s" .. "s" .. "s" .. x29 .. x7 .. tostring(g(x18)) .. tostring(g(x26)) .. x25 .. "s" .. x14 .. "s" .. tostring(g(x18)) .. tostring(g(x1)) .. x7 .. x28 .. x13 .. x27 .. tostring(g(x22)) .. x1 .. x2 .. tostring(g(x7)) .. x20 .. "s" .. "s" .. tostring(g(x17)) .. tostring(g(x18)) .. tostring(g(x22)) .. tostring(g(x27)) .. tostring(g(x6)) .. "s" .. tostring(g(x0)) .. "s" .. x30 .. tostring(g(x27)) .. "s" .. "s" .. tostring(g(x9)) .. tostring(g(x10)) .. "s" .. tostring(g(x2)) .. x22 .. tostring(g(x16)) .. tostring(g(x22)) .. "s" .. tostring(g(x22)) .. tostring(g(x0)) .. x0 .. x22 .. tostring(g(x20)) .. x27 .. "s" .. "s" .. x7 .. x26 .. "s" .. tostring(g(x25)) .. "s")
+			obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46, obj.f47, obj.f48, obj.f49, obj.f50, obj.f51, obj.f52, obj.f53, obj.f54, obj.f55, obj.f56, obj.f57, obj.f58, obj.f59 = g(x18), g(x11), x30, g(x17), x20, g(x1), g(x0), g(x23), g(x9), g(x6), g(x0), g(x13), x26, x16, g(x15), g(x21), x24, x26, g(x1), g(x18), x9, x8, g(x21), g(x17), g(x6), x31, x31, x19, g(x21), g(x16), g(x0), g(x10), x19, g(x18), x2, x19, g(x22), g(x8), x9, g(x16), g(x21), g(x12), x27, x4, g(x16), g(x0), x14, x16, x6, g(x21), x31, g(x16), x18, g(x12), x0, g(x21), x6, x29, g(x18), g(x26)
+			acc += obj.f0 + obj.f59
+			do
+				local t = {x11, x21, k2 = x28, [x0 + 1000] = g(x10), x0, x10, x19, [x25 + 1000] = g(x13), k8 = x0, [x6 + 1000] = g(x18), [x29 + 1000] = g(x19), g(x4), [x2 + 1000] = g(x13), x1, [x8 + 1000] = g(x24), x15, [x21 + 1000] = g(x1), g(x1), x0, [x0 + 1000] = g(x22), g(x30), k21 = x2, g(x6), k23 = x27, g(x20), [x23 + 1000] = g(x21), x0, g(x11), [x14 + 1000] = g(x9), x7, [x15 + 1000] = g(x11), k31 = x28, [x8 + 1000] = g(x13), k33 = x30, g(x8), x8, k36 = x15, [x8 + 1000] = g(x23), x30, k39 = x6, g(x4), g(x12), x26, k43 = x4, x9, x0, g(x27), [x4 + 1000] = g(x12), k48 = x2, g(x11), x18, [x0 + 1000] = g(x29), [x2 + 1000] = g(x4), k53 = x30, x11, k55 = x8, x8, [x6 + 1000] = g(x6), x28, g(x30), [x13 + 1000] = g(x0), x29, x11}
+				acc += #t + (t.k1 or 0)
+			end
+			acc += obj:sum(x29, x22, x21, g(x11), x11, g(x29), x26, g(x8), x30, g(x26), x21, g(x15), x0, x8, g(x0), x22, g(x20), x0, g(x28), x10, g(x19), g(x13), g(x0), g(x24), x31, g(x25), g(x15), g(x15), g(x13), x11, x25, x30, g(x4), g(x8), x0, g(x10), x15, x10, x29, x13, g(x31), x1, x25, g(x1), g(x0), g(x28), g(x10), g(x12), x7, x6, x19, g(x10), g(x24), g(x9), x22, x2, g(x20), g(x16), x30, g(x31), g(x13), g(x11), x30, x14, x25, x4, g(x6), g(x9), x7, x20, x28, g(x14), x15, g(x31), x0, x31, g(x0), x19, x15, x9, g(x4), g(x9), x29, g(x17), x7, g(x23), x15, g(x24), g(x22), x19, x14, x0, x28, g(x19), g(x31), g(x13), g(x18), x12, x26, x0, x0, g(x10), x27, g(x18), x0, g(x12))
+			acc += w1 + w22
+			if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+				print("then", k)
+			elseif k == 2 then
+				print("elseif", k)
+			end
+			print("after", k, acc)
+		end
+	end
+	return acc, x0, x31
+end
+print(pcall(big, 0, 1))
+
+--== RV_AOD_PRNL_209_L35_M35_both
+-- R18 / AO-d (rev_fix_p): native generic for (fix_wx) in a spilled state machine under register pressure; generator
+-- tasks/rev_fix_p/work/gen_pressure_nl.py seeds 0-299 (same text). injected normal/roblox O0-O1: P5 pass, v2/k20 loud budget refusal.
+-- Acceptance for an AO-d fix: forced pass 9/9 and injected (tasks/rev_fix_p/work/inject.py) pass in normal/forced/roblox.
+-- gen_pressure_nl seed 209 scale 1.00: 35 locals, 36-variable generic for (outer: both), statements near the register limit
+local function g(n)
+	return n // 7
+end
+local function cnt(...)
+	local s = 0
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		s += type(v) == "number" and v or #tostring(v)
+	end
+	return select("#", ...), s
+end
+local M = {}
+M.__index = M
+function M:sum(...)
+	return select("#", ...) + (self.base or 0)
+end
+local data = {}
+for i = 1, 60 do
+	data[i] = i % 7
+end
+local function gen(s, c)
+	if c < 3 then
+		c += 1
+		return c, table.unpack(s, 1, 35)
+	end
+end
+local Iter = setmetatable({}, {__iter = function(t)
+	local i = 0
+	return function()
+		i += 1
+		if i <= 2 then
+			return i, i * 3
+		end
+	end
+end})
+local big
+big = function(a, b)
+	local x0, x1, x2, x3, x4, x5, x6, x7, x8, x9 = a + 0, a + 1, a + 2, tonumber("2"), a + 4, tonumber("5"), a + 6, a + 7, a + 8, a + 9
+	local x10, x11, x12, x13, x14, x15, x16, x17, x18, x19 = a + 10, a + 11, a + 12, a + 13, a + 14, a + 15, a + 16, a + 17, a + 18, a + 19
+	local x20, x21, x22, x23, x24, x25, x26, x27, x28, x29 = a + 20, a + 21, a + 22, a + 23, a + 24, a + 25, a + 26, a + 27, a + 28, a + 29
+	local x30, x31, x32, x33, x34 = a + 30, a + 31, a + 32, a + 33, a + 34
+	local obj = setmetatable({base = x1}, M)
+	local acc = 0
+	for oi, ov in ipairs({4, 5}) do
+		for ii, iv in Iter do
+			for k, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24, w25, w26, w27, w28, w29, w30, w31, w32, w33, w34, w35 in gen, data, 0 do
+				acc += x12 - (x6 - (x4 - (x20 - (x6 - (x8 - (x23 - (x23 - (x20 - (x31 - (x32 - (x11 - (x10 - (x0 - (x19 - (x1 - (x11 - (x25 - (x18 - (x12 - (x0 - (x4 - (x22 - (x0 - (x1 - (x16 - (x9 - (x24 - (x8 - (x33 - (x29 - (x20 - (x18 - (x0 - (x32 - (x25 - (x12 - (x0 - (x2 - (x23 - (x29 - (x23 - (x25 - (x19 - (x1 - (x26 - (x0 - (x31 - (x22 - (x0 - (x19 - (x26 - (x7 - (x0 - (x7 - (x9 - (x8 - (x13 - (x11 - (x27 - (x18 - (x25 - (x17 - (x34 - (x26 - (x10 - (x19 - (x6 - (x20 - (x12 - (x22 - (x25 - (x4 - (x13 - (x14 - (x32 - (x31 - (x27 - (x33 - (x0 - (x17 - (x32 - (x30))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+				obj.f0, obj.f1, obj.f2, obj.f3, obj.f4, obj.f5, obj.f6, obj.f7, obj.f8, obj.f9, obj.f10, obj.f11, obj.f12, obj.f13, obj.f14, obj.f15, obj.f16, obj.f17, obj.f18, obj.f19, obj.f20, obj.f21, obj.f22, obj.f23, obj.f24, obj.f25, obj.f26, obj.f27, obj.f28, obj.f29, obj.f30, obj.f31, obj.f32, obj.f33, obj.f34, obj.f35, obj.f36, obj.f37, obj.f38, obj.f39, obj.f40, obj.f41, obj.f42, obj.f43, obj.f44, obj.f45, obj.f46, obj.f47, obj.f48, obj.f49, obj.f50, obj.f51, obj.f52, obj.f53, obj.f54, obj.f55, obj.f56, obj.f57, obj.f58, obj.f59 = g(x23), g(x34), x26, g(x17), x29, g(x33), g(x7), x8, x28, x0, x19, g(x8), x7, g(x9), x20, x18, x34, g(x14), g(x8), x30, g(x31), x19, g(x8), g(x27), g(x28), x27, g(x16), g(x34), x8, x27, x14, g(x34), g(x6), g(x27), x20, g(x26), g(x28), g(x9), g(x24), g(x19), g(x20), g(x23), x24, x15, g(x30), x12, x17, x26, g(x34), g(x22), x30, x0, g(x30), g(x26), g(x8), x18, g(x30), g(x0), g(x21), g(x21)
+				acc += obj.f0 + obj.f59
+				acc += select(2, cnt(#tostring(x1), #tostring(x23), -x2, x0 * x29, x19 * x23, #tostring(x33), #tostring(x9), -x33, x34 * x22, -x24, #tostring(x17), -x0, x15 .. "", x34 * x12, x2 .. ""))
+				acc += #(tostring(g(x2)) .. x18 .. tostring(g(x16)) .. x29 .. tostring(g(x24)) .. tostring(g(x7)) .. "s" .. "s" .. x30 .. "s" .. x31 .. x22 .. "s" .. "s" .. tostring(g(x0)) .. tostring(g(x0)) .. x12 .. "s" .. x23 .. x18 .. x16 .. x9 .. x34 .. "s" .. x17 .. "s" .. tostring(g(x17)) .. tostring(g(x21)) .. "s" .. x21 .. "s" .. tostring(g(x13)) .. "s" .. x7 .. "s" .. x34 .. tostring(g(x23)) .. "s" .. tostring(g(x1)) .. "s" .. x31 .. x9 .. tostring(g(x20)) .. tostring(g(x15)) .. tostring(g(x32)) .. tostring(g(x15)) .. x19 .. tostring(g(x11)) .. "s" .. tostring(g(x10)) .. tostring(g(x22)) .. x4 .. tostring(g(x9)) .. "s" .. "s" .. tostring(g(x20)) .. x15 .. "s" .. "s" .. tostring(g(x31)) .. "s" .. "s" .. x33 .. tostring(g(x22)) .. x30 .. "s" .. tostring(g(x14)) .. "s" .. tostring(g(x0)) .. x25 .. x24 .. tostring(g(x29)) .. x32 .. "s" .. x23 .. "s" .. x22 .. x14 .. x34 .. "s" .. x18 .. tostring(g(x18)) .. tostring(g(x6)) .. tostring(g(x27)) .. x15 .. "s" .. tostring(g(x18)) .. x14 .. tostring(g(x32)) .. x6 .. tostring(g(x21)) .. tostring(g(x4)) .. "s" .. "s" .. tostring(g(x21)) .. tostring(g(x20)) .. tostring(g(x19)) .. x30 .. tostring(g(x10)) .. "s" .. x24 .. "s" .. x0 .. x14 .. tostring(g(x20)) .. x28 .. x7 .. x9 .. tostring(g(x33)) .. "s" .. tostring(g(x16)) .. tostring(g(x11)) .. "s" .. "s" .. x29 .. tostring(g(x21)))
+				acc += (if x21 > x0 then (if x4 > x20 then (if x20 > x15 then (if x20 > x15 then (if x4 > x17 then (if x0 > x34 then (if x4 > x19 then (if x11 > x26 then (if x4 > x15 then (if x19 > x32 then (if x1 > x22 then (if x10 > x0 then (if x0 > x16 then (if x4 > x8 then (if x7 > x7 then (if x1 > x21 then (if x10 > x16 then (if x16 > x1 then (if x7 > x20 then (if x26 > x10 then (if x17 > x30 then (if x15 > x2 then (if x20 > x6 then (if x33 > x16 then (if x30 > x34 then (if x28 > x29 then (if x13 > x26 then (if x0 > x29 then (if x10 > x17 then (if x0 > x2 then (if x27 > x6 then (if x27 > x24 then (if x11 > x29 then (if x25 > x9 then (if x28 > x12 then (if x8 > x24 then (if x32 > x24 then (if x13 > x30 then (if x31 > x21 then (if x11 > x6 then x26 else g(x31)) else g(x1)) else g(x10)) else g(x6)) else g(x29)) else g(x1)) else g(x13)) else g(x4)) else g(x14)) else g(x0)) else g(x4)) else g(x0)) else g(x11)) else g(x0)) else g(x12)) else g(x0)) else g(x27)) else g(x0)) else g(x7)) else g(x18)) else g(x16)) else g(x11)) else g(x14)) else g(x4)) else g(x29)) else g(x17)) else g(x33)) else g(x34)) else g(x4)) else g(x23)) else g(x6)) else g(x26)) else g(x29)) else g(x1)) else g(x26)) else g(x24)) else g(x12)) else g(x0)) else g(x18)) else g(x0))
+				acc += w1 + w35
+				if k == 9 or (if x3 ~= k then k else x5) > g(20) then
+					print("then", k)
+				elseif k == 2 then
+					print("elseif", k)
+				end
+				print("after", k, acc)
+			end
+		end
+	end
+	return acc, x0, x34
+end
+print(pcall(big, 0, 1))

@@ -15260,7 +15260,7 @@ parseAuto = function(bytecode, options)
 end end --[[v16k integ: close R3]]
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
-local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
 	options = options or {}
 	if options.disassemble then
 		return Decompiler.disassemble(bytecode, options)
@@ -15269,6 +15269,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	chunk.outerSkip = outerSkip
 	chunk.buOff = outerSkip.buOff -- v16k fix_62127 (BU2): set by a retry below
 	chunk.ctorSkip = ctorSkip -- v16k read2: measured-overflow refusals survive a fresh analysis (R2).
+	chunk.forceRefusals = forceRefusals -- v16k fix_p (rollback): separate from inline/constructor retry policy.
 	chunk.inlineUsers, chunk.inlineLiterals, chunk.inlineCallers = {}, {}, {} -- v16k deinline2 BQ: accepted-site dependencies.
 	chunk.btTargetOnly = outerSkip.btTargetOnly -- v16k read2 R29: monotone whole-chunk endpoint choice.
 	if options.strict and chunk.trailingBytes > 0 then
@@ -16154,6 +16155,10 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		fctx.rtLocal = true
 	end
 	local body = printer:functionBody(chunk.main, fctx)
+	-- v16k fix_p (rollback): no policy decision or final output may consume a refused attempt's state.
+	if forceRefusals and #forceRefusals.pending > 0 then
+		return nil
+	end
 	if printer.retryOuter then
 		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
 	end
@@ -16219,6 +16224,23 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	return header .. body
 end
 
+-- v16k fix_p (rollback): clone the retry data graph without adding a chunk-level binding.
+function Printer.copyAttemptState(x, seen)
+	if type(x) ~= "table" then
+		return x
+	end
+	seen = seen or {}
+	if seen[x] then
+		return seen[x]
+	end
+	local result = {}
+	seen[x] = result
+	for k, v in x do
+		result[k] = Printer.copyAttemptState(v, seen)
+	end
+	return result
+end
+
 function Decompiler.decompile(bytecode, options)
 	-- v16j: keep public argument-error locations and include all retry work in lastInfo.ms (regress RDI11)
 	if type(bytecode) ~= "string" then
@@ -16228,13 +16250,40 @@ function Decompiler.decompile(bytecode, options)
 	-- v16j: refusals are monotone and call-site-specific; retry until every emitted binding is real
 	-- (regress RDI11_definition_outside_printed_scope).
 	local outerSkip, ctorSkip = { inline = {} }, {} -- v16k deinline2 BQ: print-time frame refusals survive reparsing.
+	-- v16k fix_p (rollback): only refusal decisions survive an abandoned forced attempt.
+	local forceRefusals = options and options.forceDispatch and { known = {}, pending = {} } or nil
 	for _ = 1, 256 do
-		local source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		local source
+		if forceRefusals then
+			forceRefusals.pending = {}
+			local attempt = Printer.copyAttemptState({ outerSkip, ctorSkip })
+			local ok, result = pcall(decompileOnce, bytecode, options, attempt[1], clock0, attempt[2], forceRefusals)
+			if #forceRefusals.pending > 0 then
+				local added = false
+				for _, refusal in forceRefusals.pending do
+					if forceRefusals.known[refusal.id] == nil then
+						forceRefusals.known[refusal.id] = refusal.reason
+						added = true
+					end
+				end
+				if not added then
+					error("internal error: repeated forced-dispatch refusal", 0)
+				end
+			else
+				if not ok then
+					error(result, 0)
+				end
+				outerSkip, ctorSkip = attempt[1], attempt[2]
+				source = result
+			end
+		else
+			source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		end
 		if source then
 			return source
 		end
 	end
-	-- each retry disables at least one more call site, so this cannot happen; never loop forever
+	-- Each retry adds a refusal or advances an existing policy; never loop forever.
 	error("internal error: printed bindings or constructor locals did not converge", 0)
 end end --[[v16k integ (kH): close H8]]
 
@@ -16295,23 +16344,18 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): a fresh attempt prints the known-safe alternative without speculative state.
+			local refusal = self.chunk.forceRefusals.known[p.id]
+			if refusal ~= nil then
+				self.errors += 1
+				local note = string.rep("\t", fctx.indent) .. "-- note: forced dispatch refused: " .. refusal .. "\n"
+				local body = baseFunctionBody(self, p, fctx)
+				self:checkCtorLocals(fctx)
+				return note .. body
+			end
 			-- v16k fix_p: forced-only refusal may use the known structured body, with an explicit warning.
 			-- Preserve that AST before dispatch constructor moves mutate statements shared with basic blocks.
-			local function copy(x, seen)
-				if type(x) ~= "table" then
-					return x
-				end
-				seen = seen or {}
-				if seen[x] then
-					return seen[x]
-				end
-				local result = {}
-				seen[x] = result
-				for k, v in x do
-					result[k] = copy(v, seen)
-				end
-				return result
-			end
+			local copy = Printer.copyAttemptState
 			p.dispatchStructuredAst = p.dispatchStructuredAst or copy(p.ast)
 			local saved = table.clone(fctx)
 			saved.scopes, saved.counts = table.clone(fctx.scopes), table.clone(fctx.counts)
@@ -16330,6 +16374,8 @@ function Printer:functionBody(p, fctx)
 			local savedSkip = copy(self.chunk.outerSkip)
 			local savedLocals = #fctx.printedLocals -- v16k integ: read2 R2 (rollback below).
 			local savedSites = #self.fixfSites -- v16k fix-f: the discarded attempt's operands do not exist
+			local pending = self.chunk.forceRefusals.pending
+			local savedRefusals = #pending -- v16k fix_p (rollback): discard nested decisions with their parent text.
 			local ok, res = pcall(self.dispatchBody, self, p, fctx)
 			if ok then
 				p.usedDispatch = true
@@ -16339,6 +16385,11 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): collect all refusals; the local repair only lets this discarded pass continue.
+			for n = #pending, savedRefusals + 1, -1 do
+				pending[n] = nil
+			end
+			table.insert(pending, { id = p.id, reason = string.gsub(tostring(res), "[\r\n]", " ") })
 			table.clear(fctx)
 			for k, v in saved do
 				fctx[k] = v

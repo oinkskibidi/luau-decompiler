@@ -55,23 +55,18 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): a fresh attempt prints the known-safe alternative without speculative state.
+			local refusal = self.chunk.forceRefusals.known[p.id]
+			if refusal ~= nil then
+				self.errors += 1
+				local note = string.rep("\t", fctx.indent) .. "-- note: forced dispatch refused: " .. refusal .. "\n"
+				local body = baseFunctionBody(self, p, fctx)
+				self:checkCtorLocals(fctx)
+				return note .. body
+			end
 			-- v16k fix_p: forced-only refusal may use the known structured body, with an explicit warning.
 			-- Preserve that AST before dispatch constructor moves mutate statements shared with basic blocks.
-			local function copy(x, seen)
-				if type(x) ~= "table" then
-					return x
-				end
-				seen = seen or {}
-				if seen[x] then
-					return seen[x]
-				end
-				local result = {}
-				seen[x] = result
-				for k, v in x do
-					result[k] = copy(v, seen)
-				end
-				return result
-			end
+			local copy = Printer.copyAttemptState
 			p.dispatchStructuredAst = p.dispatchStructuredAst or copy(p.ast)
 			local saved = table.clone(fctx)
 			saved.scopes, saved.counts = table.clone(fctx.scopes), table.clone(fctx.counts)
@@ -90,6 +85,8 @@ function Printer:functionBody(p, fctx)
 			local savedSkip = copy(self.chunk.outerSkip)
 			local savedLocals = #fctx.printedLocals -- v16k integ: read2 R2 (rollback below).
 			local savedSites = #self.fixfSites -- v16k fix-f: the discarded attempt's operands do not exist
+			local pending = self.chunk.forceRefusals.pending
+			local savedRefusals = #pending -- v16k fix_p (rollback): discard nested decisions with their parent text.
 			local ok, res = pcall(self.dispatchBody, self, p, fctx)
 			if ok then
 				p.usedDispatch = true
@@ -99,6 +96,11 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): collect all refusals; the local repair only lets this discarded pass continue.
+			for n = #pending, savedRefusals + 1, -1 do
+				pending[n] = nil
+			end
+			table.insert(pending, { id = p.id, reason = string.gsub(tostring(res), "[\r\n]", " ") })
 			table.clear(fctx)
 			for k, v in saved do
 				fctx[k] = v
