@@ -66,6 +66,13 @@ def nested_captures(n):
     return loop + "\n" + guards + "end\n" + tail + suffix
 
 
+def many_captured(n):
+    # Each later write forces a distinct by-reference capture in the same loop.
+    body = "".join(f"local x{i} = values[{i}]\nout[{i}] = function() return x{i} end\nx{i} += step\n"
+                   for i in range(1, n + 1))
+    return "local values, count, step = ...\nlocal out = {}\nfor i = 1, count do\n" + body + "end\nreturn out"
+
+
 def inline(n, seed=0):
     # Preserve scale2's template weights and PRNG order.
     templates = [
@@ -185,6 +192,7 @@ FAMILIES = {
     "returns": Family(lambda n: "local x = ...\n" + "".join(
         f"if x == {i} then return {i} end\n" for i in range(n)) + "return -1", 64, 1024),
     "nested_captures": Family(nested_captures, 64, 1024),
+    "many_captured": Family(many_captured, 12, 192, 168),
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
 LIMIT = {"linear": 1.3}

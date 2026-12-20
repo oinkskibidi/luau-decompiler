@@ -91,6 +91,16 @@ class WorkflowTools(unittest.TestCase):
                 if kind == "closure":
                     self.assertEqual(value, 128)
 
+    def test_scaling_many_captured(self):
+        from bundle.luaubc import OP
+
+        family = FAMILIES["many_captured"]
+        for config in H.CONFIGS:
+            with self.subTest(config=config):
+                chunk = Chunk(H.compile_src(family.source(family.cap), *config))
+                refs = [b for _, op, a, b, *_ in chunk.protos[chunk.main].code if op == OP["CAPTURE"] and a == 1]
+                self.assertEqual(len(set(refs)), family.cap)
+
     def test_suite_assembly(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

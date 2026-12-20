@@ -402,6 +402,8 @@ repeats vararg selection, and `repeat_break`, `elseif_locals` and `returns`
 grow loops with exits, arms with scoped locals and early returns respectively.
 `nested_captures` grows the number of conditional breaks after a loop capture
 and the length of their shared tail together, keeping nesting depth fixed.
+`many_captured` grows the number of distinct loop locals captured by reference,
+one closure per local, up to 192 to stay within the compiler's local limit.
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
