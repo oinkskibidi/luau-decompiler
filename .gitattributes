@@ -1,1 +1,3 @@
 *.luau linguist-language=Luau
+# Module-ending blank lines are interior separators in the line-preserving bundle.
+src/*.luau whitespace=-blank-at-eof
