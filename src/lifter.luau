@@ -222,6 +222,7 @@ local function hasVararg(x, seen)
 	end
 	return false
 end
+Lifter.hasVararg = hasVararg -- v16k integ (#56 CX x kH): for code outside kH block H2 (CX's iife branch in Printer:expr, block H7)
 -- a statement produced while a table constructor is still being filled (inlined call inside the constructor)
 -- can stay inside the constructor (see fix_ctor_inline_stmt.py) when nothing can be reordered
 function Lifter:tryCtorBuffer(s, must, cinfo)

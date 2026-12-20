@@ -926,6 +926,10 @@ function Printer:expr(e, fctx, ctxPrec)
 			v.localEnd = math.min(v.localEnd or math.huge, (fctx.seq or 0) + 0.5)
 		end
 		fctx.localRoot = root
+		-- v16k fix_62127 (CX): a body that uses the enclosing function's `...` gets the varargs passed through
+		if Lifter.hasVararg(e.stmts) or Lifter.hasVararg(e.value) then -- v16k integ (#56 CX x kH): hasVararg is local to kH block H2 (Lifter.hasVararg below it)
+			return "(function(...)\n" .. table.concat(lines, "\n") .. "\n" .. string.rep("\t", fctx.indent) .. "end)(...)"
+		end
 		return "(function()\n" .. table.concat(lines, "\n") .. "\n" .. string.rep("\t", fctx.indent) .. "end)()"
 	end
 	self.errors += 1
