@@ -9,7 +9,7 @@ on:
       generator:
         description: Program generator
         type: choice
-        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4]
+        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4, fuzz_r5]
         required: true
       seeds:
         description: 'Seed range (start:count)'
@@ -81,7 +81,7 @@ jobs:
           ID: ${{ matrix.id }}
         run: |
           IFS=, read -ra modes <<< "$MODES"
-          python "tests/$GENERATOR.py" "./$BUILD" "$START" "$COUNT" "${modes[@]}" > "hunt-$ID.txt"
+          python "tests/$GENERATOR.py" "./$BUILD" "$START" "$COUNT" "${modes[@]}" > "hunt-$ID.txt" 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -118,3 +118,4 @@ jobs:
           path: failures.txt
           if-no-files-found: error
           overwrite: true
+          retention-days: 7

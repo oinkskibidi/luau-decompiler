@@ -256,6 +256,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 	local M = t
 	local pc = f
 	local openMulti = false
+	local direct = true
 	while pc < M do
 		local i = p.code[pc]
 		if not i or i.dead then
@@ -291,11 +292,20 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		if (i.op == OP.SETTABLE or i.op == OP.SETTABLEKS or i.op == OP.SETTABLEN or i.op == OP.SETLIST) and not i.ctor then
 			return false, pc
 		end
+		if pc == t then
+			direct = true
+		end
 		local tt = jumpTarget(i)
 		if tt then
 			if tt <= pc or tt < f then
 				return false, pc
 			end
+			-- With the same merge, the first jump reached straight from f or t
+			-- contributes at least its suffix's call count, even within a block.
+			if direct and pc == budgetPc and M == budgetEnd then
+				return false, nil, M
+			end
+			direct = false
 			if tt > M then
 				M = tt
 				-- calls(j.pc) includes calls(t). Extending a valid forward DAG cannot
@@ -643,6 +653,11 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					-- computed in a temporary and moved at the end, constant operands are folded (`x = false or f()`)
 					if state.assigned and sharedCell(T) then
 						error({ regionFail = "captured target store" })
+					end
+					-- A region keeps T outside pending, so repeated updates can grow past
+					-- the main lifter's register budget. Keep the branch as statements instead.
+					if state.assigned and state.uses > 0 and Lifter.overInlineDepth(e) then
+						error({ regionFail = "target depth" })
 					end
 					state.cur = e
 					state.sum = sum

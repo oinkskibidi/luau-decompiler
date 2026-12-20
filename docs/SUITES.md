@@ -9,14 +9,20 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 212 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 198 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 4 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
+| `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
+| `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
 The counts above track the imported sections. Six of the original 222 ledger
 cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
+Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50661985011).
+Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
+Another three moved with the cross-level table-order fix for #69.
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
@@ -26,6 +32,11 @@ Names must be unique across the two hand suites, `regress.luau` and all
 new files because they identify failures. `tests/suite_files.py` reads the
 hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
 order. Existing cases stay in place. Frozen snapshots do not read live files.
+
+The CI bundle job runs `tests/cross_power.py` across optimization and debug
+levels for saved reads and selected table-order cases. The entire trace must
+match one original endpoint. Forced O0-to-optimized R19 comparisons remain
+in non-gating triage while #14 is open.
 
 ## Non-gating behaviour triage
 

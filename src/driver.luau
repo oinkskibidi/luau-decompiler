@@ -73,7 +73,11 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 		end
 		return n
 	end
+	local hasSetlist = false
 	for _, st in list do
+		if st.setlist or (st.t == "callstmt" and st.call.setlistMulti) then
+			hasSetlist = true
+		end
 		for _, key in { "thenB", "elseB", "body" } do
 			if type(st[key]) == "table" then
 				rejoinCtors(st[key], nextTemp, p)
@@ -101,7 +105,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 				local v1 = x.values and x.values[1]
 				if tg and tg.t == "index" and v1 and v1.t == "closure" and tg.key.t == "k" and DI_CHUNK
 					and DI_CHUNK.protos[v1.proto] and DI_CHUNK.protos[v1.proto].debugname == tg.key.v then
-					if not (tg.obj.t == "reg" and tg.obj.r == R) then
+					-- Only a SETLIST can undo namedAt. Rejoining can remove such stores, never add one.
+					if not hasSetlist or not (tg.obj.t == "reg" and tg.obj.r == R) then
 						break
 					end
 					namedAt = namedAt or #stores + 1
@@ -122,6 +127,13 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 					and not mentionsReg(x.values[1], R) then
 					table.insert(stores, m)
 					lastStore = m
+					-- Without SETLIST every further store adds a hash item. For a
+					-- zero-array target the first matching prefix wins; if there
+					-- are positional items already, no prefix can match at all.
+					if not hasSetlist and #stores == 1 and tbl.ntAux == 0
+						and encodedHashSize(#tbl.items + 1) >= tbl.ntB then
+						break
+					end
 					if x.setlist then
 						namedAt = nil
 					end
@@ -821,6 +833,16 @@ local function analyzeProto(chunk, p)
 			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries, retry.earlyExitRecovery = boundaries, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- Stage the shared condition instead of duplicating an oversized else arm.
+		if retry.errors > 0 and not deferRecovery and retry.sharedElseWanted then
+			local previous = retry
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
+			retry.sharedElse = previous.sharedElseWanted
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then
