@@ -58,13 +58,9 @@ CUR_BLOCK = nil
 -- v16i: the chunk can replace or modify its environment (it mentions getfenv / setfenv): then even imported
 -- globals (GETIMPORT) are looked up through the environment's __index at run time, i.e. may run code (regress R057)
 ENV_DYNAMIC = false
--- v16k fix-r4a Z: imported globals whose read cannot run code (decompileOnce): Luau's standard library names that the
--- chunk never assigns, when ENV_DYNAMIC is off. __index of the environment runs only for MISSING keys, and these are
--- always present; any other global read may run a guard / lazy loader on the environment's metatable (possibly set
--- by another script) and is ordered like a call (R4A_O1). Roblox's game / workspace / script are not listed: they
--- are missing outside Roblox (R4A_Z4). A library maps to the set of its standard members: an imported path
--- `lib.member` is pure, any other imported path (`math.custom`, `lib.x`, `a.b.c`) is ordered (R4A_Z6)
--- v16k fix-r4a: kept in Decompiler.GLOBAL_PURE (lead rule: no new chunk-level local; Luau's 200-local limit)
+-- v16k fix-r4a Z: since fix-f CL-g (option B), an imported standard name or library member is summarized like any
+-- other global / field read (its read can run a getter the program's own code installed); the former purity table
+-- of Z changed no result any more and was removed (fix_r4a_cdeh cleanup, output-identical)
 
 -- side = may call code, mem = reads mutable state, regs = registers read
 -- v16k opt: `known` (optional) maps expression nodes to their exact summary (inlined pending values, see
@@ -106,42 +102,18 @@ local function summarize(e, s, known)
 			summarize(a, s, known)
 		end
 	elseif t == "global" or t == "upval" then
-		-- v16k fix-r4a Z: an imported global too, unless it is a standard name (GLOBAL_PURE; regress R4A_O1)
-		local pure = Decompiler.GLOBAL_PURE -- v16k fix-r4a: no chunk-level local (lead rule)
-		if not e.import or ENV_DYNAMIC or (t == "global" and not (pure and pure[e.name])) then
-			s.mem = true
-			-- v16i: a global read can run the environment's __index (code) -- ordered like a call (regress R057)
-			if t == "global" then
-				s.side = true
-			end
-		else
-			-- v16k fix-f CL (option B): a standard name's read runs no code, but its value can change whenever the
-			-- program's own code runs -- a `require`d module, any function value from another chunk (`math.floor = f`,
-			-- `getfenv(2).tostring = g`): it stays before every call / metamethod that follows it (regress CL01-CL05)
-			s.mem = true
-			-- v16k fix-f CL-g: and the read itself can run code -- that code can remove the name and give the
-			-- environment an __index getter, which GETIMPORT runs outside a safe environment; no read is provably
-			-- getter-free (another chunk can call getfenv / setfenv): ordered like a call, also against other
-			-- reads (regress CLG02-CLG04; rev_fix_f R12 RVCL10)
+		s.mem = true
+		-- v16i: a global read can run the environment's __index (code) -- ordered like a call (regress R057); v16k
+		-- fix-f CL-g: an imported standard name too -- the program's own code can remove it and give the environment an
+		-- __index getter, which GETIMPORT runs outside a safe environment (regress CL01-CL05, CLG02-CLG04; R4A_O1)
+		if t == "global" then
 			s.side = true
 		end
 	elseif t == "index" then
-		-- v16k fix-r4a Z: an imported path too, unless it is a standard library member (GLOBAL_PURE; R4A_Z6)
-		local o, members = e.obj, nil
-		local pure = Decompiler.GLOBAL_PURE -- v16k fix-r4a: no chunk-level local (lead rule)
-		if e.import and not ENV_DYNAMIC and pure and o.t == "global" and o.import then
-			members = pure[o.name]
-		end
-		if not (type(members) == "table" and e.key.t == "k" and members[e.key.v] == true) then
-			-- v16i: a field read can run __index or raise an error: ordered like a call (regress R057)
-			s.mem = true
-			s.side = true
-		else
-			-- v16k fix-f CL-g: a standard member's read too -- the program's own code can remove the member and
-			-- give the library table an __index getter (`math.ceil = nil; setmetatable(math, ...)`; CLG01, CLG04)
-			s.mem = true
-			s.side = true
-		end
+		-- v16i: a field read can run __index or raise an error: ordered like a call (regress R057); v16k fix-f CL-g: a
+		-- standard library member's imported read too (`math.ceil = nil; setmetatable(math, ...)`; CLG01, CLG04, R4A_Z6)
+		s.mem = true
+		s.side = true
 		summarize(e.obj, s, known)
 		summarize(e.key, s, known)
 	elseif t == "bin" then
