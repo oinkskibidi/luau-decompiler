@@ -41,6 +41,11 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare DO regression on modsplit and candidate
+        run: |
+          for build in base.luau builds/LuauDecompiler_v17_wip.luau; do
+            python tests/harness_r3.py "$build" tests/regress.luau normal forced roblox --filter DO_valid_function_identifiers
+          done
       - name: Time all builds in one process
         shell: bash
         env:
