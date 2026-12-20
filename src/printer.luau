@@ -1359,6 +1359,14 @@ end
 -- tree uses plan B only when plan A (the choice of every earlier version) exceeds the limit (Printer:placeWraps).
 function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local N, lineAt = node.N, node.lineAt
+	local own = active + #sc.list - list0
+	-- A leaf with no declarations cannot lower its inherited peak, even above the limit.
+	if #node.kids == 0 and (own <= WRAP_LIMIT or own == active) then
+		local opts = { { wraps = {}, peak = own } }
+		node.peak, node.hpeak, node.cpeak, node.dpeak = own, own, own, own
+		node.opts, node.optsB, node.optsC, node.optsD = opts, opts, opts, opts
+		return
+	end
 	-- peakAt[m] = the most locals active inside the blocks nested in statement m (counted as above)
 	local peakAt, nestedPeak = {}, 0
 	local peakAtB, nestedB, kidsDiffer = {}, 0, false
@@ -1394,7 +1402,6 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 			dDiffA = true
 		end
 	end
-	local own = active + #sc.list - list0
 	-- also when a nested block exceeds Luau's limit: ending this block's earlier locals before it can bring it down
 	-- (regress R4B_wrap_nested_block_over_limit)
 	if own <= WRAP_LIMIT and nestedPeak <= LOCAL_LIMIT then
@@ -1434,7 +1441,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 		return lo
 	end
 	-- v16k integ (read2 R2 x fix_scopes): placeWraps ends the printed locals of the wraps it picks (bookkeeping).
-	node.sc, node.seqAt, node.stmtOf = sc, seqAt, stmtOf
+	node.sc, node.seqAt = sc, seqAt
 	local reach, decls = {}, {}
 	for k = list0 + 1, #sc.list do
 		local v = sc.list[k]
@@ -2071,16 +2078,28 @@ function Printer:placeWraps(root)
 				for _, rec in w.recs or EMPTY_LIST do
 					hoisted[rec] = true
 				end
-				for _, v in node.sc.printedLocals do
-					local d = node.stmtOf(v.declSeq)
-					-- v16k integ (#30 read2 f69ec510 R2, port into the D1 x read2 R2 loop): parameters and enclosing
-					-- declarations (declSeq <= seqAt[1]) are not ended by this block's first wrap
-					if v.declSeq > node.seqAt[1] and d >= w[1] and d <= w[2] then
-						if v.hoist and hoisted[v.hoist] then
-							v.localStart = math.min(v.localStart or math.huge, node.seqAt[w[1]] + 0.5)
-						else
-							v.localEnd = math.min(v.localEnd or math.huge, node.seqAt[w[2] + 1] + 0.5)
-						end
+				-- trackLocal appends in sequence order. A wrap covers (lo, hi], excluding parameters
+				-- and enclosing declarations even when it starts at the first statement.
+				local locals = node.sc.printedLocals
+				local lo, hi = node.seqAt[w[1]], node.seqAt[w[2] + 1]
+				local a, b = 1, #locals + 1
+				while a < b do
+					local mid = (a + b) // 2
+					if locals[mid].declSeq <= lo then
+						a = mid + 1
+					else
+						b = mid
+					end
+				end
+				for i = a, #locals do
+					local v = locals[i]
+					if v.declSeq > hi then
+						break
+					end
+					if v.hoist and hoisted[v.hoist] then
+						v.localStart = math.min(v.localStart or math.huge, lo + 0.5)
+					else
+						v.localEnd = math.min(v.localEnd or math.huge, hi + 0.5)
 					end
 				end
 				endsAt[w[2]] = endsAt[w[2]] or {}
