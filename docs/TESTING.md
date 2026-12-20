@@ -263,6 +263,45 @@ head's v17_wip file with that file at the PR base SHA, skipping identical
 hashes or a base without v17_wip. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
 decision, extending the run if A/A is invalid.
 
+## Scaling
+
+The fixed speed corpus measures overall cost, not growth. Before promotion,
+run **Scaling gate** (`scale.yml`) against current stable, in addition to
+the strict correctness and relative speed gates:
+
+```sh
+gh workflow run scale.yml -f base=builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates=builds/LuauDecompiler_v17_wip.luau -f families=all
+```
+
+Use repository paths or `REF:PATH` for the base and space-separated candidates.
+`families` accepts `all` (four shards), comma-separated names from `FAMILIES`
+in `tests/scale_r3.py`, or `screen` (one measurement job, reduced caps).
+For example, `gh workflow run scale.yml -f families=screen` runs a quick
+check, not a promotion gate. Changes to the benchmark or its workflow run
+the full comparison on PRs without publishing. Dispatches append the report
+to `SCALING.md` on `speed-results`, including failing comparisons.
+
+Each family doubles its size parameter in O2g0 and O1g2. The base determines
+the last size (target 2–4 seconds, stopping before a projected overshoot or
+at a family cap). Compiler limits can make this much shorter. DU grows the
+backward child list chain of a compiled seed rather than source nesting.
+The five inline seeds are separate series. Each runner uses a separate VM
+in one process, alternating builds for three rounds and retaining the minimum
+CPU time with collection outside the timer. Never compare times across jobs.
+
+In the summary and `scaling` artifact, **p** is half the base-2 logarithm of
+the last value divided by the value two doublings earlier (1 linear, 2
+quadratic); **q** is candidate/base CPU at the largest size. Expand the
+ratios for each doubling. JSON includes samples, byte counts and digests.
+`DIFF` reports nonidentical final output, not a correctness verdict.
+An exponent increase above 0.15 or q above 1.10 is a regression. Linear
+families also require CPU and output-byte exponents at most 1.3. Known
+class or byte exceptions are marked XFAIL with an issue; relative regressions
+still fail. XPASS means the limits now
+hold. Check both configurations before closing the issue and removing
+the exception. Do not promote with a relative regression.
+
 ## Permanent cases
 
 Reduce a failing program, then append an independently runnable section to
