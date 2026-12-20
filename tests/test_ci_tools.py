@@ -58,7 +58,8 @@ class WorkflowTools(unittest.TestCase):
                 suite_text(root)
 
     def test_r4_reference(self):
-        seeds = range(10 * len(fuzz_r4.FAMILIES))
+        start = fuzz_r4.EXTENDED_START
+        seeds = [*range(60), *range(start, start + 10 * len(fuzz_r4.FAMILIES))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r4", seed)
             self.assertEqual(src, fuzz_r4.gen(seed))
@@ -69,6 +70,25 @@ class WorkflowTools(unittest.TestCase):
                     self.assertIn("\n=> RET ", trace)
                     self.assertFalse(trace.startswith("\n=>"), trace)
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
+    def test_r4_detects_wrong_addition(self):
+        build = Path("builds/LuauDecompiler_v17_wip.luau")
+        changed = Path(".scratch/r4-wrong-addition.luau")
+        changed.parent.mkdir(exist_ok=True)
+        text = build.read_text()
+        for op in ("ADD", "ADDK"):
+            text = text.replace(f'[OP.{op}] = "+"', f'[OP.{op}] = "-"', 1)
+        changed.write_text(text)
+        original = H.Decompiler(build)
+        control = H.Decompiler(changed)
+        for seed in (500001, 500002, 500003):
+            src = fuzz_r4.gen(seed)
+            with self.subTest(seed=seed):
+                status, detail, _ = H.check(original, src, 0, 2)
+                self.assertEqual(status, "pass", detail)
+                status, detail, _ = H.check(control, src, 0, 2)
+                self.assertEqual(status, "mismatch", detail)
+                print(f"fuzz_r4 {seed} {fuzz_r4.family_for(seed).__name__} O0g2: pass -> {status}")
 
     def test_hunt_ranges_and_findings(self):
         groups = partition("5000:5", 2)

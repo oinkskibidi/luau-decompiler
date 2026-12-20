@@ -225,11 +225,14 @@ up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
 
-`fuzz_r4` cycles through six families: compound proxy writes with protected
+Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
-constants and wide vararg calls. Use `--dump SEED` to reproduce the source.
-The CI helper tests run seeds 0–59 on the reference VM at all nine configs.
+constants and wide vararg calls. From 500000 onward the cycle also covers
+nested breaks with captured locals, numeric edge values and fractional loop
+steps, and 195–200 locals with escaping closures. Use `--dump SEED` to
+reproduce the source. The CI helper tests run seeds 0–59 and 500000–500089
+on the reference VM at all nine configs.
 `gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
 
 ## Reducing a failure (`reduce.yml`)
@@ -314,6 +317,8 @@ Run **Profile decompiler** (`profile.yml`) with `base` and `candidate`
 (default v16j verified and v17_wip). It also runs on PRs changing the profiler
 or its workflow. One job uses the same corpus builder and defaults as the
 speed gate. Check the corpus hash in the summary or `profile` artifact.
+Each pass counts failed decompiles and reports the first failing chunk instead
+of ranking an incomplete sample. A new run on the same ref cancels the previous one.
 
 Six interleaved rounds compare the candidate with the mean of two base VMs.
 Rows rank median paired changes as a percentage of the entire base profile,
