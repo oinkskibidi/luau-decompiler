@@ -87,12 +87,8 @@ dispatch and Roblox encoding modes. The gate also runs generated programs,
 historical seeds, malformed-input checks, style assertions, structural stress
 tests and a state-machine fallback count.
 
-```sh
-cd tests
-build=../builds/LuauDecompiler_v16k_wip.luau
-python tier_r1.py "$build" smoke --jobs 2
-python gate_r1.py "$build" local --jobs 2  # full local gate, considerably slower
-```
+Project agents run all checks on GitHub Actions, never on the owner's
+laptop. Check [available CI capacity](docs/TESTING.md#ci-capacity) first.
 
 Pull requests and pushes to `main` run a reduced gate. Use **Actions →
 Correctness gate** for a full run and **Speed comparison** for isolated timing.
