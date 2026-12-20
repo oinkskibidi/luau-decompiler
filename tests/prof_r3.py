@@ -1,10 +1,12 @@
 """Rank phases and exclusive function hotspots on the speed corpus, not a speed gate."""
 import argparse
+import hashlib
 from pathlib import Path
 import re
 from statistics import median
 
-from cpugate_r1 import Runner, make_corpus
+from cpugate_r1 import Runner
+from scale_r3 import FAMILIES, Runner as ScaleRunner, compile_src
 
 
 WRAPPER = """
@@ -148,7 +150,10 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    family = FAMILIES["nested_functions"]
+    chunk = compile_src(family.source(128), 1, 2)
+    corpus, digest = [chunk] * 32, hashlib.sha256(chunk).hexdigest()
+    print("nested_functions n=128 O1g2 repeated 32 times")
     print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
           f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
     sources = [args.base.read_text()]
@@ -156,6 +161,19 @@ def main():
         sources.extend([sources[0], args.candidate.read_text()])
     for wrapped in (False, True):
         profile(sources, corpus, args.reps, wrapped)
+    for path in (args.base, args.candidate):
+        runner = ScaleRunner(path.read_bytes())
+        for opt, debug in ((1, 2), (2, 0)):
+            for n in (8, 16, 32, 64, 128):
+                source = family.source(n)
+                _, output = runner.run(compile_src(source, opt, debug))
+                plain = re.sub(rb"(?m)^[ \t]+", b"", output)
+                print(path.name, f"O{opt}g{debug}", n, "bytes", len(output),
+                      "indent", len(output) - len(plain), "unindented", len(plain),
+                      "source lines identical", plain.splitlines() == source.encode().splitlines(),
+                      "tabs", output.count(b"\t"), "trailing newline", output.endswith(b"\n"))
+                if n == 8:
+                    print(repr(output))
 
 
 if __name__ == "__main__":
