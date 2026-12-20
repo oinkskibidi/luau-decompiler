@@ -10,24 +10,6 @@ fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g0 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g1 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g2 # RD11 (issue 58)
-fbcount R077_P01_big_function_preserves_elseif_exit O0g0 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O0g1 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O0g2 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O1g0 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O1g1 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O1g2 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O2g0 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O2g1 # issue 86
-fbcount R077_P01_big_function_preserves_elseif_exit O2g2 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O0g0 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O0g1 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O0g2 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O1g0 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O1g1 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O1g2 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O2g0 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O2g1 # issue 86
-fbcount R077_P02_big_chunk_preserves_elseif_exit O2g2 # issue 86
 fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g0 # issue 86
 fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g1 # issue 86
 fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g2 # issue 86

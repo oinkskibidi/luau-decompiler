@@ -2917,3 +2917,1701 @@ local function connect(flag)
 	return conn
 end
 print(fib(10), connect(true), connect(false))
+
+--== DF_or_and_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_and_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or c) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_or_not_and_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or not c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_not_and_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or not c) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_not_or_and_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (not c or x == 1) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_not_or_and_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (not c or x == 1) and y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_not_and_or_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (not c and x == 1) or y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_not_and_or_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (not c and x == 1) or y ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_or_and_or_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (x == 1 or c) and (y ~= 3 or not c) then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_or_and_or_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or c) and (y ~= 3 or not c) then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF_calls_or_and_if_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function f(x, y, c)
+	local r
+	if (M.N(x) == 1 or M.N(c)) and M.N(y) ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true), f(2, 3, true), f(1, 2, false))
+
+--== DF_calls_or_and_in_loop_elseif
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(x, y, c)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (M.N(x) == 1 or M.N(c)) and M.N(y) ~= 3 then
+			x += 1
+		elseif n == 2 then
+			y += 1
+		end
+	end
+	return x, y
+end
+print(g(1, 2, true), g(2, 3, false), g(1, 3, nil))
+
+--== DF2_repeat_tail
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r, n = "", 0
+	if (x == 1 or c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	repeat
+		r ..= "!"
+		n += 1
+	until n >= 2
+	return r
+end
+print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(2, 3, true), M.f(2, 2, nil))
+
+--== DF2_forin_tail
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, y, c, list)
+	local r = ""
+	if (x == 1 or not c) and y ~= 3 then
+		r = "t"
+	else
+		r = "e"
+	end
+	for _, v in ipairs(list) do
+		r ..= v
+	end
+	for k, v in { "p", "q" } do
+		r ..= k .. v
+	end
+	return r
+end
+print(M.f(1, 2, true, { "a" }), M.f(2, 2, false, {}), M.f(2, 3, false, { "b", "c" }), M.f(2, 2, true, { "d" }))
+
+--== DF2_elseif_cond
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(n, x, y, c)
+	local r = 0
+	if n == 0 then
+		r = 5
+	elseif (x == 1 or c) and y ~= 3 then
+		r = 1
+	else
+		r = 2
+	end
+	while r < 7 do
+		r += 3
+	end
+	return r
+end
+print(M.f(0, 1, 2, false), M.f(1, 1, 2, false), M.f(1, 2, 2, false), M.f(1, 2, 2, true), M.f(1, 1, 3, true))
+
+--== DF2_or3_and
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, c, d, y)
+	local r = "e"
+	if (x == 1 or c or d) and y ~= 3 then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, false, 2), M.f(2, true, false, 2), M.f(2, false, 1, 2), M.f(2, nil, nil, 2), M.f(1, true, true, 3))
+
+--== DF2_or_and_and
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, c, y, d)
+	local r = "e"
+	if (x == 1 or c) and y ~= 3 and d then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, 2, true), M.f(2, true, 2, false), M.f(2, false, 2, true), M.f(1, nil, 3, true), M.f(2, 1, 2, 1))
+
+--== DF3_or_and_then_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r, n = 0, 0
+	if ((a or b) and c) or d then
+		r = 1
+		n = 7
+	else
+		r = 2
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r, n
+end
+for _, v in { { 1, nil, 1, nil }, { nil, 1, 1, nil }, { nil, nil, 1, nil }, { 1, nil, nil, 1 }, { nil, nil, nil, nil }, { false, 1, false, false } } do
+	print(M.f(v[1], v[2], v[3], v[4]))
+end
+
+--== DF3_or_paren_and_then_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, b, c, y)
+	local n = 0
+	while n < 3 do
+		n += 1
+		if (x == 1 or (b and c)) and y ~= 3 then
+			x += 1
+		end
+	end
+	return x, n
+end
+print(M.f(1, nil, nil, 2), M.f(2, 1, 1, 2), M.f(2, 1, nil, 2), M.f(1, 1, 1, 3))
+
+--== DF3_two_shared_groups
+
+--@ absent: if if
+--@ absent: (if
+local log = {}
+local function T(k, v)
+	table.insert(log, k)
+	return v
+end
+local M = setmetatable({}, nil)
+function M.f(y, c, d, e)
+	local r = 0
+	if ((c or e) and d) or ((e or d) and (d and T("f", y ~= 2))) then
+		r = 1
+	end
+	return r
+end
+for _, v in { { 1, 1, 1, nil }, { 2, nil, 1, 1 }, { 3, nil, 1, nil }, { 2, 1, nil, nil }, { 1, nil, nil, 1 }, { 1, false, 1, false } } do
+	print(M.f(v[1], v[2], v[3], v[4]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DF3_elseif_or_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, a, b, c)
+	local r, n = 0, 0
+	if x == 3 then
+		r = 5
+	elseif ((a or b) and c) or x == 2 then
+		r = 1
+		n = 7
+	else
+		r = 2
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r, n
+end
+print(M.f(3, nil, nil, nil), M.f(1, 1, nil, 1), M.f(2, nil, nil, nil), M.f(1, nil, 1, nil), M.f(1, nil, nil, 1))
+
+--== DF3_while_or_and_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c)
+	local n = 0
+	while n < 4 and (a or b) and (c or n == 1) do
+		n += 1
+	end
+	return n
+end
+print(M.f(1, nil, 1), M.f(nil, 1, nil), M.f(nil, nil, 1), M.f(1, 1, nil))
+
+--== DF3_until_or_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c)
+	local n = 0
+	repeat
+		n += 1
+	until n > 3 or (a or b) and (c or n == 2)
+	return n
+end
+print(M.f(1, nil, 1), M.f(nil, 1, nil), M.f(nil, nil, 1), M.f(1, 1, nil))
+
+--== DF3_continue_in_repeat_then_until
+
+--@ absent: until if
+local M = setmetatable({}, nil)
+function M.f(k)
+	local m = 0
+	local stop = 0
+	repeat
+		m += 1
+		stop = m * 2
+		if m == k then
+			continue
+		end
+	until stop > 5
+	return m, stop
+end
+print(M.f(1), M.f(2), M.f(9))
+
+--== DF3_cmp_or_not_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r = 0
+	if (x == 1 or not c) and y ~= 3 or x > y then
+		r = 1
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+print(M.f(1, 2, true), M.f(2, 2, false), M.f(2, 3, false), M.f(1, 3, true), M.f(5, 3, true), M.f(0, 2, true))
+
+--== DFR_calls_order
+
+--@ absent: if if
+local log = {}
+local function t(n, v) table.insert(log, n) return v end
+local function f(a, b, c)
+	local r = 0
+	if (t("a", a) or t("b", b)) and t("c", c) then
+		r = 1
+	else
+		r = 2
+	end
+	for i = 1, 2 do r += i end
+	return r
+end
+for _, v in { {1, 2, 3}, {nil, 2, 3}, {nil, nil, 3}, {1, nil, nil}, {false, 2, false} } do
+	print(f(v[1], v[2], v[3]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DFR_meta_lt_order
+
+--@ absent: if if
+local seen = {}
+local mt = { __lt = function(a, b) table.insert(seen, a.n .. "<" .. b.n) return a.n < b.n end }
+local function O(n) return setmetatable({ n = n }, mt) end
+local function f(a, b, c, d)
+	local r = 0
+	if (a < b or c) and d > a then r = 1 end
+	repeat r += 1 until r > 3
+	return r
+end
+print(f(O(1), O(2), false, O(3)), table.concat(seen, ";"))
+table.clear(seen)
+print(f(O(2), O(1), false, O(3)), table.concat(seen, ";"))
+table.clear(seen)
+print(f(O(2), O(1), true, O(0)), table.concat(seen, ";"))
+
+--== DF2_nested_if
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(a, x, y, c)
+	local r = 0
+	if a then
+		if (x == 1 or c) and y ~= 3 then
+			r = 1
+		else
+			r = 2
+		end
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+print(M.f(true, 1, 2, false), M.f(true, 2, 2, false), M.f(false, 1, 2, true), M.f(1, 2, 2, true), M.f(true, 1, 3, true))
+
+--== DF2_while_cond
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(n, m, c)
+	local k = 0
+	while (n < 3 or c) and m < 5 do
+		n += 1
+		m += 1
+		k += 1
+	end
+	return k, n, m
+end
+print(M.f(0, 0, false), M.f(5, 0, true), M.f(5, 0, false), M.f(0, 9, true), M.f(1, 4, nil))
+
+--== DF2_until_cond
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(n, m, c)
+	repeat
+		n += 1
+		m += 1
+	until (n > 3 or c) and m > 2
+	return n, m
+end
+print(M.f(0, 0, false), M.f(0, 0, true), M.f(5, -3, false), M.f(0, 5, nil))
+
+--== DF2_not_paren_or_and
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local r = "e"
+	if not (x == 1 or c) and y ~= 3 then
+		r = "t"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, 2, false), M.f(2, 2, false), M.f(2, 2, true), M.f(2, 3, nil))
+
+--== DF2_or_and_not
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, c, d)
+	local r = "e"
+	if (x == 1 or c) and not d then
+		r = "t"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, false, false), M.f(2, true, false), M.f(2, false, false), M.f(1, true, 1), M.f(2, nil, nil))
+
+--== DF2_and_or_else_loop
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(x, c, y)
+	local r = "e"
+	if (x == 1 and c) or y ~= 3 then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, true, 3), M.f(1, false, 3), M.f(2, true, 3), M.f(2, nil, 2), M.f(1, 1, 2))
+
+--== DF2_ands_ors
+
+--@ absent: if if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = "e"
+	if (a and b) or (c and d) then
+		r = "t"
+	else
+		r = "f"
+	end
+	for i = 1, 2 do
+		r ..= i
+	end
+	return r
+end
+print(M.f(1, 1, nil, nil), M.f(1, nil, 1, 1), M.f(nil, 1, 1, nil), M.f(false, false, false, false), M.f(1, false, 1, false))
+
+--== DF3_and_or_and_then_and
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d, y)
+	local r = 0
+	if ((a and b) or (c and d)) and y then
+		r = 1
+	end
+	return r
+end
+for _, v in { { 1, 1, nil, nil, 1 }, { 1, nil, 1, 1, 1 }, { nil, 1, 1, nil, 1 }, { 1, 1, 1, 1, nil }, { nil, nil, 1, 1, 1 }, { false, false, false, false, false } } do
+	print(M.f(v[1], v[2], v[3], v[4], v[5]))
+end
+
+--== DF3_not_or_and_or
+
+--@ absent: if if
+--@ absent: (if
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = "e"
+	if (not a or b) and c or d then
+		r = "t"
+	end
+	repeat
+		r ..= "!"
+	until #r > 2
+	return r
+end
+print(M.f(1, nil, 1, nil), M.f(nil, nil, 1, nil), M.f(1, 1, nil, 1), M.f(1, nil, nil, nil), M.f(false, false, 1, false))
+
+--== DF3_calls_or_and_or_order
+
+--@ absent: if if
+--@ absent: (if
+local log = {}
+local function T(k, v)
+	table.insert(log, k)
+	return v
+end
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	local r = 0
+	if (T("a", a) or T("b", b)) and T("c", c) or T("d", d) then
+		r = 1
+	end
+	for i = 1, 2 do
+		r += i
+	end
+	return r
+end
+for _, v in { { 1, nil, 1, nil }, { nil, 1, nil, 1 }, { nil, nil, 1, nil }, { 1, 1, nil, nil }, { false, nil, false, 1 } } do
+	print(M.f(v[1], v[2], v[3], v[4]), table.concat(log, ","))
+	table.clear(log)
+end
+
+--== DFR_nan_not_or_and
+
+--@ absent: if if
+local function f(x, y, c, z)
+	local r = "e"
+	if (not (x < y) or c) and z ~= 3 then
+		r = "t"
+	end
+	local n = 0
+	while n < 2 do n += 1; r ..= n end
+	return r
+end
+local nan = 0 / 0
+print(f(nan, 1, false, 1), f(1, nan, false, 1), f(1, 2, false, 1), f(2, 1, false, 1), f(nan, nan, true, 3), f(1, 2, nil, 2))
+
+--== DFG_polarity_not_a_and_not_c
+
+--@ absent: if if
+--@ absent: (if
+--@ configs: O0g2 O1g2 O2g2
+--@ present: not a and not c
+local M = setmetatable({}, nil)
+function M.f(a, b, c, d)
+	if (a and not b) or (c and d) or (not a and not c) then
+		return 1
+	end
+	return 0
+end
+print(M.f(1, nil, nil, nil), M.f(nil, 1, 1, 1), M.f(nil, nil, nil, nil), M.f(1, 1, nil, 1), M.f(nil, nil, 1, nil))
+
+--== RDFB_01_hunt_FB1_or_of_inlined_guard_helpers_then_if
+-- hunt_r4a RD11_R4A_FB1 (probe11/rd11_or_inlined_guard.luau): whole-function state machine at O2 on v4o
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+-- READABILITY case (no behaviour bug: passes every config in normal / forced / roblox; judge the printed code).
+-- hunt_r4a instance #9 (2026-11-04), found as the cause of fuzz_r4s's ~14% normal-mode state-machine fallbacks (all O2).
+-- Shape: `if check(a) or check(b) then X else Y end` followed by ANY conditional statement (if / while), where `check`
+-- is a small local function that Luau O2 inlines and that contains an `if` (here a guard `if hits > 100 then error() end`).
+-- Result: at O2g0, O2g1, O2g2 the WHOLE function `classify` is printed as a normal-mode state machine (`_pc` dispatch)
+-- on EVERY build checked: v16j 9f81ae72, WIP k16 789eb582, delivered k28 3f0e8871, chain_d k44 502149c7, fix_gij v4n
+-- d4d5ef03 and v4o e92c6076. O0 / O1 (no inlining) print it structured.
+-- Bytecode (O2g1, proto classify): 0 n = 0; 1-11 inlined check(a) guard; 12-16 r3 = a % 3 == 0 (LOADB pair);
+--   17 JUMPIF r3 -> 35 (THREADED: Luau sends the first operand's true exit straight to the then-arm, past the second
+--   operand's re-test of the same register); 18-33 inlined check(b) (guard + r3 = b % 3 == 0); 34 JUMPIFNOT r3 -> 37;
+--   35 n = 1; 36 JUMP 38; 37 n = 2; 38-46 `if n > 1 then print(..) end`; 47 RETURN.
+-- Root cause (k44 502149c7 line numbers; dbg/dbg_k44_fb.luau trace): Structurer:chain (7562-) stops at block 12 (the
+-- second operand's block 18 carries statements), so Structurer:conditionalBody (8397-) sees exits {18, 35}, ft = 18,
+-- other = 35 and takes the generic path: `if not r3 then range(18, 35) end`. Inside range(18, 35) the second operand's
+-- test (block 29, term 34) has exits {35 = the region end, 37 = the else arm OUTSIDE the region}; no rule applies, so
+-- conditionalBody ends in `self:unstructured(out, "conditional jump to 37", 34)` (8712-8715) and range's JUMP case
+-- reports `unexpected jump to pc 38` at 36 (8202-8204) -> structErrors > 0 -> dispatch fallback for the whole function.
+-- Without the trailing conditional (probe11/fb_nat_notail.luau, fb_nat_ret.luau) the else arm's tail is straight-line
+-- code ending in RETURN, Structurer:exitBlockStmts copies it into every exit and the function stays structured -- but
+-- the tail (`v2 = 1; print(..); return v2`) is printed 3 times. With `and` instead of `or` the threaded edge goes to the
+-- else arm and the function is structured (probe11/fb_sub.py: and_chain 000).
+-- Probes: probe11/mk_fb_variants.py (helpers WITHOUT an inner if never fall back), probe11/fb_sub.py on probe11/fb_h1.luau
+-- (needs: the inner if in the inlined operand helper, `or` (also `not D or D`, `D or D or D`), an else arm, and a
+-- conditional statement after the if/else).
+-- Suggested direction (owner of RD11 = fix_gij, survey #12): un-thread the edge -- when a chain node's exit jumps to the
+-- fall-through of a later conditional block that tests the SAME register with a polarity that would also go there and
+-- nothing between writes it, treat the edge as entering that test: then the code is `local c = A; if not c then <stmts>;
+-- c = B end; if c then X else Y end` (or, at g1+ with BQ's rules, `if check(a) or check(b) then`).
+local hits = 0
+local function check(x)
+	hits += 1
+	if hits > 100 then
+		error("too many checks")
+	end
+	return x % 3 == 0
+end
+local M = {}
+function M.classify(a, b)
+	local n = 0
+	if check(a) or check(b) then
+		n = 1
+	else
+		n = 2
+	end
+	if n > 1 then
+		print("no multiple of 3", a, b)
+	end
+	return n
+end
+for _, p in {{3, 4}, {4, 6}, {4, 5}} do
+	print(M.classify(p[1], p[2]))
+end
+print(hits)
+
+--== RDFB_02_hunt_FB1b_tail_is_a_while_loop
+-- hunt_r4a RD11_R4A_FB1b
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+-- READABILITY: as RD11_R4A_FB1, the statement after the if/else is a `while` loop: state machine at O2g0-O2g2 on every
+-- build listed above.
+local calls = 0
+local function ok(x)
+	calls += 1
+	if calls > 50 then
+		error("budget")
+	end
+	return x > 2
+end
+local M = {}
+function M.run(a, b)
+	local level
+	if ok(a) or ok(b) then
+		level = 3
+	else
+		level = 1
+	end
+	while level > 0 do
+		print("level", level)
+		level -= 1
+	end
+	return calls
+end
+print(M.run(1, 5), M.run(4, 0), M.run(0, 1))
+
+--== RDFB_03_fbh1_base
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 base: `if D(1) or D(2) then .. else .. end T(18)` (T has a guard if) (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_04_fbh1_or3
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 or3: `D(1) or D(2) or D(3)` (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) or D(3) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_05_fbh1_tail_if_plain
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 tail_if_plain: tail `if a > 5 then .. end` (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	if a > 5 then
+		log("big")
+	end
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_06_fbh1_tail_while
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 tail_while: tail `while a > 5 do .. end` (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	while a > 5 do
+		a -= 1
+	end
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_07_fbh1_D_simple_r
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 D_simple_r (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = POS % 2 == 1
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_08_fbh1_D_err_to_assign
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- fb_h1 D_err_to_assign: the guard assigns instead of error() (hunt_r4a probe11/fb_h1.luau + fb_sub.py substitution)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		FUEL = 0
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) or D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_FB1c_no_trailing_conditional
+-- structured on v4o already (tail copied); unchanged by the candidate
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+-- READABILITY: the same `or` without a conditional after the if/else stays structured, but the tail after the if/else is
+-- copied into every exit (printed 3 times: `v2 = 1; print(..); return v2`, again after the else, and after the merge).
+local hits = 0
+local function check(x)
+	hits += 1
+	if hits > 100 then
+		error("too many checks")
+	end
+	return x % 3 == 0
+end
+local M = {}
+function M.classify(a, b)
+	local n = 0
+	if check(a) or check(b) then
+		n = 1
+	else
+		n = 2
+	end
+	print("n", a, b)
+	return n
+end
+for _, p in {{3, 4}, {4, 6}, {4, 5}} do
+	print(M.classify(p[1], p[2]))
+end
+print(hits)
+
+--== GUARD_RDFB_fbh1_and_chain
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- `and` chain: structured on v4o already
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) and D(2) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_fbh1_no_or
+-- R16 (rev_fix_gij, 2026-11-04): logger fixed to tostring every value (the hunter's fb_h1 logger passed booleans to
+-- table.concat, so every original raised in its own logger and only error traces were compared).
+-- no `or`: structured on v4o already; plain `if D(1) then`
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local SCHED, POS, FUEL = "", 0, 0
+local function log(...)
+	local t = table.pack(...)
+	for i = 1, t.n do
+		t[i] = tostring(t[i])
+	end
+	LOG[#LOG + 1] = table.concat(t, " ", 1, t.n)
+end
+local function D(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	POS = POS % #SCHED + 1
+	local r = string.byte(SCHED, POS) == 49
+	log("D", k, r)
+	return r
+end
+local function T(k)
+	FUEL -= 1
+	if FUEL < 0 then
+		error("fuel", 0)
+	end
+	log("T", k)
+	return k
+end
+local function f1(a)
+	if D(1) then
+		a = a + 1
+	else
+		log("s", a)
+	end
+	T(18)
+	return a
+end
+for _, s in {"0", "1", "01", "10"} do
+	SCHED, POS, FUEL = s, 0, 40
+	log("R", s, pcall(f1, 1))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT1_or_value_kept_in_local_then_if_and_later_use
+-- hunt_r4a probe11/unthread_variants.luau UT1: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local ok = check(a) or check(b)
+	if ok then
+		log("then", a)
+	else
+		log("else", b)
+	end
+	if c > 2 then
+		log("c", c)
+	end
+	return ok
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT2_while_condition_or_of_inlined_guards
+-- hunt_r4a probe11/unthread_variants.luau UT2: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local n = 0
+	while check(a + n) or check(b + n) do
+		n += 1
+		if n > 4 then
+			break
+		end
+	end
+	if n > 1 then
+		log("n", n)
+	end
+	return n
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_09_hunt_UT3_three_way_or_then_conditional_tail
+-- hunt_r4a probe11/unthread_variants.luau UT3 (state machine at O2g0-g2 on v4o; structured by the candidate)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local r
+	if check(a) or check(b) or check(c) then
+		r = 1
+	else
+		r = 2
+	end
+	if r > 1 then
+		log("two", r)
+	end
+	return r
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_10_hunt_UT4_and_of_two_ors
+-- hunt_r4a probe11/unthread_variants.luau UT4 (state machine at O2g0-g2 on v4o; structured by the candidate)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local r = 0
+	if (check(a) or check(b)) and (check(c) or check(d)) then
+		r = 1
+	else
+		r = 2
+	end
+	while r > 0 do
+		r -= 1
+		log("w", r)
+	end
+	return r
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_11_hunt_UT5_elseif_chain_of_ors_with_tail
+-- hunt_r4a probe11/unthread_variants.luau UT5 (state machine at O2g0-g2 on v4o; structured by the candidate)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local r
+	if check(a) or check(b) then
+		r = "ab"
+	elseif check(c) or check(d) then
+		r = "cd"
+	else
+		r = "none"
+	end
+	if #r > 2 then
+		log("long", r)
+	end
+	return r
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT6_in_loop_arms_break_continue
+-- hunt_r4a probe11/unthread_variants.luau UT6: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local s = 0
+	for i = 1, 4 do
+		if check(a + i) or check(b + i) then
+			s += i
+			if s > 5 then
+				break
+			end
+		else
+			continue
+		end
+		if s % 2 == 0 then
+			log("even", s)
+		end
+	end
+	return s
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT7_then_arm_returns
+-- hunt_r4a probe11/unthread_variants.luau UT7: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	if check(a) or check(b) then
+		return "early"
+	else
+		log("else", c)
+	end
+	if c > 3 then
+		log("big", c)
+	end
+	return "late"
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_12_hunt_UT8_or_inside_value_region
+-- hunt_r4a probe11/unthread_variants.luau UT8 (state machine at O2g0-g2 on v4o; structured by the candidate)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local v = (check(a) or check(b)) and c or d
+	if v > 4 then
+		log("v", v)
+	end
+	local w = if check(c) or check(d) then a else b
+	if w then
+		log("w", w)
+	end
+	return v, w
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== RDFB_13_hunt_UT9_helper_with_or_inlined_twice
+-- hunt_r4a probe11/unthread_variants.luau UT9 (state machine at O2g0-g2 on v4o; structured by the candidate)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+local function both(x, y)
+	local r = 0
+	if check(x) or check(y) then
+		r = 1
+	else
+		r = -1
+	end
+	if r > 0 then
+		log("pos", x)
+	end
+	return r
+end
+function M.f(a, b, c, d)
+	local p = both(a, b)
+	local q = both(c, d)
+	return p + q
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT10_or_register_written_in_then_arm
+-- hunt_r4a probe11/unthread_variants.luau UT10: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local ok = check(a) or check(b)
+	if ok then
+		ok = check(c)
+		log("then", ok)
+	end
+	if ok then
+		log("again", d)
+	end
+	return ok
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT12_or_then_empty_arm
+-- hunt_r4a probe11/unthread_variants.luau UT12: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local r = 5
+	if check(a) or check(b) then
+	else
+		r = 7
+	end
+	if r > 6 then
+		log("seven", r)
+	end
+	return r
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT13_or_with_captured_temp
+-- hunt_r4a probe11/unthread_variants.luau UT13: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local ok = check(a) or check(b)
+	local get = function() return ok end
+	if ok then
+		ok = false
+	end
+	if c > 1 then
+		log("get", get())
+	end
+	return get()
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
+
+--== GUARD_RDFB_hunt_UT14_repeat_body_or_then_tail
+-- hunt_r4a probe11/unthread_variants.luau UT14: structured on v4o in all 9 configs, must stay so
+--@ absent: emitted as a state machine
+--@ absent: _pc
+local LOG = {}
+local hits = 0
+local function log(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end LOG[#LOG + 1] = table.concat(t, " ", 1, t.n) end
+local function check(x)
+	hits += 1
+	if hits > 400 then
+		error("too many checks")
+	end
+	log("chk", x)
+	return x % 3 == 0
+end
+local M = {}
+function M.f(a, b, c, d)
+	local n = 0
+	repeat
+		n += 1
+		local hit = 0
+		if check(a + n) or check(b + n) then
+			hit = 1
+		end
+		if hit > 0 then
+			log("hit", n)
+		end
+	until n >= 3
+	return n
+end
+for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9}} do
+	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
+end
+print(table.concat(LOG, "\n"))
