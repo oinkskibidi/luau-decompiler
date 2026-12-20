@@ -148,14 +148,16 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
-    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
-          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
+    from scale_r3 import FAMILIES, compile_src
     sources = [args.base.read_text()]
     if args.candidate:
         sources.extend([sources[0], args.candidate.read_text()])
-    for wrapped in (False, True):
-        profile(sources, corpus, args.reps, wrapped)
+    for name, n, reps in (("dq", 64000, 60), ("line", 200, 25), ("dn", 32, 10), ("nested_functions", 128, 8)):
+        for o, g in ((1, 2), (2, 0)):
+            bc = compile_src(FAMILIES[name].source(n), o, g)
+            assert bc and bc[0]
+            print(f"Family {name} n={n} O{o}g{g}", flush=True)
+            profile(sources, [bc] * reps, args.reps, True)
 
 
 if __name__ == "__main__":
