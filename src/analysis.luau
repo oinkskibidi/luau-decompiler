@@ -402,6 +402,11 @@ local function markConstructors(p, leaders)
 					break
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN) and j.b == r and j.a > r then
 					j.ctor = true
+					-- A computed key can fold to [1] at O1+. Track it even when
+					-- an open SETLIST tail disables overwrite tracking.
+					if op == OP.SETTABLEN and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -413,6 +418,9 @@ local function markConstructors(p, leaders)
 					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETTABLE and j.b == r and j.a > r and j.c > r then
 					j.ctor = true
+					if not regConst[j.c] and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -425,6 +433,10 @@ local function markConstructors(p, leaders)
 					-- key / value read from a local below the table register
 					-- v16k read2: an unfilled DUPTABLE template key fits independently of value register (RD5).
 					j.ctor = true
+					if (op == OP.SETTABLEN or (op == OP.SETTABLE and not regConst[j.c]))
+						and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
