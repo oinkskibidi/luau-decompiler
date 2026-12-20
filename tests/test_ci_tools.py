@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 import fuzz_r4
+import fuzz_r5
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
@@ -95,6 +96,19 @@ class WorkflowTools(unittest.TestCase):
                     self.assertIn("\n=> RET ", trace)
                     self.assertFalse(trace.startswith("\n=>"), trace)
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
+    def test_r5_reference(self):
+        seeds = range(5 * len(fuzz_r5.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r5", seed)
+            self.assertEqual(src, fuzz_r5.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r5 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
 
     def test_r4_detects_wrong_addition(self):
         build = Path("builds/LuauDecompiler_v17_wip.luau")

@@ -129,7 +129,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -210,7 +210,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2` or `fuzz_r4`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4` or `fuzz_r5`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -234,6 +234,24 @@ steps, and 195–200 locals with escaping closures. Use `--dump SEED` to
 reproduce the source. The CI helper tests run seeds 0–59 and 500000–500089
 on the reference VM at all nine configs.
 `gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
+
+`fuzz_r5` cycles through nine families (`seed % 9`) aimed at behaviour the
+earlier generators rarely reach. Four observe call frames after O2 inlining
+(`debug.info` levels with `f`, `a`, `n`, `s`, stack depth, traceback line
+counts): small constant-range loops that O2 unrolls around an observer call,
+factories returning closures, recursion inlined one level, and helpers whose
+flag-guarded head folds away. Two observe table layout through `#t` with
+holes, `ipairs`, `next` and `pairs` order: constructors mixing array items,
+holes, explicit integer keys, records, computed keys and multret tails, then
+indexed stores; and empty or metatable-backed tables filled by constant-key
+stores, including `local z, t = 0, {}`. `pairs` order is printed on purpose:
+it is deterministic for a given layout, so a layout change is a mismatch.
+One family replaces builtins through `getfenv`/`setfenv`, calls them on
+constants and inlined results, and updates captured locals after their
+declaration, sometimes beside 150–196 extra locals. Two stress the 200-local
+and 255-register limits with inlined callees, parameter copies and 190–199
+parameters. All seeds use the same cycle; use `--dump SEED` to reproduce one.
+The CI helper tests run seeds 0–44 on the reference VM at all nine configs.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -427,6 +445,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
 | `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
+| `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |
