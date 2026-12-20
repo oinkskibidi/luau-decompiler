@@ -10476,14 +10476,35 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- on the indent. closure / iife raise Printer.SPEC_ABORT before any effect: the table is then rendered the
 		-- old way (copy with noSpec).
 		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 then
-			local errors0, indent0 = self.errors, fctx.indent
+			-- v16k perf_c1 (AYC): scopes too: a closure's dispatch wrapper pushes one on this context
+			local errors0, indent0, scopes0 = self.errors, fctx.indent, #fctx.scopes
+			-- v16k perf_c1 (AYC-k): fix_f's cast markers "\3id\4" / "\5id\4" carry id = #self.fixfSites (one registration
+			-- per render) and count in the width test below. The old render of a closure-containing table (abort at its
+			-- first closure, then the double render) registers each of its sites again: a speculation that entered a
+			-- closure keeps its single render only if it registered no site; else it ends where the old one aborted, at
+			-- its first closure, the sites truncated to that point (as Printer:functionBody drops a discarded attempt's)
+			local sites0 = #self.fixfSites
+			self.specSites, self.specClosure = sites0, nil
 			self.specTable = true
 			local ok, res = pcall(self.expr, self, e, fctx, ctxPrec)
 			self.specTable = nil
+			local entered = self.specClosure
+			self.specClosure = nil
+			if ok and entered and #self.fixfSites > sites0 then
+				ok, res = false, Printer.SPEC_ABORT
+			end
 			if ok then
 				return res
 			elseif res ~= Printer.SPEC_ABORT then
 				error(res, 0)
+			end
+			if entered then
+				for k = #self.fixfSites, sites0 + 1, -1 do
+					self.fixfSites[k] = nil
+				end
+			end
+			while #fctx.scopes > scopes0 do
+				fctx:popScope()
 			end
 			self.errors, fctx.indent = errors0, indent0
 			local copy = table.clone(e)
@@ -10769,8 +10790,22 @@ function Printer:expr(e, fctx, ctxPrec)
 		local ind = string.rep("\t", base + 1)
 		return "{\n" .. ind .. table.concat(out, ",\n" .. ind) .. "\n" .. string.rep("\t", base) .. "}"
 	elseif t == "closure" then
+		-- v16k perf_c1 (AYC): a closure renders inside a speculation (its effects are idempotent since ledger BD), unless
+		-- a function of its subtree is printed through functionBody's dispatch pcall, which would catch an abort
+		if self.specTable and self:specDispatch(self.chunk.protos[e.proto]) then
+			error(Printer.SPEC_ABORT)
+		end
 		if self.specTable then
-			error(Printer.SPEC_ABORT) -- v16k perf_c1 (AY): state effects: the enclosing table renders the old way
+			-- v16k perf_c1 (AYC-k): a site registered since the speculation started: the old render registers it again
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			self.specClosure = true
+			local s = self:closure(e, fctx, nil)
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			return s
 		end
 		return self:closure(e, fctx, nil)
 	elseif t == "method" then
@@ -10810,6 +10845,92 @@ function Printer:expr(e, fctx, ctxPrec)
 	end
 	self.errors += 1
 	return "--[[?" .. tostring(t) .. "]]nil"
+end
+
+-- v16k perf_c1 (AYC): would P or a function nested in it be printed through Printer:functionBody's dispatch pcall (the
+-- same condition)? Cached on P (structErrors / failed / options are fixed while printing)
+-- v16k perf_c1 (R6): the walk runs on an explicit stack, not on the Luau call stack: accepted, unused ACYCLIC child
+-- metadata may nest any number of protos (a chain of ~20k overflowed the recursion this replaces). Frames = 4 slots
+-- (proto, list, last key, stage 1 = its children P.p / 2 = its closure constants P.k); `next` visits a list in the
+-- order of the former `for _, x in list` (plain table: array part, then hash part). Same protos in the same order, same
+-- early exit on the first true, same in-progress mark (R5) and the same cache writes in the same sequence as before.
+function Printer:specDispatch(P)
+	if not P then
+		return false
+	end
+	local v = P.specDispatch
+	if v ~= nil then
+		return v
+	end
+	local o, protos = self.options, self.chunk.protos
+	local st, n = {}, 0
+	local Q, r = P, false -- Q = a proto to enter (no cached answer); r = the answer the last finished walk returned
+	while true do
+		if Q then
+			if not Q.failed and ((Q.structErrors or 0) > 0 or o.forceDispatch) and o.dispatchFallback ~= false then
+				Q.specDispatch = true
+				r = true
+			else
+				-- v16k perf_c1 (R5): in progress = true. Accepted child metadata may be cyclic (a proto listing itself,
+				-- an ancestor or a proto that lists it back): a walk that returns to a proto in progress answers true ->
+				-- the speculation aborts and the table renders the old way (the base's double render). Never read when
+				-- the child graph is acyclic (then every answer is the one before).
+				Q.specDispatch = true
+				st[n + 1], st[n + 2], st[n + 3], st[n + 4] = Q, Q.p or {}, nil, 1
+				n += 4
+				r = false
+			end
+			Q = nil
+		end
+		if n == 0 then
+			return r
+		end
+		local F = st[n - 3]
+		if r then
+			-- a nested walk answered true: so does F (the former loops' break)
+			F.specDispatch = true
+			st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+			n -= 4
+		else
+			local list, key, stage = st[n - 2], st[n - 1], st[n]
+			local C, more = nil, false
+			while true do
+				local x
+				key, x = next(list, key)
+				if key == nil then
+					if stage == 2 then
+						break
+					end
+					-- v16k perf_c1 (R5): then the functions F's closure constants create (DUPCLOSURE): the printer
+					-- reaches them too. Compiler output also lists each of them as a child (no change there); otherwise
+					-- this edge can only turn a speculation into the old render
+					stage = 2
+					list = F.k or {}
+				elseif stage == 1 then
+					C, more = protos[x], true
+					break
+				elseif x.type == "closure" then
+					C, more = protos[x.proto], true
+					break
+				end
+			end
+			if more then
+				st[n - 2], st[n - 1], st[n] = list, key, stage
+				if C then
+					local cv = C.specDispatch
+					if cv == nil then
+						Q = C
+					else
+						r = cv
+					end
+				end
+			else
+				F.specDispatch = false
+				st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+				n -= 4
+			end
+		end
+	end
 end
 
 function Printer:capNames(e, fctx, rename)
