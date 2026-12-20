@@ -1,5 +1,27 @@
 # Luau decompiler
 
+> **An AI capability experiment.** This project is mainly a test of how far some
+> of the strongest current AI models can take a problem that is known to be
+> hard: a decompiler whose output must behave *exactly* like the original
+> program while still reading like hand-written source. The code, the test
+> tooling, the bug triage and the reviews are produced by AI agents. The
+> project owner sets the direction and the rules (behaviour first, every fix
+> independently reviewed by a different model, nothing promoted to stable
+> without passing the full test gate) and checks the results.
+>
+> **Models used**
+>
+> | Phase | Model | Role |
+> | --- | --- | --- |
+> | Nov 2026 (builds up to v16k and the k-chain) | Claude Opus 5.5 | lead orchestrator; fixes; reviews of GPT-6 Astra's work |
+> | Nov 2026 | GPT-6 Astra | fixes; reviews of Claude Opus 5.5's work |
+> | Dec 2026 onward (this repository) | Claude Opus 5.5 | lead orchestrator; fallback solver for problems the others can't crack |
+> | Dec 2026 onward | GPT-6.3 Astra | first-line implementation |
+> | Dec 2026 onward | Gemini 4 Neon | independent review of every change |
+>
+> Work starts at medium reasoning effort and escalates to maximum effort, then
+> to Claude Opus 5.5, only when a problem resists.
+
 A single Luau file that turns Luau bytecode back into readable source. The goal
 is behaviourally identical code, not a byte-for-byte reconstruction of the
 original text. Use the module with the Luau CLI, through Python's `pluau`, or
