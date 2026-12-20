@@ -56,9 +56,30 @@ end
 -- its upvalues (upNames, which also carry every capture of its nested closures) and, for calls the de-inliner
 -- restored, by the name of an enclosing closure variable (Printer:expr "outerlocal"); globals are printed by name.
 -- Used for `argN` parameters without a debug name (RD14: `local function inner(arg12)` inside `outer(arg1, arg2)`)
-function FuncCtx:canShadow(name)
-	if not isIdent(name) or AVOID[name] or self.printer.globals[name] or (self.counts[name] or 0) > 0 then
+-- DK2: for a function's exact debug name, reg is the register being redeclared. Contextual keywords are legal
+-- here. Earlier names must be replaced by this declaration or already hidden from lookup; reject unlisted aliases.
+function FuncCtx:canShadow(name, debugName, reg)
+	if not isIdent(name) or (AVOID[name] and not debugName) or self.printer.globals[name] then
 		return false
+	end
+	local count = self.counts[name] or 0
+	if count > 0 then
+		if not reg then
+			return false
+		end
+		for _, sc in self.scopes do
+			for _, v in sc.list or EMPTY_LIST do
+				if v.name == name then
+					if v.r == nil or (v.r ~= reg and self:lookup(v.r) == v) then
+						return false
+					end
+					count -= 1
+				end
+			end
+		end
+		if count ~= 0 then
+			return false
+		end
 	end
 	for _, u in self.upNames do
 		if u == name then
@@ -113,8 +134,13 @@ function FuncCtx:uniqueName(base, numbered)
 end
 
 -- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
-function FuncCtx:closureName(base, numbered, bindPc)
-	local name = self:uniqueName(base, numbered)
+function FuncCtx:closureName(base, p, r, bindPc)
+	-- DK2: preserve a repeated definition's exact name only if no live binding is hidden.
+	if base and base ~= "_" and base ~= "self" and p.lines ~= nil and base == p.debugname
+		and self:isTaken(base) and self:canShadow(base, true, r) then
+		return base
+	end
+	local name = self:uniqueName(base or "fn", base == nil)
 	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
 	if name == "self" and bindPc then
 		local n = 2
