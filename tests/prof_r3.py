@@ -158,52 +158,5 @@ def main():
         profile(sources, corpus, args.reps, wrapped)
 
 
-def probe_dn():
-    import sys
-    from harness_r3 import Decompiler, run_program
-    from scale_r3 import dn
-
-    base, candidate = sys.argv[sys.argv.index("--") + 1:]
-    outputs = []
-    print("build config mode depth protos_incl_main bytes tabs nonindent functions lines "
-          "dispatch_loops errors recompiled trace_match nonindent_per_depth")
-    for build in (base, candidate):
-        normal = Decompiler(build)
-        forced = Decompiler(build, ", forceDispatch=true")
-        count = normal.L.load_chunk("""
-            local bc = ...
-            local c = DEC.parseChunk(bc, {opcodeKey=false})
-            return #c.protos + 1
-        """)
-        for opt, debug in ((1, 2), (2, 0)):
-            for depth in (4, 8, 16, 32):
-                ran, original, bc = run_program(dn(depth), opt, debug)
-                if not ran or "=> ERROR:" in original:
-                    raise RuntimeError(original)
-                protos = count(normal.L.create_string(bc))[0]
-                for mode, dec in (("normal", normal), ("forced", forced)):
-                    label = f"{Path(build).stem} O{opt}g{debug} {mode} {depth}"
-                    ok, text, errors = dec.decompile(bc)
-                    if not ok:
-                        print(label, "DECOMPILE FAILED", text)
-                        continue
-                    size = len(text.encode())
-                    lines = text.splitlines()
-                    tabs = sum(len(line) - len(line.lstrip("\t")) for line in lines)
-                    functions = len(re.findall(r"\bfunction\s*(?:\w+\s*)?\(", text))
-                    loops = sum(line.strip() == "while true do" for line in lines)
-                    ran, trace, rebuilt = run_program(text, opt, debug)
-                    match = ran and trace == original
-                    print(label, protos, size, tabs, size - tabs, functions, len(lines), loops,
-                          errors, rebuilt[:1] != b"\0", match, (size - tabs) / depth)
-                    if not match:
-                        print("TRACE MISMATCH", label, repr(original), repr(trace))
-                    if mode == "normal" or depth == 32:
-                        outputs.append((label, original, text))
-    for label, original, text in outputs:
-        print(f"\n--- {label} original={original!r} ---")
-        print(text, end="" if text.endswith("\n") else "\n")
-
-
 if __name__ == "__main__":
-    probe_dn()
+    main()
