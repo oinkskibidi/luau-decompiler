@@ -89,8 +89,6 @@ jobs:
             cat tests/hand_r1.luau tests/hand_r2.luau tests/regress.luau > tests/all.luau
           fi
           grep -q '^--== .' -- "$TESTS"
-          git fetch --depth=1 origin a1b8eb5561911d2cc39aa7dc6ed75296c6028a4f
-          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > before.luau
           python tests/equiv_r2.py "$REF" "$NEW" "$TESTS" \
             --fuzz "$FUZZ" --fuzz2 "$FUZZ2" --fuzz3 "$FUZZ3" \
             --malformed "$MALFORMED" --shard "$K/$SHARDS" | tee "equiv-$K.txt"
