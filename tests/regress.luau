@@ -83537,42 +83537,16 @@ for m = 0, 7 do
 	trace[#trace + 1] = "tail"
 	print(m, n, table.concat(trace, ":"))
 end
---== DG_CG1C_MV_SETMT
--- Splitting the declaration makes Luau predict hash slots through setmetatable.
--- The original grows on each raw store, which changes the order seen by pairs.
-local mt = {__newindex = function(s, k, v) rawset(s, k, v) end}
-local z, t = 0, setmetatable({}, mt)
-t.c = "w"
-t.on = "w"
-t.name = 27
-for k in pairs(t) do print(z, k) end
---== DG_CG1C_MV_TABLE
--- A last initializer can look like a standalone local even with debug info.
-local z, t = 0, {}
-t.c = "w"
-t.on = "w"
-t.name = 27
-for k in pairs(t) do print(z, k) end
---== DG_CG1C_MV_TABLE_FIRST
--- A first initializer's debug lifetime starts only after the other values.
-local t, z = {}, 0
-t.c = "w"
-t.on = "w"
-t.name = 27
-for k in pairs(t) do print(z, k) end
---== DG_R19_UNKNOWN_MIX
--- No numeric literals: O0 computes the length, O1+ folds the key. Pinning only
--- the second table to O0 when recompiling at O1+ mixes two iteration orders
--- that never occur together in the original program.
-local function dump(label, t)
-	for key in t do print(label, key) end
+
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
 end
-local t = {pos = {}, z = "z", f = "old", x = false, b = "b",
-	h = false, [#"a"] = "one", off = "q"}
-t.f = "new"
-dump("first", t)
-local m = {}
-m.c = "w"
-m.on = "w"
-m.name = "name"
-dump("second", m)

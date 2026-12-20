@@ -19,9 +19,13 @@ local function isIdent(s)
 	return type(s) == "string" and string.match(s, "^[A-Za-z_][A-Za-z0-9_]*$") ~= nil and not RESERVED[s]
 end
 
-local function sanitize(name)
+local function sanitize(name, exact)
 	if type(name) ~= "string" then
 		return nil
+	end
+	-- Debug names are observable via debug.info; only shorten inferred names. "_" is still a placeholder.
+	if exact and name ~= "_" and isIdent(name) then
+		return name
 	end
 	name = string.gsub(name, "[^A-Za-z0-9_]", "_")
 	name = string.gsub(name, "_+", "_")

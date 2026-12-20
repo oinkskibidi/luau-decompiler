@@ -16,6 +16,7 @@ import pluau
 import fuzz_r1
 import harness_r3
 import scale_r2
+from suite_files import suite_parts
 
 
 def cpu_model():
@@ -30,8 +31,8 @@ def cpu_model():
 
 def make_corpus(directory, fuzz):
     chunks = [harness_r3.compile_src(scale_r2.program(32), o, g) for o, g in ((2, 0), (1, 2))]
-    for file in ("hand_r1.luau", "hand_r2.luau", "regress.luau"):
-        for _, source in harness_r3.load_cases(directory / file):
+    for _, text in suite_parts(directory):
+        for _, source in harness_r3.parse_cases(text):
             for o, g in ((2, 2), (0, 0)):
                 bc = harness_r3.compile_src(source, o, g)
                 if bc[:1] != b"\x00":
