@@ -2206,7 +2206,7 @@ function Printer.captureHoists(s, fctx)
 		first[h.r] = nil
 	end
 	if not next(first) then return s.hoist end
-	local exits = {}
+	local hoist = s.hoist
 	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
 		local i = p.insns[k]
 		if i.pc >= s.m then break end
@@ -2216,25 +2216,23 @@ function Printer.captureHoists(s, fctx)
 				first[r] = i.pc
 			end
 		end
-		for _, pc in i.succ do
-			if pc < s.s or pc >= s.m then
-				table.insert(exits, i)
-				break
-			end
-		end
-	end
-	local hoist = s.hoist
-	for r, pc in first do
-		if pc then
-			for _, i in exits do
-				-- captureOpenAt includes a capture at this pc, but precedes a close.
-				if not (i.op == OP.CLOSEUPVALS and i.a <= r) and p.captureOpenAt(r, i.pc) then
-					if hoist == s.hoist then
-						hoist = table.clone(s.hoist or EMPTY_LIST)
-					end
-					table.insert(hoist, { r = r, pc = pc })
-					break
+		for _, r in refCapsOf(i) or EMPTY_LIST do
+			-- A repeat body's exit can lead directly to CLOSEUPVALS. Only
+			-- share the cell if an outside write can actually reach it.
+			if first[r] and flowSearch(p, i.pc, function(j)
+				if j.op == OP.CLOSEUPVALS and j.a <= r then
+					return false
 				end
+				if (j.pc < s.s or j.pc >= s.m) and table.find(writesOf(j), r) then
+					return true
+				end
+				return nil
+			end) then
+				if hoist == s.hoist then
+					hoist = table.clone(s.hoist or EMPTY_LIST)
+				end
+				table.insert(hoist, { r = r, pc = first[r] })
+				first[r] = nil
 			end
 		end
 	end
@@ -2670,7 +2668,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		-- `elseif` too (`local kind` + `if .. then kind = .. elseif .. then kind = .. else kind = .. end`; style_names
 		-- SN021)
 		local function declaresNothing(st)
-			for _, h in st.hoist or {} do
+			for _, h in Printer.captureHoists(st, fctx) or EMPTY_LIST do
 				if not fctx:activeVar(h.r) then
 					return false
 				end
