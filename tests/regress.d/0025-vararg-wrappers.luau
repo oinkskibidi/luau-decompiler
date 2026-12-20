@@ -80,3 +80,83 @@ local function show(t)
 end
 show(make(true, 1, nil, 3))
 show(make(false))
+
+--== CX_SELECT_TRAILING_NILS
+local LOG = {}
+local cnt = 0
+local function L(s) LOG[#LOG + 1] = s end
+local function K(x) cnt += 1 L("K" .. tostring(x)) return x end
+local function f(flag, ...)
+	local t = {d = "s", b = (if flag then 2 else select("#", ...)), [K(3)] = (if flag then select("#", ...) else 0), tag = 2.5}
+	return t[3], t.d, t.tag
+end
+print(f(true, 1, nil, nil))
+print(f(true))
+print(f(false, nil))
+print(cnt, table.concat(LOG, " "))
+
+--== CX_SEED42_SHAPE_SELECT_BEFORE_KEY
+local LOG = {}
+local cnt = 0
+local function L(s) LOG[#LOG + 1] = s end
+local function K(x) cnt += 1 L("K" .. tostring(x)) return x end
+local function show(v) return type(v) == "function" and "function" or tostring(v) end
+local function f2(flag, ...)
+	local l2_0 = 5
+	local out = {}
+	for k, v in pairs({d = "s", b = (if flag then 2 else select('#', ...)), [K(3)] = (if flag then select('#', ...) else #{l2_0}), tag = 2.5}) do
+		out[#out + 1] = show(k) .. "=" .. show(v)
+	end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+print(f2(true, 1, nil, nil))
+print(f2(false))
+print(cnt, table.concat(LOG, " "))
+
+--== CX_INNER_CTOR_IN_BRANCH
+-- fix_62127 CX: the IIFE sits in an inner constructor built inside an if-statement branch of a vararg function
+local LOG = {}
+local cnt = 0
+local function L(s) LOG[#LOG + 1] = s end
+local function K(x) cnt += 1 L("K" .. tostring(x)) return x end
+local function f(flag, ...)
+	local t = {d = "s", b = (if flag then 2 else select("#", ...)), [K(3)] = (if flag then {e = "i", c = (if flag then 7 else select("#", ...)), [K(4)] = select("#", ...), z = 1} else 0), tag = 2.5}
+	return type(t[3]) == "table" and t[3][4] or t[3], t.d
+end
+print(f(true, 1, nil, nil))
+print(f(true))
+print(f(false, 5))
+print(cnt, table.concat(LOG, " "))
+
+--== CX_MERGED_NESTED_CTORS
+-- fix_62127 CX: one IIFE carries the inlined statements of three nested keys and returns nested constructors that use `...`
+local LOG = {}
+local cnt = 0
+local function L(s) LOG[#LOG + 1] = s end
+local function K(x) cnt += 1 L("K" .. tostring(x)) return x end
+local function N(x) L("N" .. tostring(x)) return x end
+local function f(flag, ...)
+	local t = {a = N(flag), [K(3)] = {c = N(1), [K(4)] = {d = N(2), [K(5)] = select("#", ...)}, z = select(2, ...)}, tag = 2.5}
+	return t[3][4][5], t[3].z, t.a, t.tag
+end
+print(f(true, 1, nil, nil))
+print(f(false))
+print(f(true, "x", "y"))
+print(cnt, table.concat(LOG, " "))
+
+--== CX_IIFE_VALUE_FIRST_VARARG
+-- fix_62127 CX: the IIFE's value is `(...)` (first vararg, truncated) and `select(2, ...)`
+local LOG = {}
+local cnt = 0
+local function L(s) LOG[#LOG + 1] = s end
+local function K(x) cnt += 1 L("K" .. tostring(x)) return x end
+local function N(x) L("N" .. tostring(x)) return x end
+local function f(flag, ...)
+	local t = {a = N(flag), [K("v")] = (...), w = 1, [K("s")] = select(2, ...)}
+	return t.v, t.s, t.a
+end
+print(f(true, "p", "q"))
+print(f(false))
+print(f(nil, nil, false))
+print(cnt, table.concat(LOG, " "))
