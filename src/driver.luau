@@ -802,6 +802,15 @@ local function analyzeProto(chunk, p)
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			ast = retry:range(0, p.sizecode, {})
 		end
+		-- Only reconsider short-circuit boundaries that still failed after the ordinary recoveries.
+		if retry.errors > 0 and not deferRecovery and retry.failedBoundaries then
+			local boundaries = retry.failedBoundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries = boundaries
+			ast = retry:range(0, p.sizecode, {})
+		end
 		if retry.errors == 0 then
 			st, p.ast = retry, ast
 		end

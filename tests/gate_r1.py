@@ -6,6 +6,8 @@ Full correctness gate, parts run in parallel (correctness only -- never benchmar
   fuzz2   fuzz_r2 BUILD in chunks, modes normal forced roblox
   robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
   style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
+  style_forced  style_dispatch BUILD style_forced.luau (forced mode)
+  modules  modules/harness_ck harness BUILD modules/regress_modules.luau normal forced roblox
   stress  stress_r1 BUILD --modes normal,roblox (programs near Luau's local / nesting limits)
   fbcount fallback count over all.luau (no new fallbacks) [+ the fuzz1 range with --fb] (normal mode)
   --known FILE  allow exact failure keys with bug references (see docs/TESTING.md)
