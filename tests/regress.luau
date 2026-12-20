@@ -83602,12 +83602,11 @@ print(unnamed or A.new() == "new", unnamed or B.new() == "new")
 
 --== DK_captured_key
 -- A parameter with the field's name must still supply the captured value.
-local function control() end
 local function mk(init)
-	return {init = function() return init end}
+	return {init = function() return debug.info(1, "n"), init end}
 end
 local o = mk(7)
-print(debug.info(control, "n") == "" or debug.info(o.init, "n") == "init", o.init())
+print(debug.info(o.init, "n"), o.init())
 
 --== DK_live_key
 -- The outer local is still read after the constructor.

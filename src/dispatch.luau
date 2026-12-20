@@ -173,7 +173,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 			roots[n] = name and string.match(name, "^[^.]+")
 		end
-		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName) then
+		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName, true) then
 			djName = nil
 		end
 	end

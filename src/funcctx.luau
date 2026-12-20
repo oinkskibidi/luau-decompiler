@@ -58,8 +58,8 @@ end
 -- Used for `argN` parameters without a debug name (RD14: `local function inner(arg12)` inside `outer(arg1, arg2)`)
 -- DK2: for a function's exact debug name, reg is the register being redeclared. Contextual keywords are legal
 -- here. Earlier names must be replaced by this declaration or already hidden from lookup; reject unlisted aliases.
-function FuncCtx:canShadow(name, reg)
-	if not isIdent(name) or (AVOID[name] and not reg) or self.printer.globals[name] then
+function FuncCtx:canShadow(name, debugName, reg)
+	if not isIdent(name) or (AVOID[name] and not debugName) or self.printer.globals[name] then
 		return false
 	end
 	local count = self.counts[name] or 0
