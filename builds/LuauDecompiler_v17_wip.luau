@@ -16177,11 +16177,13 @@ do
 	-- e folds). A known value answers exactly; otherwise errs towards "may be": parameters of inlinable functions (any
 	-- argument), arithmetic of unknown values (inf - inf, 0 * inf, 0 / 0, x % 0 ...), math builtins of unknown arguments;
 	-- never: unrolled numeric-for variables (FORNPREP never enters a loop with a NaN start, a NaN step stops it), `#`,
-	-- folded bit32 / string.byte / string.len results (integers), comparisons, `not`
-	local function fixfNaN(e, fctx)
-		local x = fixfExact(e, fctx)
-		if x ~= nil then
-			return x ~= x
+	-- folded bit32 / string.byte / string.len results (integers), comparisons, `not`. known: fixfExact(e) is nil
+	local function fixfNaN(e, fctx, known)
+		if not known then
+			local x = fixfExact(e, fctx)
+			if x ~= nil then
+				return x ~= x
+			end
 		end
 		local t = e.t
 		if t == "reg" or t == "upval" then
@@ -16255,8 +16257,16 @@ do
 			return nil
 		end
 		-- v16k fix-f v3.4 (NaN pairs): the value the local holds as a constant (if known) and whether it may be a NaN
-		return { tree = tree, alias = path, folds = folds, exact = folds and fixfExact(v, fctx),
-			nan = folds and fixfNaN(v, fctx) or false }
+		local exact = folds and fixfExact(v, fctx)
+		local nan = false
+		if folds then
+			if exact == nil then
+				nan = fixfNaN(v, fctx, true)
+			else
+				nan = exact ~= exact
+			end
+		end
+		return { tree = tree, alias = path, folds = folds, exact = exact, nan = nan }
 	end
 	-- v16k fix-f: attach fixfInit's result to the declared local; returns the marker to print after its name
 	function Printer:fixfMark(var, fx)
@@ -16325,6 +16335,38 @@ do
 		table.insert(calls, c)
 		return "\14" .. #calls .. "\15" .. fn .. "\16"
 	end
+	-- string.gsub(body, pattern, repl) for an anchored pattern ("^...") that can only start at byte a or b: jumps
+	-- between their plain occurrences instead of trying the pattern at every byte of the body (long literals). The
+	-- same matches, replaced in the same left-to-right order; repl is a plain string (no "%" escapes) or a function
+	-- of the captures that returns one
+	local function fixfSub(body, a, b, pattern, repl)
+		local pa = string.find(body, a, 1, true)
+		local pb = b and string.find(body, b, 1, true)
+		if not (pa or pb) then
+			return body
+		end
+		local parts, n, start = {}, 0, 1
+		while pa or pb do
+			local pos = if pa and pb then math.min(pa, pb) else pa or pb
+			local first, last, x, y = string.find(body, pattern, pos)
+			local from = pos + 1
+			if first then
+				parts[n + 1] = string.sub(body, start, first - 1)
+				parts[n + 2] = if type(repl) == "string" then repl else repl(x, y)
+				n += 2
+				start = last + 1
+				from = start
+			end
+			if pa and pa < from then
+				pa = string.find(body, a, from, true)
+			end
+			if pb and pb < from then
+				pb = string.find(body, b, from, true)
+			end
+		end
+		parts[n + 1] = string.sub(body, start)
+		return table.concat(parts)
+	end
 	-- v16k fix-f: after the whole chunk is printed: `: any` / `(k :: any)` where Luau would swap a printed `k + e` /
 	-- `k * e` whose e may be something else than a number at run time (see FIXF_BUILTIN); other markers vanish
 	function Printer:fixfResolve(body)
@@ -16370,12 +16412,12 @@ do
 			return root.fixfHv
 		end
 		if self.runtimeCalls then
-			body = string.gsub(body, "\14(%d+)\15([^\16]+)\16", function(id, fn)
+			body = fixfSub(body, "\14", nil, "^\14(%d+)\15([^\16]+)\16", function(id, fn)
 				return constant(self.runtimeCalls[tonumber(id)]) and "(" .. fn .. ")" or fn
 			end)
 		end
 		if #sites == 0 then
-			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+			return #vars == 0 and body or fixfSub(body, "\1", nil, "^\1%d+\2", "")
 		end
 		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
 		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
@@ -16388,8 +16430,23 @@ do
 			end
 		end
 		if not needsTypes then
-			body = string.gsub(body, "\1%d+\2", "")
-			return (string.gsub(body, "[\3\5]%d+\4", ""))
+			body = fixfSub(body, "\1", nil, "^\1%d+\2", "")
+			return fixfSub(body, "\3", "\5", "^[\3\5]%d+\4", "")
+		end
+		-- Only a site whose left operand folds is ever cast, and only such a site annotates locals (untype below):
+		-- without one, every marker resolves to nothing. Asks the sites in the order of the first loop below, which
+		-- asks them again: constant() memoizes (fixfHv) and settles cycles in visit order (fixfOpen)
+		local folds = false
+		for _, s in sites do
+			if constant(s.cfold) then
+				folds = true
+				break
+			end
+		end
+		if not folds then
+			body = fixfSub(body, "\1", nil, "^\1%d+\2", "")
+			body = fixfSub(body, "\3", nil, "^\3%d+\4", "")
+			return fixfSub(body, "\5", nil, "^\5%d+\4", "")
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
@@ -16553,24 +16610,29 @@ do
 		-- with all annotations: an operand still a number for Luau that may be something else -> cast its constant
 		retype()
 		for _, s in sites do
-			local ty, u = siteType(s)
-			-- v16k fix-f v3.4 (NaN pairs): a left operand that may fold into a NaN keeps the cast even when e is surely a
-			-- number: this VM's NaN + NaN / NaN * NaN returns the FIRST operand's NaN and the swapped ADDK / MULK computes
-			-- `e op k` (with one NaN operand, or none, both orders give the same bits)
-			s.cast = ty == "N" and (u or s.knan) and constant(s.cfold)
+			-- (a left operand that never folds is never cast: no types needed)
+			local cast = false
+			if constant(s.cfold) then
+				local ty, u = siteType(s)
+				-- v16k fix-f v3.4 (NaN pairs): a left operand that may fold into a NaN keeps the cast even when e is surely
+				-- a number: this VM's NaN + NaN / NaN * NaN returns the FIRST operand's NaN and the swapped ADDK / MULK
+				-- computes `e op k` (with one NaN operand, or none, both orders give the same bits)
+				cast = ty == "N" and (u or s.knan)
+			end
+			s.cast = cast
 		end
-		body = string.gsub(body, "\1(%d+)\2", function(id)
+		body = fixfSub(body, "\1", nil, "^\1(%d+)\2", function(id)
 			local v = vars[tonumber(id)]
 			return v and v.fixfAny and ": any" or ""
 		end)
-		body = string.gsub(body, "\3(%d+)\4", function(id)
+		body = fixfSub(body, "\3", nil, "^\3(%d+)\4", function(id)
 			local s = sites[tonumber(id)]
 			return s and s.cast and (s.wrap and "((" or "(") or ""
 		end)
-		return (string.gsub(body, "\5(%d+)\4", function(id)
+		return fixfSub(body, "\5", nil, "^\5(%d+)\4", function(id)
 			local s = sites[tonumber(id)]
 			return s and s.cast and (s.wrap and ") :: any)" or " :: any)") or ""
-		end))
+		end)
 	end
 	-- v16k fix-f: the helpers the printer uses outside this block
 	Printer.fixf = {
