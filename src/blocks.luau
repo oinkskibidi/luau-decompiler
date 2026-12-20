@@ -370,11 +370,35 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
 			return false
 		end
-		local uses = i.defUses and i.defUses[r]
-		if not uses or #uses ~= 1 then
-			return false
+		-- v16k perf_c1 (CB): the single use (uses[1] if #uses == 1 for uses = i.defUses[r]) without building a long use
+		-- list of a lazily analyzed function: a lazy table without that list answers through its run (run.single);
+		-- r17e: inline (it was a call of p.duSingle per definition)
+		local u = nil
+		if not p.duLazy then
+			-- v16k perf_c1 (CB, r18ec2): an eagerly analyzed function (p.duLazy nil: plain lists) takes the base's text
+			local uses = i.defUses and i.defUses[r]
+			if not uses or #uses ~= 1 then
+				return false
+			end
+			u = uses[1]
+		else
+			local du = i.defUses
+			if du then
+				local lst = rawget(du, r)
+				if lst == nil then
+					local mt = getmetatable(du)
+					local run = mt and mt.duRun
+					if run then
+						u = run.single(i, r)
+					end
+				elseif #lst == 1 then
+					u = lst[1]
+				end
+			end
+			if not u then
+				return false
+			end
 		end
-		local u = uses[1]
 		if u <= i.pc or blockOf[u] ~= blockOf[i.pc] then
 			return false
 		end

@@ -402,10 +402,34 @@ local function joinMultiAssign(list, p)
 				return nil
 			end
 		end
-		local uses = di and di.defUses and di.defUses[t]
-		local ui = uses and #uses == 1 and p.code[uses[1]]
-		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
-			return uses[1]
+		-- v16k perf_c1 (CB): the single use of (di, t), as in inlinable (buildBlocks); r17e: inline (it was a call of
+		-- p.duSingle per definition)
+		-- v16k perf_c1 (CB, r18ec2): an eagerly analyzed function (p.duLazy nil: plain lists) takes the base's text
+		if not p.duLazy then
+			local uses = di and di.defUses and di.defUses[t]
+			local ui = uses and #uses == 1 and p.code[uses[1]]
+			if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
+				return uses[1]
+			end
+			return nil
+		end
+		local u1 = nil
+		local du = di and di.defUses
+		if du then
+			local lst = rawget(du, t)
+			if lst == nil then
+				local mt = getmetatable(du)
+				local run = mt and mt.duRun
+				if run then
+					u1 = run.single(di, t)
+				end
+			elseif #lst == 1 then
+				u1 = lst[1]
+			end
+		end
+		local ui = u1 and p.code[u1]
+		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and u1 > x.pc then
+			return u1
 		end
 		return nil
 	end
@@ -558,7 +582,7 @@ local function analyzeProto(chunk, p)
 	lap("regions")
 	markConstructors(p, leaders)
 	linkMultret(p)
-	computeDefUse(p, leaders)
+	computeDefUse(p, leaders, true)
 	-- v16: variable webs -- definitions of a register that some read can see together form one variable;
 	-- a register reused for an unrelated value (no read sees both) starts a new local when printed
 	do
@@ -573,7 +597,15 @@ local function analyzeProto(chunk, p)
 		local function key(pc, r)
 			return r * 1048576 + pc + 1
 		end
-		for _, j in p.insns do
+		-- v16k perf_c1 (CB): a lazily analyzed function has no useDefs lists to join: its run joins the same partition
+		local duRun = p.duLazy
+		if duRun and duRun.insns ~= p.insns then
+			duRun = nil
+		end
+		if duRun then
+			duRun.webs(parent, find)
+		end
+		for _, j in (not duRun and p.insns) or NO_REGS do
 			for r, defs in j.useDefs do
 				local first = nil
 				for _, d in defs do
@@ -598,10 +630,26 @@ local function analyzeProto(chunk, p)
 		local back = {}
 		for _, j in p.insns do
 			local jpc = j.pc
+			-- v16k perf_c1 (CB): lazily analyzed: each read's web gets the read's pc (the definitions' pcs come from the
+			-- writes below, the parameter's 0 after the loop) -- what the two loops below give from the lists
+			if duRun then
+				for _, r in j.reads do
+					local w = duRun.readWeb(j, r, find)
+					if w ~= nil then
+						local l, h = lo[w], hi[w]
+						if not l or jpc < l then
+							lo[w] = jpc
+						end
+						if not h or jpc > h then
+							hi[w] = jpc
+						end
+					end
+				end
+			end
 			-- v16k perf_c1 (r12): the union loop above put every def of (j, r) into one web, so one find per (j, r)
 			-- (it was two per def); lo / hi of that web get the min / max over j.pc and every max(d, 0), the values the
 			-- former span() updates (one per pc, order-independent) produced
-			for r, defs in j.useDefs do
+			for r, defs in (not duRun and j.useDefs) or NO_REGS do
 				local w, mn, mx = nil, jpc, jpc
 				for _, d in defs do
 					if w == nil then
@@ -625,7 +673,7 @@ local function analyzeProto(chunk, p)
 					end
 				end
 			end
-			for r in j.defUses do
+			for _, r in j.writes do -- v16k perf_c1 (CB): = the keys of j.defUses (a lazy table has none yet)
 				local k = r * 1048576 + jpc + 1
 				parent[k] = parent[k] or k
 				local w = find(k)
@@ -642,6 +690,19 @@ local function analyzeProto(chunk, p)
 				table.insert(back, { t, j.pc })
 			end
 		end
+		if duRun then
+			for r = 0, p.numparams - 1 do
+				if duRun.paramLive(r) then
+					local w = find(r * 1048576)
+					if not lo[w] or 0 < lo[w] then
+						lo[w] = 0
+					end
+					if not hi[w] or 0 > hi[w] then
+						hi[w] = 0
+					end
+				end
+			end
+		end
 		p.webOf = function(pc, r)
 			if not pc then
 				return nil
@@ -653,14 +714,41 @@ local function analyzeProto(chunk, p)
 			return lo[w], hi[w]
 		end
 		-- the old web is over before the new one starts, and no loop contains both
+		-- v16k perf_c1 (CB, r18): `back` sorted by target with the prefix maximum of the sources (built on the first call):
+		-- some back jump has target <= hi[old] and source >= lo[new] iff the largest source among the targets <= hi[old]
+		-- is >= lo[new] -- the scan of every back jump per call was O(#loops) per assignment
+		local backT, backMax = nil, nil
 		p.websSequential = function(old, new)
 			if not (hi[old] and lo[new]) or hi[old] >= lo[new] then
 				return false
 			end
-			for _, b in back do
-				if b[1] <= hi[old] and b[2] >= lo[new] then
-					return false
+			if not backT then
+				local sorted = table.clone(back)
+				table.sort(sorted, function(a, b)
+					return a[1] < b[1]
+				end)
+				backT, backMax = {}, {}
+				local m = nil
+				for k, b in sorted do
+					backT[k] = b[1]
+					if m == nil or b[2] > m then
+						m = b[2]
+					end
+					backMax[k] = m
 				end
+			end
+			local h = hi[old]
+			local lo2, hi2 = 1, #backT
+			while lo2 <= hi2 do
+				local mid = (lo2 + hi2) // 2
+				if backT[mid] <= h then
+					lo2 = mid + 1
+				else
+					hi2 = mid - 1
+				end
+			end
+			if hi2 >= 1 and backMax[hi2] >= lo[new] then
+				return false
 			end
 			return true
 		end
