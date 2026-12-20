@@ -250,8 +250,16 @@ One family replaces builtins through `getfenv`/`setfenv`, calls them on
 constants and inlined results, and updates captured locals after their
 declaration, sometimes beside 150–196 extra locals. Two stress the 200-local
 and 255-register limits with inlined callees, parameter copies and 190–199
-parameters. All seeds use the same cycle; use `--dump SEED` to reproduce one.
-The CI helper tests run seeds 0–44 on the reference VM at all nine configs.
+parameters. Below seed 1000000 this cycle is unchanged. From 1000000 onward,
+eight tuned families (`seed % 8`) replace it. They cover folded helper heads
+with hand-written copies, long, reassigned, nested and multi-local constructors,
+`rawlen` and loop-filled stores, and builtins replaced through stores, `rawset` or
+`setfenv`. They also add new observers: `select("#", ...)` and `table.pack(...).n`
+through inlined calls, `getmetatable`/`rawequal`/`rawlen` identity,
+`coroutine.running`/`isyieldable` inside inlined helpers, and `xpcall` handlers
+that read `debug.info` frames. Use `--dump SEED` to reproduce one. The CI
+helper tests run seeds 0–44 and 1000000–1000063 on the reference VM at all
+nine configs.
 
 `fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
 floats and constant folding, compound proxy updates, iterator mutation and
@@ -394,6 +402,8 @@ repeats vararg selection, and `repeat_break`, `elseif_locals` and `returns`
 grow loops with exits, arms with scoped locals and early returns respectively.
 `nested_captures` grows the number of conditional breaks after a loop capture
 and the length of their shared tail together, keeping nesting depth fixed.
+`many_captured` grows the number of distinct loop locals captured by reference,
+one closure per local, up to 192 to stay within the compiler's local limit.
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
@@ -420,7 +430,11 @@ class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
 #41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
-the exception. Do not promote with a relative regression.
+the exception. A relative regression doesn't block promotion automatically. The lead weighs it
+against what the build fixes (see the [promotion checklist](../builds/BUILDS.md#promotion-checklist)).
+Worse growth class than stable blocks promotion unless the build entry lists it as an exception
+with an open issue. Hard limits apply regardless: at most 5% slower than stable on the speed corpus,
+and at most 1.5× stable's CPU time on any scaling family at its largest size.
 
 ## Permanent cases
 
