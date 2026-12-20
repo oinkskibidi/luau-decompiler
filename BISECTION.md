@@ -1,0 +1,36 @@
+# Where v17 lost speed: k16 → k55 bisection
+
+v17_wip is output-identical to k55 and measured **6.7% slower than stable v16j** (run 50574038179). This page tracks which step of the k16→k55 development chain caused it.
+
+- Method: `speed.yml`, 45 interleaved rounds on the 536-chunk corpus.
+- Each row compares that snapshot to the same anchor, `v16k_wip` (`ab49921a`), not to the row before.
+- **q** = candidate time / √(base × copy). Above 1.0 is slower.
+- All snapshots matched their delivery SHA-256 pins.
+
+## Chain (run [50581843948](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50581843948), A/A 0.9995 [0.9955, 1.0023], valid)
+
+| Build | Median q vs v16k_wip | 95% bootstrap CI | Step vs previous row |
+|---|---|---|---|
+| k20 | 1.0044 | 1.0008–1.0057 | +0.4% |
+| k24 | 1.0069 | 1.0048–1.0105 | +0.2% |
+| k28 | 1.0086 | 1.0059–1.0137 | +0.2% |
+| k32 | 1.0226 | 1.0210–1.0279 | +1.4% |
+| **k36** | **1.1171** | 1.1136–1.1214 | **+9.2%** (largest) |
+| k40 | 1.1197 | 1.1171–1.1221 | +0.2% |
+| **k44** | **1.1710** | 1.1686–1.1731 | **+4.6%** (second) |
+| k48 | 1.1700 | 1.1647–1.1722 | −0.1% |
+| k52 | 1.1760 | 1.1707–1.1805 | +0.5% |
+| k55 | 1.1771 | 1.1748–1.1806 | +0.1% |
+
+## Narrowing the largest step
+
+| Run | Base | Candidate | A/A | q [95% CI] | Finding |
+|---|---|---|---|---|---|
+| [50584254072](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584254072) | k34 | k35 | 1.0023 [0.9995, 1.0057] | **1.1247** [1.1108, 1.1358] | k35 introduced the backward `harmlessAt` scan, which calls `writesOf` inside `decompileOnce` |
+
+## Fixes
+
+- **#93**: indexes register writes for long `harmlessAt` scans.
+  - Speed: q **0.9333** [0.9261, 0.9402] vs v17 ([run 50581826050](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50581826050)), about 6.7% faster.
+  - Equivalence: 70,980 decompilations, 0 diffs ([run 50584263849](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50584263849)).
+- **Next target:** the k40→k44 step (+4.6%).
