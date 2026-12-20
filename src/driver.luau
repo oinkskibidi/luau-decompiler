@@ -1,0 +1,1960 @@
+----------------------------------------------------------------------------------------------------
+-- Driver
+----------------------------------------------------------------------------------------------------
+-- does statement/expression x mention register R (reads, writes, closure captures)?
+do --[[v16k integ (kH): open H8]] local function mentionsReg(x, R, seen)
+	if type(x) ~= "table" then
+		return false
+	end
+	seen = seen or {}
+	if seen[x] then
+		return false
+	end
+	seen[x] = true
+	if (x.t == "reg" or x.t == "regref" or x.kind == "reg") and x.r == R then
+		return true
+	end
+	if x.t == "close" and type(x.r) == "number" and x.r <= R then
+		return true
+	end
+	for _, v in x do
+		if type(v) == "table" and mentionsReg(v, R, seen) then
+			return true
+		end
+	end
+	return false
+end
+encodedHashSize = function(n)
+	if n == 0 then
+		return 0
+	end
+	local b = 0
+	while bit32.lshift(1, b) < n do
+		b += 1
+	end
+	return b + 1
+end
+local function isConstKey(e)
+	return e.t == "k"
+end
+-- rebuild constructors that were cut by control flow (see fix_ctor_rejoin.py)
+-- v16k read2: only a measured printed-local overflow disables a constructor rewrite (M/R2).
+local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- v16k fix_62127 (restack on AB14): rejoinItemTemps is local to rejoinCtors (no new chunk-level locals)
+	-- v16k fix_62127 (AQ): temporaries for one constructor item / store that rejoinCtors moves past an intermediate
+	-- statement, in the bytecode's order: a register key (no seq / copied) is read by the SETTABLE after the value, a
+	-- computed key before it; a key that may raise (nil / NaN) is then inserted into a scratch table right there, so the
+	-- intermediate statement does not run before its error (review R1 / R2 rule of the state-machine path)
+	local rejoinItemTemps = rejoinItemTempsShared if not rejoinItemTemps then function rejoinItemTemps(k, v, temp, pc, out)
+		if k and k.t == "reg" and not k.seq and not k.copied then
+			v = temp(v, pc)
+			k = temp(k, pc)
+		else
+			k = k and temp(k, pc) or nil
+			v = temp(v, pc)
+		end
+		if k and (k.t ~= "k" or not (k.kind == "string" or k.kind == "boolean" or (k.kind == "number" and k.v == k.v))) then
+			-- v16k fix_62127 (AQ, review R7): the scratch insertion is `({})[key] = true` (printed `do ({})[key] = true
+			-- end`): the same SETTABLE error, but no local -- a named scratch table per key (`local tbl = {[key] = true}`)
+			-- added one live local per dynamic key and overflowed Luau's 200-local limit before the base did
+			table.insert(out, { t = "assign", targets = { Index({ t = "table", items = {} }, k) },
+				values = { K(true, "boolean") }, pc = pc })
+		end
+		return k, v
+	end rejoinItemTempsShared = rejoinItemTemps end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- v16k fix_62127 (restack on AB14): setlistArrayCount is local to rejoinCtors (no new chunk-level locals)
+	-- v16k fix_62127 (AS): array slots a SETLIST emulation adds to the constructor's declared array size (NEWTABLE aux):
+	-- Luau counts a trailing multret call there but not a trailing `...` (`{1, 2, g()}` aux 3, `{1, 2, ...}` aux 2)
+	local function setlistArrayCount(sm)
+		local n = #sm.vals
+		local lv = sm.vals[n]
+		if sm.multret and lv and lv.t == "vararg" then
+			return n - 1
+		end
+		return n
+	end
+	for _, st in list do
+		for _, key in { "thenB", "elseB", "body" } do
+			if type(st[key]) == "table" then
+				rejoinCtors(st[key], nextTemp, p)
+			end
+		end
+	end
+	local n = 1
+	while n <= #list do
+		local st = list[n]
+		local tbl = st.t == "assign" and #st.targets == 1 and #st.values == 1 and st.targets[1].t == "reg" and st.values[1]
+		if tbl and tbl.t == "table" and tbl.ntB ~= nil and not (p.ctorSkip and p.ctorSkip[st.pc]) then
+			local R = st.targets[1].r
+			-- find the stores into R that follow, with only R-free statements in between
+			local stores, lastStore = {}, nil
+			local namedAt = nil -- v16k fix-r4a: index in stores of a tentative named-closure store (see below)
+			local m = n + 1
+			while m <= #list do
+				local x = list[m]
+				local tg = x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.targets[1]
+				local sm = x.t == "callstmt" and x.call.setlistMulti
+				-- v16: `function t.name()` stays a definition (the function carries the field's name)
+				-- v16k fix-r4a: a store into R stays a definition only if no SETLIST store of the constructor follows:
+				-- Luau emits every keyed item before the final SETLIST, so with one after it the store is a field
+				-- (`{q = function() end, y = F(3), F(4)}`; the stand-in left behind read table / select; R4A_E1)
+				local v1 = x.values and x.values[1]
+				if tg and tg.t == "index" and v1 and v1.t == "closure" and tg.key.t == "k" and DI_CHUNK
+					and DI_CHUNK.protos[v1.proto] and DI_CHUNK.protos[v1.proto].debugname == tg.key.v then
+					if not (tg.obj.t == "reg" and tg.obj.r == R) then
+						break
+					end
+					namedAt = namedAt or #stores + 1
+				end
+				-- v16k fix_62127 (BU): an overwrite markConstructors kept out of the literal stays a statement (on O0 input
+				-- the literal plus the store still match the declared shape, so the rejoin would fold it again)
+				if x.ctorStop and tg and tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == R then
+					break
+				end
+				-- v16k read1 (CP): with debug info, an ANONYMOUS function stored under an identifier key stays a store
+				-- (`t.b = function`): inside the constructor it would print `b = function`, which names it b
+				local vp = v1 and v1.t == "closure" and DI_CHUNK and DI_CHUNK.protos[v1.proto]
+				if tg and tg.t == "index" and vp and vp.lines and tg.key.t == "k" and type(tg.key.v) == "string"
+					and isIdent(tg.key.v) and vp.debugname ~= tg.key.v then
+					break
+				end
+				if tg and tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == R and not mentionsReg(tg.key, R)
+					and not mentionsReg(x.values[1], R) then
+					table.insert(stores, m)
+					lastStore = m
+					if x.setlist then
+						namedAt = nil
+					end
+				elseif sm and ((sm.target and sm.target.t == "reg" and sm.target.r == R)
+					or (not sm.target and x.call.args[1].t == "reg" and x.call.args[1].r == R)) and not mentionsReg(sm.vals, R) then
+					-- v12: SETLIST emulated by table.move = positional items of the constructor (R019, R020);
+					-- a multret one is necessarily the last item
+					table.insert(stores, m)
+					lastStore = m
+					namedAt = nil
+					if sm.multret then
+						break
+					end
+				elseif mentionsReg(x, R) then
+					break
+				end
+				m += 1
+			end
+			if namedAt then
+				-- v16k fix-r4a: no SETLIST store after it: the named store and the stores after it stay statements
+				for idx = #stores, namedAt, -1 do
+					table.remove(stores, idx)
+				end
+				lastStore = stores[#stores]
+			end
+			-- v12: only the shortest prefix of stores that completes the declared constructor shape belongs to it;
+			-- later stores into the table (e.g. t[1] = 0 after the constructor) are ordinary statements (regress R014)
+			if lastStore then
+				local ac, hc = 0, 0
+				for _, it in tbl.items do
+					if it.positional then
+						ac += 1
+					else
+						hc += 1
+					end
+				end
+				local cut = nil
+				-- v16k fix_62127 (AS): SETLIST only occurs inside the constructor, so its shape cannot be complete before
+				-- the last SETLIST-derived store (3 and 4 hash items both encode as hash size 3: `{..., nil, a = -1, ...}`
+				-- was cut before `a = -1` and its vararg tail, and printed split; the multret SETLIST changes the layout)
+				local minCut = 1
+				for idx, k in stores do
+					if list[k].t == "callstmt" or list[k].setlist then
+						minCut = idx
+					end
+				end
+				for idx, k in stores do
+					local x = list[k]
+					if x.t == "callstmt" then
+						ac += setlistArrayCount(x.call.setlistMulti) -- v16k fix_62127 (AS)
+					else
+					local key = x.targets[1].key
+					if x.setlist and key.t == "k" and key.v == ac + 1 then
+						ac += 1
+					else
+						hc += 1
+					end
+					end
+					if idx >= minCut and ac == (tbl.ntAux or 0) and encodedHashSize(hc) == (tbl.ntB or 0) then
+						cut = idx
+						break
+					end
+				end
+				if cut then
+					for idx = #stores, cut + 1, -1 do
+						table.remove(stores, idx)
+					end
+					lastStore = stores[#stores]
+				end
+			end
+			local ok = lastStore ~= nil
+			if ok then
+				for k = n + 1, lastStore do
+					if list[k].t == "return" or list[k].t == "break" or list[k].t == "continue" then
+						ok = false
+					end
+				end
+				for _, it in tbl.items do
+					if it.v.multret then
+						ok = false
+					end
+				end
+			end
+			if ok then
+				-- planned shape
+				local arrayCount, hashCount = 0, 0
+				for _, it in tbl.items do
+					if it.positional then
+						arrayCount += 1
+					else
+						hashCount += 1
+					end
+				end
+				local isStore = {}
+				for _, k in stores do
+					isStore[k] = true
+				end
+				local plan = {}
+				for _, k in stores do
+					local x = list[k]
+					if x.t == "callstmt" then
+						-- multret setlist must start right after the array items so far
+						if x.call.setlistMulti.index ~= arrayCount + 1 then
+							ok = false
+						end
+						arrayCount += setlistArrayCount(x.call.setlistMulti) -- v16k fix_62127 (AS)
+						table.insert(plan, { k = k, multi = true })
+						continue
+					end
+					local key = x.targets[1].key
+					if x.setlist and key.t == "k" and key.v == arrayCount + 1 then
+						arrayCount += 1
+						table.insert(plan, { k = k, positional = true })
+					else
+						hashCount += 1
+						table.insert(plan, { k = k })
+					end
+				end
+				if arrayCount ~= (tbl.ntAux or 0) or encodedHashSize(hashCount) ~= (tbl.ntB or 0) then
+					ok = false
+				end
+				if ok then
+					-- any intermediate statement after a store forces that store's key/value into temporaries
+					local lastPlain = n
+					for k = n + 1, lastStore do
+						if not isStore[k] then
+							lastPlain = k
+						end
+					end
+					local out = {}
+					local items = {}
+					-- v16k read2: fresh literal-only tables cannot be observed by intermediate statements;
+					-- delay their allocation instead of keeping one new local per item alive (M).
+					local function literal(e)
+						if e.t == "k" then
+							return true
+						elseif e.t == "table" then
+							for _, it in e.items do
+								if it.k and (it.k.t ~= "k" or it.k.kind == "nil"
+									or (it.k.kind == "number" and it.k.v ~= it.k.v)) then
+									return false
+								end
+								if not literal(it.v) then
+									return false
+								end
+							end
+							return true
+						end
+						return false
+					end
+					local function temp(e, pc)
+						if lastPlain == n or literal(e) then
+							return e
+						end
+						local r = nextTemp()
+						p.ctorTempOwners[r] = st.pc -- v16k read2: identify the rewrite at a real local overflow (R2).
+						table.insert(out, { t = "assign", targets = { Reg(r) }, values = { e }, pc = pc })
+						return Reg(r)
+					end
+					for _, it in tbl.items do
+						-- v16k fix_62127 (AQ): bytecode order + scratch insertion when the creation moves past a statement
+						local kk, vv
+						if lastPlain ~= n then
+							kk, vv = rejoinItemTemps(it.k, it.v, temp, st.pc, out)
+						else
+							kk, vv = it.k, it.v
+						end
+						table.insert(items, { k = kk, v = vv, positional = it.positional })
+					end
+					local pi = 1
+					for k = n + 1, lastStore do
+						local x = list[k]
+						if isStore[k] and plan[pi].multi then
+							pi += 1
+							local vs = x.call.setlistMulti.vals
+							for _, v in vs do
+								-- v16k fix-r4a: same rule as a single store: the values run at the SETLIST, so all of them
+								-- (the last one too) are temporaries iff an intermediate statement follows (k < lastPlain),
+								-- none after it (they run after the keyed items before them). A multret SETLIST ends the
+								-- scan above, so it is the last store, after lastPlain: its multi-value tail stays
+								-- inline (regress R4A_A1, R4A_A2)
+								if k < lastPlain then
+									v = temp(v, x.pc)
+								end
+								table.insert(items, { v = v, positional = true })
+							end
+						elseif isStore[k] then
+							local pl = plan[pi]
+							pi += 1
+							local key, v = x.targets[1].key, x.values[1]
+							if k < lastPlain then
+								-- v16k fix_62127 (AQ): bytecode order + scratch insertion (rejoinItemTemps)
+								key, v = rejoinItemTemps(key, v, temp, x.pc, out)
+							end
+							if pl.positional then
+								table.insert(items, { v = v, positional = true })
+							else
+								table.insert(items, { k = key, v = v })
+							end
+						else
+							table.insert(out, x)
+						end
+					end
+					-- v16k read2: a full rejoin still has the original allocation kind and operands.
+					-- Dropping them can turn NEWTABLE into a differently laid-out DUPTABLE (Y/AU).
+					local joined = table.clone(tbl)
+					joined.items = items
+					table.insert(out, { t = "assign", targets = { Reg(R) }, values = { joined }, pc = st.pc })
+					local newList = {}
+					for k = 1, n - 1 do
+						table.insert(newList, list[k])
+					end
+					for _, x in out do
+						table.insert(newList, x)
+					end
+					local skip = #newList
+					for k = lastStore + 1, #list do
+						table.insert(newList, list[k])
+					end
+					table.clear(list)
+					for k, x in newList do
+						list[k] = x
+					end
+					n = skip + 1
+					continue
+				end
+			end
+		end
+		n += 1
+	end
+end
+REJOIN_CTORS, MENTIONS_REG = rejoinCtors, mentionsReg
+
+-- v16: `a, b = b, a + 1` compiles to temporaries:  local t = b; b = a + 1; a = t  (or several temps). Rebuild the
+-- multiple assignment when every temporary has exactly one use (its final move into a local), the targets are
+-- distinct locals, and no later value reads a target assigned before it (all locals: assignment order is free).
+-- v16i: evaluating e runs no code and cannot fail (no call, metamethod, global/field access)
+local function inertValue(e)
+	local t = e.t
+	if t == "k" or t == "reg" or t == "regref" or t == "upval" or t == "closure" then
+		return true
+	elseif t == "un" then
+		return e.op == "not" and inertValue(e.e)
+	elseif t == "bin" then
+		return (e.op == "and" or e.op == "or") and inertValue(e.l) and inertValue(e.r)
+	elseif t == "ife" then
+		return inertValue(e.c) and inertValue(e.a) and inertValue(e.b)
+	end
+	return false
+end
+
+local function joinMultiAssign(list, p)
+	local function isRegAssign(x)
+		return x and x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.targets[1].t == "reg"
+			and not x.setlist and x.targets[1].r < 1000 and x.pc
+			-- v16j: retained functions must remain standalone declarations (regress RDI03_only_nested_uses)
+			and not x.values[1].bindPc
+	end
+	-- a temporary: its value is read exactly once, by a later MOVE into a lower register (a local)
+	local function tempUse(x)
+		local t = x.targets[1].r
+		local di = p.code[x.pc]
+		-- v16k fix-57698: a write while a by-reference capture of the register is open (a closure created earlier
+		-- shares it) assigns a captured local: the closures read that value later, so the MOVE is not its only read
+		-- and its store cannot be dropped. Same rule as the lifter's inlinable (captureOpenAt). The v16 rebuild
+		-- turned `x = v; local y = 6; a = x` (x captured in a loop) into `a, y = v, 6` (regress R57698_*)
+		if p.captureOpenAt and p.captureOpenAt(t, x.pc) then
+			return nil
+		end
+		-- v16i: with debug info, a register the source declared as a named local (`local old = b`) is no
+		-- temporary of a multiple assignment: keep the source's statements
+		if p.locvars and di then
+			-- v16k perf_c1: the first of t's locals with startpc >= x.pc + di.size in the sorted index (locvarsOf) starts
+			-- there iff any of them does (startpc ascending); same grouping (p.locvarsByReg) as the old scan
+			local rec = locvarsOf(p, t, true)
+			local lv = rec.lvs[rec.from(x.pc + di.size)]
+			if lv and lv.startpc == x.pc + di.size then
+				return nil
+			end
+		end
+		local uses = di and di.defUses and di.defUses[t]
+		local ui = uses and #uses == 1 and p.code[uses[1]]
+		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
+			return uses[1]
+		end
+		return nil
+	end
+	local n = 1
+	while n <= #list do
+		local st = list[n]
+		for _, k in { "thenB", "elseB", "body" } do
+			if type(st[k]) == "table" then
+				joinMultiAssign(st[k], p)
+			end
+		end
+		local open, opened = {}, 0
+		local items = {} -- { kind = "temp"/"direct"/"move", st = ... }
+		local q = n
+		local ok = false
+		while isRegAssign(list[q]) do
+			local x = list[q]
+			local v = x.values[1]
+			if v.t == "reg" and open[v.r] and open[v.r].use == x.pc then
+				table.insert(items, { kind = "move", st = x, temp = open[v.r] })
+				open[v.r] = nil
+				opened -= 1
+			else
+				local u = tempUse(x)
+				if u and not open[x.targets[1].r] then
+					local tp = { r = x.targets[1].r, use = u, st = x }
+					open[tp.r] = tp
+					opened += 1
+					table.insert(items, { kind = "temp", st = x, tp = tp })
+				else
+					table.insert(items, { kind = "direct", st = x })
+				end
+			end
+			q += 1
+			if opened == 0 then
+				ok = true
+				break
+			end
+		end
+		local hasTemp = false
+		for _, it in items do
+			if it.kind == "temp" then
+				hasTemp = true
+			end
+		end
+		if not (ok and hasTemp) then
+			n += 1
+			continue
+		end
+		-- drop trailing directs: the window ends with the last move
+		-- order of values = statement order of temps / directs; targets: the move destination of a temp
+		local targets, values, assigned, seenT = {}, {}, {}, {}
+		local dest = {}
+		for _, it in items do
+			if it.kind == "move" then
+				dest[it.temp] = it.st.targets[1].r
+			end
+		end
+		for _, it in items do
+			if it.kind ~= "move" then
+				local v = it.st.values[1]
+				for r in assigned do
+					if mentionsReg(v, r) then
+						ok = false
+					end
+				end
+				local tr = it.kind == "temp" and dest[it.tp] or it.st.targets[1].r
+				if tr == nil or seenT[tr] then
+					ok = false
+					break
+				end
+				seenT[tr] = true
+				table.insert(targets, { t = "reg", r = tr })
+				table.insert(values, v)
+			end
+			-- what this statement assigns (for later values)
+			if it.kind == "direct" then
+				assigned[it.st.targets[1].r] = true
+			elseif it.kind == "move" then
+				assigned[it.st.targets[1].r] = true
+			end
+		end
+		-- no target may be one of the temporaries
+		for _, it in items do
+			if it.kind == "temp" and seenT[it.tp.r] then
+				ok = false
+			end
+		end
+		-- v16i: Luau compiles a multiple assignment by storing each local target as soon as its value is computed
+		-- (only syntactic reads of a target force a temporary). A value that can run code (call, metamethod,
+		-- global/field read, error) would then observe or overwrite a target captured by reference at a different
+		-- time than in the original statements: join those only when every value is inert (regress R046)
+		if ok and p.refCaptured then
+			local captured = false
+			for _, tg in targets do
+				if p.refCaptured[tg.r] then
+					captured = true
+				end
+			end
+			if captured then
+				for _, v in values do
+					if not inertValue(v) then
+						ok = false
+					end
+				end
+			end
+		end
+		if not ok or #targets < 2 then
+			n += 1
+			continue
+		end
+		local joined = { t = "assign", targets = targets, values = values, pc = list[q - 1].pc, multi = true }
+		for _ = n, q - 1 do
+			table.remove(list, n)
+		end
+		table.insert(list, n, joined)
+		n += 1
+	end
+end
+local PROFILE = nil
+
+local function analyzeProto(chunk, p)
+	for _, i in p.code do
+		if i.unsupported then
+			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)
+		end
+	end
+	-- v16j: debug locals before analysis (de-inlining removes some), for a second analysis (see the end)
+	if not p.locvarsBefore then
+		p.locvarsBefore = { list = p.locvars and table.clone(p.locvars) }
+	end
+	local t = os.clock()
+	local function lap(name)
+		if PROFILE then
+			PROFILE[name] = (PROFILE[name] or 0) + os.clock() - t
+			t = os.clock()
+		end
+	end
+	linkMultret(p)
+	if p.deinlineOn then
+		chunk.inlineCallers[p.id] = nil -- v16k deinline2 BQ4.1: coverage belongs to the final per-proto analysis.
+		if deinline(chunk, p) then
+			linkMultret(p)
+		end
+	end
+	local leaders0 = computeLeaders(p)
+	markConstructors(p, leaders0)
+	lap("prep")
+	local leaders = collapseValueRegions(chunk, p, leaders0) or computeLeaders(p)
+	lap("regions")
+	markConstructors(p, leaders)
+	linkMultret(p)
+	computeDefUse(p, leaders)
+	-- v16: variable webs -- definitions of a register that some read can see together form one variable;
+	-- a register reused for an unrelated value (no read sees both) starts a new local when printed
+	do
+		local parent = {}
+		local function find(x)
+			while parent[x] and parent[x] ~= x do
+				parent[x] = parent[parent[x]] or parent[x]
+				x = parent[x]
+			end
+			return x
+		end
+		local function key(pc, r)
+			return r * 1048576 + pc + 1
+		end
+		for _, j in p.insns do
+			for r, defs in j.useDefs do
+				local first = nil
+				for _, d in defs do
+					local k = r * 1048576 + d + 1 -- v16k perf_c1 (r12): key(d, r) inline (same value)
+					parent[k] = parent[k] or k
+					if first then
+						local a, b = find(first), find(k)
+						if a ~= b then
+							parent[a] = b
+						end
+					else
+						first = k
+					end
+				end
+			end
+		end
+		-- v16i: also captures inside collapsed value regions (regress R056)
+		local refCaptured = refCapturedSet(p)
+		p.refCaptured = refCaptured
+		-- pc range (defs and uses) of every web, and the loops (backward jumps) of the function
+		local lo, hi = {}, {}
+		local back = {}
+		for _, j in p.insns do
+			local jpc = j.pc
+			-- v16k perf_c1 (r12): the union loop above put every def of (j, r) into one web, so one find per (j, r)
+			-- (it was two per def); lo / hi of that web get the min / max over j.pc and every max(d, 0), the values the
+			-- former span() updates (one per pc, order-independent) produced
+			for r, defs in j.useDefs do
+				local w, mn, mx = nil, jpc, jpc
+				for _, d in defs do
+					if w == nil then
+						w = find(r * 1048576 + d + 1)
+					end
+					local dp = math.max(d, 0)
+					if dp < mn then
+						mn = dp
+					end
+					if dp > mx then
+						mx = dp
+					end
+				end
+				if w ~= nil then
+					local l, h = lo[w], hi[w]
+					if not l or mn < l then
+						lo[w] = mn
+					end
+					if not h or mx > h then
+						hi[w] = mx
+					end
+				end
+			end
+			for r in j.defUses do
+				local k = r * 1048576 + jpc + 1
+				parent[k] = parent[k] or k
+				local w = find(k)
+				local l, h = lo[w], hi[w]
+				if not l or jpc < l then
+					lo[w] = jpc
+				end
+				if not h or jpc > h then
+					hi[w] = jpc
+				end
+			end
+			local t = jumpTarget(j)
+			if t and t <= j.pc then
+				table.insert(back, { t, j.pc })
+			end
+		end
+		p.webOf = function(pc, r)
+			if not pc then
+				return nil
+			end
+			return find(key(pc, r))
+		end
+		-- v16k fix_scopes D2b: the pc range of a web's definitions and uses
+		p.webSpan = function(w)
+			return lo[w], hi[w]
+		end
+		-- the old web is over before the new one starts, and no loop contains both
+		p.websSequential = function(old, new)
+			if not (hi[old] and lo[new]) or hi[old] >= lo[new] then
+				return false
+			end
+			for _, b in back do
+				if b[1] <= hi[old] and b[2] >= lo[new] then
+					return false
+				end
+			end
+			return true
+		end
+	end
+	lap("defuse")
+	buildBlocks(chunk, p, leaders)
+	do
+		-- temporaries for rejoined constructors (block statements first, then the structured AST)
+		local tempReg = 1000
+		-- v16k read2: ordinary assignments and Structurer temps do not consume a guessed budget (R2).
+		p.ctorTempOwners = {}
+		p.nextTemp = function()
+			tempReg += 1
+			return tempReg
+		end
+		for _, b in p.blocks do
+			rejoinCtors(b.stmts, p.nextTemp, p)
+			-- v16k integ: read2's rejoinCtors needs p (p.ctorSkip refusal, p.ctorTempOwners): also for the copy
+			if b.dispatchLift then
+				rejoinCtors(b.dispatchLift.stmts, p.nextTemp, p) -- v16k fix_close: the dispatch printer's copy (buildBlocks)
+			end
+		end
+	end
+	lap("lift")
+	local st = Structurer.new(chunk, p)
+	p.ast = st:range(0, p.sizecode, {})
+	-- v16i: try condition temporaries only after ordinary structuring fails; successful existing output and
+	-- forced dispatch are unchanged. An unsuccessful recovery still uses the original fallback.
+	-- v16j: dispatchOnly is never assigned; forced dispatch is selected by the printer (regress R047-R058).
+	if st.errors > 0 then
+		local retry = Structurer.new(chunk, p)
+		retry.conditionTemps = true
+		retry.stageAt = st.failedConditions
+		local ast = retry:range(0, p.sizecode, {})
+		-- v16j: prefer staging only failing regions, but retain the exhaustive retry if a changed boundary
+		-- exposes a new failure. This cannot lose a previously recovered function (regress RF12, R058).
+		if retry.errors > 0 and retry.stageAt then
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps = true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- v16j merge: value regions refused for a live debug local (names) are collapsed again by the second
+		-- analysis below when structuring fails; the loop-exit / single-exit recoveries run there
+		-- (style_add S013_M001_live_local_refusal_reanalyzed_before_recovery)
+		local deferRecovery = p.liveRegionRefused and not p.noLiveRegionRefusal and not p.dispatchOnly
+		-- v16j: preserve successful condition-temporary output too; try loop-exit recovery only when
+		-- the existing attempts fail. If recovery also fails, retain the original dispatch (regress RF01-RF08).
+		if retry.errors > 0 and not deferRecovery then
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery = true, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- v16j: converging-edge recovery must not change any function the earlier attempts structured
+		-- successfully, including those rescued by the loop-exit pass (regress RF09-RF11).
+		if retry.errors > 0 and not deferRecovery then
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- v16k fix_s22: a for loop's jump past the code after it (Structurer:skippedTail) and an effectful condition
+		-- tail holding a collapsed value region (Structurer:stageCondition) are tried last, so every function an earlier
+		-- attempt structured keeps its output (regress S22_*)
+		if retry.errors > 0 and not deferRecovery then
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging = true, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- v16k fix_gij: the copy of an enclosing else part for a fall-through edge into it (Structurer:conditionalBody, bug
+		-- BA) is tried in a final attempt of its own, so every function an earlier attempt structured keeps its output
+		if retry.errors > 0 and not deferRecovery and retry.elseCopyWanted then
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors == 0 then
+			st, p.ast = retry, ast
+		end
+	end
+	rejoinCtors(p.ast, p.nextTemp, p) -- v16k read2: share constructor ownership across passes (M/R2).
+	joinMultiAssign(p.ast, p)
+	p.structErrors = st.errors
+	lap("structure")
+	-- v16j: value regions kept as statements because they assign a live debug local (tryValueRegion) can leave
+	-- control flow the structurer cannot express, which would print the state machine: analyze the function again
+	-- from its original code with those regions collapsed as before
+	if st.errors > 0 and p.liveRegionRefused and not p.noLiveRegionRefusal and not p.dispatchOnly then
+		for pc, i in p.origCode do
+			p.code[pc] = table.clone(i)
+		end
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.noLiveRegionRefusal = true
+		return analyzeProto(chunk, p)
+	end
+end
+
+function Decompiler._profile(on)
+	PROFILE = on and {} or nil
+	return PROFILE
+end
+
+local function collectGlobals(chunk)
+	local g = {}
+	-- v16k read1: also the globals in the trees of pseudo instructions: a collapsed value region's own GETGLOBAL /
+	-- GETIMPORT instructions are dead, but the printed expression still reads the global (`c and self or nil`), so
+	-- no local or `:` receiver may hide it either (out/regress_opt_nodeinline.luau RR1O_05-RR1O_07)
+	local seen = {}
+	local function walk(e)
+		if seen[e] then
+			return
+		end
+		seen[e] = true
+		if e.t == "global" and type(e.name) == "string" then
+			g[e.name] = true
+		end
+		for _, x in e do
+			if type(x) == "table" then
+				walk(x)
+			end
+		end
+	end
+	-- v16k perf_c1 (P1): eachInsn's walk inline (same pcs, order, `i.size` step and dead skip), opcode numbers and
+	-- p.code / p.sizecode / p.k in locals (nothing here writes them), and an import's root name read directly:
+	-- importPath(p, id)[1] = the value of p.k[band(rshift(id, 20), 1023)] (or "?") when the path has a name, else nil
+	local OP_GETGLOBAL, OP_SETGLOBAL, OP_GETIMPORT = OP.GETGLOBAL, OP.SETGLOBAL, OP.GETIMPORT
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		local code, sizecode, pk = p.code, p.sizecode, p.k
+		local pc = 0
+		while pc < sizecode do
+			local i = code[pc]
+			pc += i.size
+			if i and not i.dead then
+				local op = i.op
+				if op == OP_GETGLOBAL or op == OP_SETGLOBAL then
+					local k = pk[i.aux]
+					if k and k.value then
+						g[k.value] = true
+					end
+				elseif op == OP_GETIMPORT then
+					local k = pk[i.d]
+					if k and k.type == "import" then
+						local kid = k.id
+						local first = nil
+						if bit32.rshift(kid, 30) >= 1 then
+							local kk = pk[bit32.band(bit32.rshift(kid, 20), 1023)]
+							first = kk and kk.value or "?"
+						end
+						g[first] = true
+					end
+				elseif i.tree then
+					walk(i.tree)
+				end
+			end
+		end
+	end
+	return g
+end
+
+-- Roblox client opcode encoding (op * 227 mod 256): pick the decoding with fewer impossible instructions
+local ROBLOX_OPCODE_KEY = 227
+do --[[v16k integ: open R3]] local function badInsnCount(chunk)
+	local bad = 0
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		for pc, i in p.code do
+			if i.unsupported then
+				bad += 1
+			else
+				local t = jumpTarget(i)
+				if t and (t < 0 or t >= p.sizecode) then
+					bad += 1
+				end
+			end
+		end
+	end
+	return bad
+end
+-- opt1: badInsnCount of the chunk parseChunk would produce with opcode key inverse `inv`, computed from the raw
+-- words of an already parsed chunk (constants / debug info do not depend on opcodes). math.huge when that parse
+-- would fail (userdata ops normalize aux = words[pc + 2], which is nil for the last word).
+local NUM_OPS = #OPNAMES
+local UDATA_OPS = { [OP.GETUDATAKS] = true, [OP.SETUDATAKS] = true, [OP.NAMECALLUDATA] = true }
+local function badCountWithKey(chunk, inv)
+	local bad = 0
+	local OP_CMPPROTO = OP.CMPPROTO
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		local words, n = p.words, p.sizecode
+		local pc = 0
+		while pc < n do
+			local w = words[pc + 1]
+			local op = band(w, 0xff)
+			if inv then
+				op = (op * inv) % 256
+			end
+			local size = 1
+			if HAS_AUX[op] then
+				size = 2
+				if UDATA_OPS[op] and words[pc + 2] == nil then
+					return math.huge
+				end
+			end
+			if op == OP_CMPPROTO then
+				op = OP.JUMP
+			end
+			if CLASS_OPS[op] or op > NUM_OPS then
+				bad += 1
+			else
+				local t = nil
+				if JT_D[op] then
+					local d = rshift(w, 16)
+					if d >= 0x8000 then
+						d -= 0x10000
+					end
+					t = pc + 1 + d
+				elseif op == OP_JUMPX then
+					local e = rshift(w, 8)
+					if e >= 0x800000 then
+						e -= 0x1000000
+					end
+					t = pc + 1 + e
+				elseif op == OP_LOADB then
+					local c = rshift(w, 24)
+					if c ~= 0 then
+						t = pc + 1 + c
+					end
+				end
+				if t and (t < 0 or t >= n) then
+					bad += 1
+				end
+			end
+			pc += size
+		end
+	end
+	return bad
+end
+
+parseAuto = function(bytecode, options)
+	if options.opcodeKey ~= nil then
+		local o = options
+		if options.opcodeKey == false then
+			o = table.clone(options)
+			o.opcodeKey = nil
+		end
+		local c = parseChunk(bytecode, o)
+		c.detection = "explicit"
+		return c
+	end
+	-- v16k opt: only the instructions depend on the opcode encoding. Parse the rest once, compare both decodings by
+	-- their exact bad-instruction counts (badCountWithKey: math.huge = that decoding fails), decode once. Same
+	-- decisions as the two full parses below, which remain for inputs where neither decoding works (exact error).
+	local okS, chunk = pcall(parseChunk, bytecode, options, true)
+	if okS then
+		local inv = inverseMod256(ROBLOX_OPCODE_KEY)
+		local bP, bR = badCountWithKey(chunk, nil), badCountWithKey(chunk, inv)
+		local useKey = nil
+		if bP ~= math.huge and bP == 0 then
+			if bR == 0 then
+				if options.strict then
+					error("opcode encoding is ambiguous (plain and opcodeKey=227 both decode cleanly); pass opcodeKey", 0)
+				end
+				chunk.detection = "ambiguous"
+			else
+				chunk.detection = "plain"
+			end
+		elseif bR ~= math.huge and bR < bP then
+			useKey = inv
+			chunk.robloxEncoded = true
+			chunk.detection = "roblox"
+		elseif bP ~= math.huge then
+			chunk.detection = "plain"
+		end
+		if chunk.detection then
+			for id = 0, #chunk.protos do
+				local p = chunk.protos[id]
+				p.code = decodeCode(p.words, p.sizecode, useKey)
+			end
+			return chunk
+		end
+	end
+	local okPlain, plain = pcall(parseChunk, bytecode, options)
+	local badPlain = okPlain and badInsnCount(plain) or math.huge
+	local o = table.clone(options)
+	o.opcodeKey = ROBLOX_OPCODE_KEY
+	-- opt1: the keyed decoding is only counted (from the plain parse's words) unless it is actually needed
+	local okRbx, rbx, badRbx
+	if okPlain then
+		badRbx = badCountWithKey(plain, inverseMod256(ROBLOX_OPCODE_KEY))
+		okRbx = badRbx ~= math.huge
+		if okRbx and badPlain ~= 0 and badRbx < badPlain then
+			okRbx, rbx = pcall(parseChunk, bytecode, o)
+			badRbx = okRbx and badInsnCount(rbx) or math.huge
+		end
+	else
+		okRbx, rbx = pcall(parseChunk, bytecode, o)
+		badRbx = okRbx and badInsnCount(rbx) or math.huge
+	end
+	if okPlain and badPlain == 0 then
+		-- v11: both decodings plausible -> keep plain but say so (strict mode refuses to guess)
+		if badRbx == 0 then
+			if options.strict then
+				error("opcode encoding is ambiguous (plain and opcodeKey=227 both decode cleanly); pass opcodeKey", 0)
+			end
+			plain.detection = "ambiguous"
+		else
+			plain.detection = "plain"
+		end
+		return plain
+	end
+	if okRbx and badRbx < badPlain then
+		rbx.robloxEncoded = true
+		rbx.detection = "roblox"
+		return rbx
+	end
+	if not okPlain then
+		error(plain, 0)
+	end
+	plain.detection = "plain"
+	return plain
+end end --[[v16k integ: close R3]]
+-- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
+-- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
+local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+	options = options or {}
+	if options.disassemble then
+		return Decompiler.disassemble(bytecode, options)
+	end
+	local chunk = parseAuto(bytecode, options)
+	chunk.outerSkip = outerSkip
+	chunk.buOff = outerSkip.buOff -- v16k fix_62127 (BU2): set by a retry below
+	chunk.ctorSkip = ctorSkip -- v16k read2: measured-overflow refusals survive a fresh analysis (R2).
+	chunk.inlineUsers, chunk.inlineLiterals, chunk.inlineCallers = {}, {}, {} -- v16k deinline2 BQ: accepted-site dependencies.
+	if options.strict and chunk.trailingBytes > 0 then
+		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
+	end
+	DI_CHUNK = chunk
+	ENV_DYNAMIC = false
+	for _, str in chunk.strings or EMPTY_LIST do
+		if str == "getfenv" or str == "setfenv" then
+			ENV_DYNAMIC = true
+		end
+	end
+	-- v16k fix-r4a Z: standard global names whose (imported) read cannot run code, see GLOBAL_PURE; library members as
+	-- of Luau 0.686 (a member missing from the list is only ordered: no wrong output)
+	Decompiler.GLOBAL_PURE = {}
+	if not ENV_DYNAMIC then
+		for _, n in { "assert", "error", "gcinfo", "getmetatable", "ipairs", "newproxy", "next", "pairs", "pcall", "print",
+			"rawequal", "rawget", "rawlen", "rawset", "select", "setmetatable", "tonumber", "tostring", "type", "typeof",
+			"unpack", "xpcall", "_G", "_VERSION" } do
+			Decompiler.GLOBAL_PURE[n] = true
+		end
+		for lib, names in {
+			bit32 = "arshift band bnot bor btest bxor byteswap countlz countrz extract lrotate lshift replace rrotate rshift",
+			buffer = "copy create fill fromstring len readbits readf32 readf64 readi16 readi32 readi8 readstring readu16 "
+				.. "readu32 readu8 tostring writebits writef32 writef64 writei16 writei32 writei8 writestring writeu16 "
+				.. "writeu32 writeu8",
+			coroutine = "close create isyieldable resume running status wrap yield",
+			debug = "info traceback",
+			math = "abs acos asin atan atan2 ceil clamp cos cosh deg exp floor fmod frexp huge ldexp lerp log log10 map max "
+				.. "min modf noise pi pow rad random randomseed round sign sin sinh sqrt tan tanh",
+			os = "clock date difftime time",
+			string = "byte char find format gmatch gsub len lower match pack packsize rep reverse split sub unpack upper",
+			table = "clear clone concat create find foreach foreachi freeze getn insert isfrozen maxn move pack remove sort "
+				.. "unpack",
+			utf8 = "char charpattern codepoint codes len offset",
+			vector = "abs angle ceil clamp create cross dot floor magnitude max min normalize one sign zero",
+		} do
+			local set = {}
+			for m in string.gmatch(names, "%S+") do
+				set[m] = true
+			end
+			Decompiler.GLOBAL_PURE[lib] = set
+		end
+		-- a name the chunk may assign is not pure: its value can change while the chunk runs. Conservative (no
+		-- aliasing analysis): SETGLOBAL, a constant-key store into ANY table (`_G.tonumber = f`, `math.pi = 3`,
+		-- `lib.reverse = f` with lib = string) and a string constant used as a value (`rawset(_G, "rawlen", f)`,
+		-- `bit32[k] = f`) remove the name from GLOBAL_PURE and from every library's members (R4A_Z8 - Z11)
+		local assigned = {}
+		for id = 0, #chunk.protos do
+			local P = chunk.protos[id]
+			for _, i in P.code do
+				local op, kk = i.op, nil
+				if op == OP.SETGLOBAL or op == OP.SETTABLEKS or op == OP.LOADKX then
+					kk = P.k[i.aux]
+				elseif op == OP.LOADK then
+					kk = P.k[i.d]
+				end
+				if kk and kk.type == "string" then
+					assigned[kk.value] = true
+				end
+			end
+		end
+		for n, v in Decompiler.GLOBAL_PURE do
+			if assigned[n] then
+				Decompiler.GLOBAL_PURE[n] = nil
+			elseif type(v) == "table" then
+				for m in v do
+					if assigned[m] then
+						v[m] = nil
+					end
+				end
+			end
+		end
+		-- v16k fix-r4a Z (R4, lead's rule): only the external host is trusted to leave the standard library alone;
+		-- every write of the program itself is honoured. A write whose key is not a constant (constants: above) may
+		-- reach a standard name; then no global read is exempt in this chunk. Such writes: a SETTABLE unless its table
+		-- or its key is provably harmless -- every value the register can hold (each instruction that writes it,
+		-- through copies and upvalues captured by value; not a parameter, not captured by reference) is a table the
+		-- chunk created (NEWTABLE / DUPTABLE), a closure, or a constant / boolean / nil / numeric-for value: such a
+		-- table is no library table or environment, the other values cannot be stored into, and such a key is no
+		-- standard name (a string constant is in `assigned`); and the builtins that store a computed key (rawset,
+		-- table.clear, loadstring = new code; any use of the name). Integer-key writers (table.insert / remove / move
+		-- / sort) and setmetatable cannot change a present string-keyed member (regress R4A_Z12 - Z15)
+		local creation, writers, byRef = {}, {}, {}
+		for id = 0, #chunk.protos do
+			local X = chunk.protos[id]
+			for pc, i in X.code do
+				if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+					local C = pid and chunk.protos[pid]
+					if C then
+						local caps = {}
+						local x = pc + i.size
+						while X.code[x] and X.code[x].op == OP.CAPTURE do
+							table.insert(caps, X.code[x])
+							x += 1
+						end
+						creation[C] = creation[C] == nil and { X = X, caps = caps, pc = pc } or false
+					end
+				elseif i.op == OP.CAPTURE and i.a == 1 then
+					byRef[X] = byRef[X] or {}
+					byRef[X][i.b] = true
+				end
+			end
+		end
+		local harmless = { [OP.NEWTABLE] = true, [OP.DUPTABLE] = true, [OP.NEWCLOSURE] = true, [OP.DUPCLOSURE] = true,
+			[OP.LOADK] = true, [OP.LOADKX] = true, [OP.LOADN] = true, [OP.LOADB] = true, [OP.LOADNIL] = true,
+			[OP.NOT] = true, [OP.FORNPREP] = true, [OP.FORNLOOP] = true }
+		local freshReg, freshUp
+		function freshReg(P, r, depth)
+			if depth > 8 or r < P.numparams or (byRef[P] and byRef[P][r]) then
+				return false
+			end
+			local w = writers[P]
+			if not w then
+				w = {}
+				for _, i in P.code do
+					for _, x in writesOf(i) do
+						w[x] = w[x] or {}
+						table.insert(w[x], i)
+					end
+				end
+				writers[P] = w
+			end
+			if not w[r] then
+				return false
+			end
+			for _, i in w[r] do
+				local op = i.op
+				if not (harmless[op] or (op == OP.MOVE and freshReg(P, i.b, depth + 1))
+					or (op == OP.GETUPVAL and freshUp(P, i.b, depth + 1))) then
+					return false
+				end
+			end
+			return true
+		end
+		-- instruction starts of P in order, their index, and the jump targets (where other paths enter)
+		local layout = {}
+		local function lay(P)
+			local L = layout[P]
+			if not L then
+				L = { list = {}, at = {}, tgt = {} }
+				for pc, i in P.code do
+					table.insert(L.list, pc)
+					local t = jumpTarget(i)
+					if t then
+						L.tgt[t] = true
+					end
+				end
+				table.sort(L.list)
+				for n, pc in L.list do
+					L.at[pc] = n
+				end
+				layout[P] = L
+			end
+			return L
+		end
+		-- register r just before the n-th instruction of P holds a harmless value: the definition that reaches it on
+		-- straight-line code (back to the nearest jump target; there, every write of r: freshReg)
+		local function harmlessAt(P, r, n, depth)
+			if depth > 8 or (byRef[P] and byRef[P][r]) then
+				return false
+			end
+			local L = lay(P)
+			while true do
+				if L.tgt[L.list[n]] then
+					return freshReg(P, r, depth + 1)
+				end
+				n -= 1
+				if n < 1 then
+					return r >= P.numparams -- nil until written
+				end
+				local i = P.code[L.list[n]]
+				local op = i.op
+				if op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
+					or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0) then
+					return true -- no fallthrough: the code after it is reached only through a jump target (none): dead
+				end
+				for _, w in writesOf(i) do
+					if w == r then
+						if harmless[op] then
+							return true
+						elseif op == OP.MOVE then
+							return harmlessAt(P, i.b, n, depth + 1)
+						elseif op == OP.GETUPVAL then
+							return freshUp(P, i.b, depth + 1)
+						end
+						return false
+					end
+				end
+			end
+		end
+		function freshUp(P, u, depth)
+			local c = creation[P]
+			local cap = c and c.caps[u + 1]
+			if not cap or depth > 8 then
+				return false
+			elseif cap.a == 0 then
+				return harmlessAt(c.X, cap.b, lay(c.X).at[c.pc], depth + 1)
+			elseif cap.a == 2 then
+				return freshUp(c.X, cap.b, depth + 1)
+			end
+			return false
+		end
+		local writesStd, clear, tbl = false, false, false
+		for id = 0, #chunk.protos do
+			local P = chunk.protos[id]
+			for _, k in P.k do
+				local v = k.type == "string" and k.value
+				if v == "rawset" or v == "loadstring" then
+					writesStd = true
+				end
+				clear = clear or v == "clear"
+				tbl = tbl or v == "table"
+				writesStd = writesStd or (clear and tbl)
+			end
+			for pc, i in P.code do
+				if writesStd then
+					break
+				elseif i.op == OP.SETTABLE then
+					local n = lay(P).at[pc]
+					if not harmlessAt(P, i.b, n, 0) and not harmlessAt(P, i.c, n, 0) then
+						writesStd = true
+					end
+				end
+			end
+		end
+		-- v16k fix-r4a AM (the trust rule shared with fix_f, Printer:fixfLibUse): a library whose table the program
+		-- uses as a value (`local m = math`, `math.floor = f`, `rawset(math, ..)`, `math:f()`: GETIMPORT / GETGLOBAL of
+		-- the bare name) keeps no member; reading `_G` keeps nothing; getmetatable (getmetatable("").__index is the
+		-- string library) keeps no string member (regress R4A_AM1, R4A_AM2)
+		for id = 0, #chunk.protos do
+			local P = chunk.protos[id]
+			for _, i in P.code do
+				local name
+				if i.op == OP.GETIMPORT then
+					local k = P.k[i.d]
+					local path = k and k.type == "import" and importPath(P, k.id)
+					if path and path[1] == "_G" then
+						writesStd = true
+					elseif path and #path == 1 then
+						name = path[1]
+					end
+				elseif i.op == OP.GETGLOBAL then
+					local k = P.k[i.aux]
+					name = k and k.value
+					writesStd = writesStd or name == "_G"
+				end
+				if name == "getmetatable" then
+					name = "string"
+				end
+				if name and type(Decompiler.GLOBAL_PURE[name]) == "table" then
+					Decompiler.GLOBAL_PURE[name] = {}
+				end
+			end
+		end
+		if writesStd then
+			Decompiler.GLOBAL_PURE = {}
+		end
+	end
+	-- v16: original code of every function, before analysis changes it (de-inlining compares against it)
+	local ambiguousLines = {} -- v16k deinline2 BQ: a definition/last-code line can also contain code outside that function.
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		snapshotCode(p)
+		-- v16k deinline2 BQ: dispatch bodies/capture wrappers cannot preserve an inlined call's stack identity.
+		p.deinlineOn = options.deinline ~= false
+			and not outerSkip.noInline -- v16k deinline2 BQ4.1: a mixed chunk retries with all restorations disabled.
+			and not (options.forceDispatch and options.dispatchFallback ~= false)
+			and p.lines ~= nil -- v16k deinline2 BQ/R13: g0 has no inlining provenance proof.
+		p.ctorSkip = ctorSkip[id]
+		p.diAmbiguousLines = ambiguousLines
+		if p.lines then
+			local last = p.linedefined
+			for _, line in p.lines do
+				last = math.max(last, line)
+			end
+			ambiguousLines[p.linedefined], ambiguousLines[last] = true, true
+		end
+	end
+	-- v16k deinline2 BQ4.1: unmatched/specialized inline bodies also make a partially restored chunk unsafe.
+	do
+		local parents, byLine, ancestorCache = {}, {}, {}
+		local function sourceEnd(p)
+			if p.diMaxLine ~= nil then
+				return p.diMaxLine
+			end
+			p.diMaxLine = false
+			if not p.lines then
+				return false
+			end
+			local last = p.linedefined
+			for _, line in p.lines do
+				last = math.max(last, line)
+			end
+			for _, id in p.p do
+				local child = chunk.protos[id]
+				local bound = child and sourceEnd(child)
+				if not bound then
+					return false
+				end
+				last = math.max(last, bound)
+			end
+			p.diMaxLine = last
+			return last
+		end
+		for id = 0, #chunk.protos do
+			for _, child in chunk.protos[id].p do
+				parents[child] = parents[child] or {}
+				table.insert(parents[child], chunk.protos[id])
+			end
+		end
+		local function ancestorsOf(p)
+			local ancestors = ancestorCache[p]
+			if not ancestors then
+				local stack = { p }
+				ancestors = { [p] = true }
+				while #stack > 0 do
+					local child = table.remove(stack)
+					for _, parent in parents[child.id] or EMPTY_LIST do
+						if not ancestors[parent] then
+							ancestors[parent] = true
+							table.insert(stack, parent)
+						end
+					end
+				end
+				ancestorCache[p] = ancestors
+			end
+			return ancestors
+		end
+		local function ownersOf(line)
+			local owners = byLine[line]
+			if not owners then
+				owners = {}
+				for id = 0, #chunk.protos do
+					local owner = chunk.protos[id]
+					local last = sourceEnd(owner)
+					if owner ~= chunk.main and last and owner.linedefined <= line and line <= last then
+						table.insert(owners, owner)
+					end
+				end
+				byLine[line] = owners
+			end
+			return owners
+		end
+		-- v16k deinline2 R17: only this function's own text can witness its identity, never an inner inline body.
+		chunk.inlineOwnLine = function(p, line)
+			local last = sourceEnd(p)
+			if not last or line < p.linedefined or line > last then
+				return false
+			end
+			local ancestors = ancestorsOf(p)
+			for _, owner in ownersOf(line) do
+				if not ancestors[owner] then
+					return false
+				end
+			end
+			return true
+		end
+		chunk.inlineCoverageComplete = function()
+			for id = 0, #chunk.protos do
+				local p = chunk.protos[id]
+				if p.failed or not sourceEnd(p) then
+					return false
+				end
+			end
+			for id = 0, #chunk.protos do
+				local p = chunk.protos[id]
+				local ancestors, covered = ancestorsOf(p), {}
+				for _, site in chunk.inlineCallers[id] or EMPTY_LIST do
+					for pc = site.pc, site.endpc - 1 do
+						covered[pc] = true
+					end
+				end
+				local created, createdReg = nil, nil
+				for pc = 0, p.sizecode - 1 do
+					local i = p.origCode[pc]
+					if not i then
+						continue
+					end
+					if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+						local pid = i.op == OP.NEWCLOSURE and p.p[i.d] or (p.k[i.d] and p.k[i.d].proto)
+						created = pid and chunk.protos[pid]
+						createdReg = i.a
+					elseif i.op == OP.SETGLOBAL and created and i.a == createdReg then
+						-- v16k deinline2: naming the just-created global closure still does not execute its body.
+					elseif i.op ~= OP.CAPTURE then
+						created, createdReg = nil, nil
+					end
+					-- An inline return never emits RETURN, and vararg functions cannot be inlined.
+					if covered[pc] or i.op == OP.RETURN or i.op == OP.PREPVARARGS then
+						continue
+					end
+					local line = p.lines[pc]
+					if not line or line <= 0 then
+						return false
+					end
+					for _, owner in ownersOf(line) do
+						-- Creating a closure is not executing its body. Ancestors are not available for inlining.
+						if not owner.isvararg and not ancestors[owner] and owner ~= created then
+							chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
+							return false
+						end
+					end
+				end
+			end
+			return true
+		end
+	end
+	-- upvalue u of a function -> the local function it refers to (closure of a register written exactly once)
+	do
+		local creators = {} -- child proto -> list of { parent, pc, caps }
+		local wcount = {}
+		-- v16k perf: X -> register -> pcs of X's NEWCLOSURE / DUPCLOSURE instructions writing it (see upFunc)
+		local closuresOf = {}
+		for id = 0, #chunk.protos do
+			local X = chunk.protos[id]
+			local wc = {}
+			for pc, i in X.code do
+				-- v16j perf: counted without building rawRW's lists
+				countWrites(i, wc)
+				if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+					local byReg = closuresOf[X]
+					if not byReg then
+						byReg = {}
+						closuresOf[X] = byReg
+					end
+					local l = byReg[i.a]
+					if not l then
+						l = {}
+						byReg[i.a] = l
+					end
+					table.insert(l, pc)
+					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+					if pid then
+						local caps = {}
+						local x = pc + i.size
+						while X.code[x] and X.code[x].op == OP.CAPTURE do
+							table.insert(caps, X.code[x])
+							x += 1
+						end
+						creators[pid] = creators[pid] or {}
+						-- v16j: keep the creation site with its unique creator (regress RDI06, RDI10)
+						table.insert(creators[pid], { X = X, pc = pc, caps = caps })
+					end
+				end
+			end
+			wcount[X] = wc
+		end
+		local idOf = {}
+		for id = 0, #chunk.protos do
+			idOf[chunk.protos[id]] = id
+		end
+		local function upFunc(Q, u, depth)
+			depth = depth or 0
+			local cr = creators[idOf[Q]]
+			if depth > 8 or not cr or #cr ~= 1 then
+				return nil
+			end
+			local X, cap = cr[1].X, cr[1].caps[u + 1]
+			if not cap then
+				return nil
+			end
+			if cap.a == 2 then
+				return upFunc(X, cap.b, depth + 1)
+			end
+			local r = cap.b
+			if wcount[X][r] ~= 1 then
+				return nil
+			end
+			-- v16k perf: only the entries of X.code at the pcs indexed above instead of all of X.code. Entries are
+			-- only ever replaced by pseudo instructions (op -1) or, when analyzeProto restarts from p.origCode, by a
+			-- clone of the instruction that was at the same pc when the index was built (origCode is snapshotted just
+			-- before), and operands never change: so the closures writing r in X.code are exactly the current
+			-- entries at those pcs that are still closures writing r. r is written once (wcount), so there is at most
+			-- one such pc and the iteration order does not matter; the conditions are tested as before.
+			for _, cpc in (closuresOf[X] and closuresOf[X][r]) or EMPTY_LIST do
+				local i = X.code[cpc]
+				-- v16j: a real capture must also refer to the immutable closure available at creation,
+				-- not one replaced via an upvalue (regress RDI18_mutable_candidate_also_captured).
+				if i and (i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE) and i.a == r
+					and keepsValueFrom(X, i.pc, r) and dominatesCreation(X, i.pc, cr[1].pc) then
+					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+					return pid and chunk.protos[pid]
+				end
+			end
+			return nil
+		end
+		chunk.upFunc = function(Q, u)
+			return upFunc(Q, u, 0)
+		end
+		-- v16k deinline2: identify the cell/value captured at a unique creation site, through UPVAL captures.
+		local captureSources, captureViews, captureMaps = {}, {}, {}
+		local function captureSource(Q, u, depth)
+			if depth >= 8 then
+				return nil
+			end
+			local row = captureSources[Q]
+			if not row then
+				row = {}
+				captureSources[Q] = row
+			end
+			if row[u] ~= nil then
+				return row[u] or nil
+			end
+			row[u] = false
+			local cr = creators[idOf[Q]]
+			if not cr or #cr ~= 1 then
+				return nil
+			end
+			local X, cap = cr[1].X, cr[1].caps[u + 1]
+			if not cap then
+				return nil
+			end
+			local source
+			if cap.a == 2 then
+				source = captureSource(X, cap.b, depth + 1)
+			elseif cap.a == 0 or cap.a == 1 then
+				source = { X = X, r = cap.b, pc = cr[1].pc, ref = cap.a == 1 }
+			end
+			row[u] = source or false
+			return source
+		end
+		-- v16k deinline2 R20: index original close/back-edge positions once, not once per accepted call.
+		local captureRanges = {}
+		local function captureLowerBound(pcs, pc)
+			local lo, hi = 1, #pcs + 1
+			while lo < hi do
+				local mid = (lo + hi) // 2
+				if pcs[mid] < pc then
+					lo = mid + 1
+				else
+					hi = mid
+				end
+			end
+			return lo
+		end
+		local function sameCapture(a, b)
+			if not a or not b then
+				return nil
+			elseif a == b then
+				return "cell"
+			elseif a.X ~= b.X or a.r ~= b.r then
+				return nil
+			end
+			local X, lo, hi = a.X, math.min(a.pc, b.pc), math.max(a.pc, b.pc)
+			if a.ref and b.ref then
+				-- v16k deinline2: separate REF captures share a cell only without closing or repeated creation.
+				local info = captureRanges[X]
+				if not info then
+					local closes, backPcs, backMin = {}, {}, {}
+					for pc = 0, X.sizecode - 1 do
+						local i = X.origCode[pc]
+						if not i then
+							continue
+						end
+						if i.op == OP.CLOSEUPVALS then
+							table.insert(closes, { pc = pc, r = i.a })
+						end
+						local t = jumpTarget(i)
+						if t and t <= pc then
+							table.insert(backPcs, pc)
+							table.insert(backMin, t)
+						end
+					end
+					-- The earliest target among edges ending at/after lo detects every overlap with [lo, hi].
+					for n = #backMin - 1, 1, -1 do
+						backMin[n] = math.min(backMin[n], backMin[n + 1])
+					end
+					info = { closes = closes, byReg = {}, backPcs = backPcs, backMin = backMin }
+					captureRanges[X] = info
+				end
+				local pcs = info.byReg[a.r]
+				if not pcs then
+					pcs = {}
+					for _, close in info.closes do
+						if close.r <= a.r then
+							table.insert(pcs, close.pc)
+						end
+					end
+					info.byReg[a.r] = pcs
+				end
+				local close = pcs[captureLowerBound(pcs, lo + 1)]
+				if close and close < hi then
+					return nil
+				end
+				local target = info.backMin[captureLowerBound(info.backPcs, lo)]
+				if target and target <= hi then
+					return nil
+				end
+				return "cell"
+			elseif not a.ref and not b.ref then
+				-- v16k deinline2: do not prepopulate the live proto's timing-sensitive keepsValueFrom cache.
+				local view = captureViews[X]
+				if not view then
+					view = { code = X.origCode }
+					captureViews[X] = view
+				end
+				if keepsValueFrom(view, lo, a.r) then
+					return "value"
+				end
+			end
+			return nil
+		end
+		-- v16k deinline2 CD: a CAPTURE register must still denote that captured cell/value at the inline site.
+		chunk.inlineBindingSafe = function(Q, P, defpc, caps, sitepc)
+			if not dominatesCreation(Q, defpc, sitepc) then
+				return false
+			end
+			local needs = P.diCaptureNeeds
+			if not needs then
+				needs = {}
+				for _, i in P.origCode do
+					if i.op == OP.GETUPVAL or i.op == OP.SETUPVAL then
+						needs[i.b] = needs[i.b] or i.op == OP.SETUPVAL
+					end
+				end
+				P.diCaptureNeeds = needs
+			end
+			for u, writes in needs do
+				local cap = caps[u + 1]
+				if not cap then
+					return false
+				elseif cap.kind == "up" then
+					-- The caller operand is checked against this CAPTURE_UPVAL index, never the callee's u.
+					if cap.i < 0 or cap.i >= Q.nups then
+						return false
+					end
+				else
+					local source = { X = Q, r = cap.r, pc = defpc, ref = cap.ref }
+					local current = { X = Q, r = cap.r, pc = sitepc, ref = cap.ref }
+					local kind = sameCapture(source, current)
+					if not kind or (writes and kind ~= "cell") then
+						return false
+					end
+				end
+			end
+			return true
+		end
+		chunk.outerCaps = function(Q, P)
+			if P.nups == 0 then
+				return EMPTY_LIST
+			end
+			local row = captureMaps[Q]
+			if not row then
+				row = {}
+				captureMaps[Q] = row
+			end
+			if row[P] ~= nil then
+				return row[P] or nil
+			end
+			row[P] = false
+			local needs, caps = {}, {}
+			for _, i in P.origCode do
+				if i.op == OP.GETUPVAL or i.op == OP.SETUPVAL then
+					needs[i.b] = needs[i.b] or i.op == OP.SETUPVAL
+				end
+			end
+			-- v16k deinline2: folded-away captures need no counterpart; SETUPVAL needs the same cell, not a copy.
+			for u, writes in needs do
+				local source = captureSource(P, u, 0)
+				local found = false
+				for v = 0, Q.nups - 1 do
+					local kind = sameCapture(source, captureSource(Q, v, 0))
+					if kind and (not writes or kind == "cell") then
+						caps[u + 1] = { kind = "up", i = v }
+						found = true
+						break
+					end
+				end
+				if not found then
+					return nil
+				end
+			end
+			row[P] = caps
+			return caps
+		end
+		-- local functions of enclosing functions that Q can see without capturing them (the compiler inlines
+		-- calls without necessarily retaining an upvalue for the function itself)
+		-- v16k deinline2: used callee upvalues are mapped separately by outerCaps.
+		local localFuncsOf = {} -- X -> { {pc, r, P} } closures whose register keeps the function
+		local function localFuncs(X)
+			local l = localFuncsOf[X]
+			if not l then
+				l = {}
+				for pc, i in X.code do
+					if (i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE) and keepsValueFrom(X, pc, i.a) then
+						local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+						local P = pid and chunk.protos[pid]
+						if P then -- v16k deinline2: outerCaps checks captured callees for this particular caller.
+							table.insert(l, { pc = pc, r = i.a, P = P, pid = pid })
+						end
+					end
+				end
+				localFuncsOf[X] = l
+			end
+			return l
+		end
+		chunk.outerFuncs = function(Q)
+			local out = {}
+			local cur, depth = Q, 0
+			while depth < 8 do
+				depth += 1
+				local cr = creators[idOf[cur]]
+				if not cr or #cr ~= 1 then
+					break
+				end
+				local X = cr[1].X
+				local createPc = cr[1].pc
+				if createPc then
+					for _, lf in localFuncs(X) do
+						if lf.P ~= Q and dominatesCreation(X, lf.pc, createPc) then
+							-- v16k deinline2: only expose enclosing functions whose used captures are available here.
+							local caps = chunk.outerCaps(Q, lf.P)
+							if caps then
+								table.insert(out, { X = X, pc = lf.pc, r = lf.r, P = lf.P, caps = caps })
+							end
+						end
+					end
+				end
+				cur = X
+			end
+			return out
+		end
+		-- v16j perf: the levels chunk.outerFuncs(Q) walks (same order, same stop conditions; localFuncs(X) is built at
+		-- the same moment), for deinline's indexed fast path, which applies lf.P ~= Q and dominatesCreation itself.
+		-- Keep in sync with outerFuncs (diFastCands relies on it).
+		chunk.outerLevels = function(Q)
+			local out = {}
+			local cur, depth = Q, 0
+			while depth < 8 do
+				depth += 1
+				local cr = creators[idOf[cur]]
+				if not cr or #cr ~= 1 then
+					break
+				end
+				local X = cr[1].X
+				local createPc = cr[1].pc
+				if createPc then
+					table.insert(out, { X = X, createPc = createPc, funcs = localFuncs(X) })
+				end
+				cur = X
+			end
+			return out
+		end
+	end
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		local ok, err = pcall(analyzeProto, chunk, p)
+		if not ok then
+			p.failed = tostring(err)
+		end
+	end
+	-- v16k deinline2 BQ4.1: every possible inline region must be restored, including nested callees.
+	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
+		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
+		return nil
+	end
+	local printer = Printer.new(chunk, options)
+	printer.globals = collectGlobals(chunk)
+	-- v16k read1: globals that only the decompiler's own code references (not the bytecode) must not be hidden by a
+	-- debug-named local either (a `local table` / `local select` / `local vector` kept its name and captured them):
+	-- the multret emulation's table.pack / table.unpack and the SETLIST emulation's table.move / select (Lifter),
+	-- options.vectorCtor's root for vector constants (Printer:expr), the error(...) stub of a function that could not
+	-- be decompiled (Printer:functionBody); the dispatch fallback's names are reserved below (regress RR1_03-RR1_05)
+	printer.globals.table = true
+	printer.globals.select = true
+	local vroot = string.match(options.vectorCtor or "Vector3.new", "^[A-Za-z_][A-Za-z0-9_]*")
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		if p.failed then
+			printer.globals.error = true
+		end
+		for _, k in p.k or EMPTY_LIST do
+			if vroot and k.type == "vector" then
+				printer.globals[vroot] = true
+			end
+		end
+	end
+	-- v16k read1: a global whose name is no identifier is printed `_G["name"]` (Printer:expr), a reference to the
+	-- global `_G` the bytecode does not make (crafted bytecode only; out/regress_crafted_g.py)
+	local quoted = false
+	for name in printer.globals do
+		if not isIdent(name) then
+			quoted = true
+		end
+	end
+	if quoted then
+		printer.globals._G = true
+	end
+	-- v16j: the state-machine fallback emulates loops with these globals: no printed local may hide them
+	-- (only when some function will be printed that way, so other output is unchanged; regress RD001-RD005)
+	if options.dispatchFallback ~= false then
+		for id = 0, #chunk.protos do
+			local p = chunk.protos[id]
+			if not p.failed and ((p.structErrors or 0) > 0 or options.forceDispatch) then
+				local loops = false
+				for i in eachInsn(p) do
+					if i.op == OP.FORNPREP or i.op == OP.FORGPREP or i.op == OP.FORGPREP_NEXT or i.op == OP.FORGPREP_INEXT then
+						loops = true
+						break
+					end
+				end
+				if loops then
+					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table" } do
+						printer.globals[n] = true
+					end
+					break
+				end
+			end
+		end
+	end
+	-- v16k fix-r4a: the runtime table of the printed helpers (Printer:rtRef) is needed when the analysis created a
+	-- helper (p.rtHelpers) or a function with a pairs / ipairs form (FORGPREP_NEXT / _INEXT: its type check) will be
+	-- printed as a state machine (a single-entry generic `for` is a native loop there and needs none). Its name is
+	-- reserved (no printed local can hide it) and it is declared in the main function's top scope (counted against
+	-- the local limit when blocks are wrapped)
+	local needRt = outerSkip.needRt == true and not outerSkip.noRt -- v16k fix-r4a R3b (below)
+	-- v16k fix-r4a R3: Luau allows 200 upvalues; a function that uses the runtime table captures it, and so does every
+	-- enclosing function up to the main one. A function on whose path (itself or an enclosing function, not the main
+	-- one) a function already has 200 cannot: it prints the base forms (Printer:rtRef; regress R4A_R3_*)
+	local parentOf, rtBlocked, blockedUse = {}, {}, false
+	for id = 0, #chunk.protos do
+		for _, cid in chunk.protos[id].p do
+			parentOf[cid] = chunk.protos[id]
+		end
+	end
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		while q and q ~= chunk.main do
+			if q.nups >= 200 then
+				rtBlocked[chunk.protos[id]] = true
+				break
+			end
+			q = parentOf[q.id]
+		end
+	end
+	-- v16k fix-r4a R3b: Luau also allows 200 active locals per function, and the runtime table is a local of the main
+	-- function for its whole body. A chunk whose printed main function needed exactly one local too many with it is
+	-- printed again (outerSkip.noRt, below) with R3's base forms in every function (regress R282_*)
+	if outerSkip.noRt then
+		for id = 0, #chunk.protos do
+			rtBlocked[chunk.protos[id]] = true
+		end
+	end
+	printer.rtBlocked = rtBlocked
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		local uses = p.rtHelpers
+		if not uses and (rtBlocked[p] or not needRt) and options.dispatchFallback ~= false and not p.failed
+			and ((p.structErrors or 0) > 0 or options.forceDispatch) then
+			for i in eachInsn(p) do
+				if i.op == OP.FORGPREP_NEXT or i.op == OP.FORGPREP_INEXT then
+					uses = true
+					break
+				end
+			end
+		end
+		if uses and rtBlocked[p] then
+			blockedUse = true
+		elseif uses then
+			needRt = true
+		end
+	end
+	if blockedUse or needRt then
+		-- v16k fix-r4a R1/R3: the fallback lookups name these globals (Printer:rtRef): no printed local may hide them
+		for _, name in { "table", "select", "type", "typeof", "error" } do
+			printer.globals[name] = true
+		end
+	end
+	local fctx = FuncCtx.new(printer, chunk.main, nil, {})
+	fctx:pushScope()
+	local rtVar = nil -- v16k fix-r4a R3b
+	if needRt then
+		local name, n = "__rt", 1
+		while printer.globals[name] do
+			n += 1
+			name = "__rt" .. n
+		end
+		printer.globals[name] = true
+		printer.rtName, printer.rtUsed = name, {}
+		rtVar = fctx:declare(-3, name)
+		fctx.rtLocal = true
+	end
+	local body = printer:functionBody(chunk.main, fctx)
+	if printer.retryOuter then
+		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
+	end
+	if printer.retryOuter or printer.retryCtor then
+		return nil
+	end
+	-- v16k fix_62127 (BU2): one endpoint for the whole program -- a BU refusal follows the target O level, an
+	-- input-anchored table the input level: with both in this output, decompile again with the refusals off
+	if chunk.buRefused and chunk.buAnchored and not outerSkip.buOff then
+		outerSkip.buOff = true
+		return nil
+	end
+	-- v16k integ (#43 BU2 x #33 F): BU2's whole-program retry before F's body transform (independent insertions)
+	body = printer:fixfResolve(body) -- v16k fix-f: `: any` where Luau would swap a printed `k + e` / `k * e`
+	body = printer:resolveSingleResults(body) -- v16k fix_wx: every program write/escape is now known.
+	-- v16k fix-r4a R3b: the runtime table is printed when a helper used it (Printer:rtPrelude) and is then active from
+	-- the main function's first line to its last, so without it the printed peak is one lower: exactly 201 -> print
+	-- the chunk again without it (above); a higher peak exceeds Luau's limit either way and keeps it
+	if rtVar and next(printer.rtUsed) ~= nil and printer:localPeak(fctx, rtVar.localRoot) == Printer.LOCAL_LIMIT + 1 then -- v16k integ (#28.2 x kH): LOCAL_LIMIT is local to kH block H7 (Printer.LOCAL_LIMIT below it)
+		outerSkip.noRt = true
+		return nil
+	end
+	local prelude = printer:rtPrelude()
+	if prelude then
+		body = prelude .. body
+	end
+	local structErrors = 0
+	for id = 0, #chunk.protos do
+		local pr = chunk.protos[id]
+		if not pr.usedDispatch then
+			structErrors += pr.structErrors or 0
+		end
+	end
+	Decompiler.lastErrorCount = printer.errors + structErrors
+	local ms = (os.clock() - clock0) * 1000
+	Decompiler.lastInfo = {
+		ms = ms,
+		trailingBytes = chunk.trailingBytes,
+		opcodeKey = chunk.robloxEncoded and ROBLOX_OPCODE_KEY or nil,
+		detection = chunk.detection,
+		warnings = Decompiler.lastErrorCount,
+	}
+	local header = ""
+	if options.header ~= false then
+		header = ("-- Decompiled in %.1f ms\n"):format(ms)
+		header ..= ("-- Decompiled with LuauDecompiler (bytecode v%d, %d functions, %d warnings)\n"):format(
+			chunk.version, #chunk.protos + 1, Decompiler.lastErrorCount)
+		if chunk.robloxEncoded then
+			header ..= "-- Roblox client opcode encoding detected (opcodeKey = 227)\n"
+		elseif chunk.detection == "ambiguous" then
+			header ..= "-- note: opcode encoding ambiguous; decoded as plain (pass opcodeKey = 227 to override)\n"
+		end
+	end
+	-- v11: ignored input is never silent, even with header = false (a short parse of corrupt input looks like this)
+	if chunk.trailingBytes and chunk.trailingBytes > 0 then
+		header ..= ("-- note: %d trailing bytes after the chunk were ignored\n"):format(chunk.trailingBytes)
+	end
+	return header .. body
+end
+
+function Decompiler.decompile(bytecode, options)
+	-- v16j: keep public argument-error locations and include all retry work in lastInfo.ms (regress RDI11)
+	if type(bytecode) ~= "string" then
+		error("bytecode must be a string", 2)
+	end
+	local clock0 = os.clock()
+	-- v16j: refusals are monotone and call-site-specific; retry until every emitted binding is real
+	-- (regress RDI11_definition_outside_printed_scope).
+	local outerSkip, ctorSkip = { inline = {} }, {} -- v16k deinline2 BQ: print-time frame refusals survive reparsing.
+	for _ = 1, 256 do
+		local source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		if source then
+			return source
+		end
+	end
+	-- each retry disables at least one more call site, so this cannot happen; never loop forever
+	error("internal error: printed bindings or constructor locals did not converge", 0)
+end end --[[v16k integ (kH): close H8]]
+

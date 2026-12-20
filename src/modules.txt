@@ -1,0 +1,22 @@
+# module order for bundle/bundle.py (one per line: <name> <kind>; file = <name>.luau)
+# kind chunk  = emitted at the bundle's top level (header: doc + `local Decompiler = {}`; footer: return)
+# kind module = nested function with its own 200-local limit and lexical access to earlier modules
+# split from LuauDecompiler_v16k55.luau sha256 071df2f4 by bundle/split.py
+# label v16k55
+header chunk
+bytecode module
+analysis module
+expr module
+lifter module
+evalorder module
+boolsimp module
+valueregions module
+deinline module
+blocks module
+structurer module
+naming module
+funcctx module
+printer module
+driver module
+dispatch module
+footer chunk
