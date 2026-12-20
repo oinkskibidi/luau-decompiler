@@ -3681,3 +3681,63 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | nested_if | O2g0 | 192 | 3.532 | 1.680 | 2.055 | 2.055 |
 
 </details>
+
+## [Run 50691851251 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50691851251/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `e7ad400c5f63c0b6a82768ef1149630d1772720d` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `e7ad400c5f63c0b6a82768ef1149630d1772720d` (sha256 `3249a7e33c06`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.287 | 1.143 | 0.844 | 1.111 | 1.111 | same | XPASS  |
+| many_captured #168 | O2g0 | 192 | 1.228 | 1.135 | 0.881 | 1.121 | 1.121 | same | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.877 | 1.783 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.050 | 1.946 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.241 | 2.093 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.657 | 2.331 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.806 | 1.815 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 1.977 | 1.918 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.193 | 2.109 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.502 | 2.287 | 2.376 | 2.376 |
+
+</details>
+
+## [Run 50691866419 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50691866419/attempts/1)
+
+- Base: `32b99c708f7f0ca6e7767a2f3985e379be4dc6dc:builds/LuauDecompiler_v17_wip.luau` @ `32b99c708f7f0ca6e7767a2f3985e379be4dc6dc` (sha256 `812f06053ee4`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `e7ad400c5f63c0b6a82768ef1149630d1772720d` (sha256 `3249a7e33c06`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.313 | 1.164 | 0.728 | 1.111 | 1.111 | same | XPASS  |
+| many_captured #168 | O2g0 | 192 | 1.149 | 1.145 | 1.001 | 1.121 | 1.121 | same | XPASS  |
+| nested_captures | O1g2 | 1024 | 1.016 | 1.020 | 0.974 | 0.975 | 0.975 | same | PASS  |
+| nested_captures | O2g0 | 1024 | 1.030 | 1.033 | 0.998 | 0.978 | 0.978 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.905 | 1.856 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.081 | 1.973 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.314 | 2.109 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.667 | 2.380 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.854 | 1.858 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 1.981 | 1.982 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.128 | 2.143 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.312 | 2.283 | 2.376 | 2.376 |
+| nested_captures | O1g2 | 128 | 1.770 | 1.764 | 1.841 | 1.841 |
+| nested_captures | O1g2 | 256 | 1.897 | 1.885 | 1.914 | 1.914 |
+| nested_captures | O1g2 | 512 | 1.947 | 1.964 | 1.955 | 1.955 |
+| nested_captures | O1g2 | 1024 | 2.102 | 2.095 | 1.977 | 1.977 |
+| nested_captures | O2g0 | 128 | 1.856 | 1.872 | 1.858 | 1.858 |
+| nested_captures | O2g0 | 256 | 1.942 | 1.915 | 1.923 | 1.923 |
+| nested_captures | O2g0 | 512 | 2.015 | 2.017 | 1.960 | 1.960 |
+| nested_captures | O2g0 | 1024 | 2.070 | 2.076 | 1.980 | 1.980 |
+
+</details>
