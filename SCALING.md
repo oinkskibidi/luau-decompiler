@@ -3519,3 +3519,34 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | dn | O2g0 | 32 | 1.994 | 2.051 | 2.078 | 2.284 |
 
 </details>
+
+## [Run 50686353752 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50686353752/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `ee5751719b75090ffe00c7357460d7e00694f669` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `ee5751719b75090ffe00c7357460d7e00694f669` (sha256 `2d885f0d337e`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| db #29 | O1g2 | 2000 | 2.106 | 0.993 | 0.033 | 0.981 | 0.991 | DIFF | XPASS  |
+| db #29 | O2g0 | 2000 | 2.102 | 1.008 | 0.031 | 0.984 | 0.990 | DIFF | XPASS  |
+| dn #41 | O1g2 | 32 | 1.004 | 1.051 | 1.119 | 1.268 | 1.268 | same | FAIL time |
+| dn #41 | O2g0 | 32 | 0.957 | 1.087 | 0.741 | 0.911 | 1.087 | DIFF | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| db | O1g2 | 500 | 3.625 | 1.968 | 1.936 | 1.969 |
+| db | O1g2 | 1000 | 3.833 | 1.980 | 1.964 | 1.982 |
+| db | O1g2 | 2000 | 4.837 | 2.002 | 1.983 | 1.992 |
+| db | O2g0 | 500 | 3.645 | 1.921 | 1.948 | 1.967 |
+| db | O2g0 | 1000 | 3.807 | 2.004 | 1.971 | 1.981 |
+| db | O2g0 | 2000 | 4.843 | 2.018 | 1.986 | 1.992 |
+| dn | O1g2 | 8 | 1.745 | 1.638 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.893 | 1.982 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.124 | 2.166 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.108 | 2.193 | 2.812 | 3.618 |
+| dn | O2g0 | 16 | 1.932 | 2.147 | 1.700 | 1.976 |
+| dn | O2g0 | 32 | 1.951 | 2.100 | 2.078 | 2.284 |
+
+</details>
