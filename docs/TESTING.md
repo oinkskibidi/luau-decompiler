@@ -412,7 +412,8 @@ before closing the issue and removing
 the exception. A relative regression doesn't block promotion automatically. The lead weighs it
 against what the build fixes (see the [promotion checklist](../builds/BUILDS.md#promotion-checklist)).
 Worse growth class than stable blocks promotion unless the build entry lists it as an exception
-with an open issue.
+with an open issue. Hard limits apply regardless: at most 5% slower than stable on the speed corpus,
+and at most 1.5× stable's CPU time on any scaling family at its largest size.
 
 ## Permanent cases
 

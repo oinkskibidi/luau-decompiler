@@ -23,6 +23,9 @@ because the priority order is behaviour, then readability, then speed:
   somewhat slower than stable on the speed corpus. Any slowdown is stated in its build entry with an
   open performance issue to win it back. A slowdown with nothing to show for it is a regression to
   fix before promotion.
+- **Hard limits, whatever the build fixes:** nothing unreasonably slower is promoted. On the speed
+  corpus, the build may be at most 5% slower than stable (q ≤ 1.05). On any scaling family at its
+  largest size, it may be at most 1.5× stable's CPU time. Beyond that, the slowdown must be fixed first.
 - **Scaling.** Constant-factor differences on a scaling family are judged like speed. Worse
   *growth* than stable (for example linear becoming quadratic) blocks promotion, unless the family
   is an unusual input shape, the gap is small at realistic sizes, and an open issue tracks it. Such
