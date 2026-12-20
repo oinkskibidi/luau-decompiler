@@ -2920,6 +2920,7 @@ function Lifter:lift1(i)
 			if pend.ctorBuf then
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
+				p.dgIife = true -- v16k fix_f (DG v6): an expression holding statements (Printer:dgStores walks fully)
 			end
 			table.insert(pend.e.items, { k = key, v = v })
 			pend.e.arrayCount = nil
@@ -2976,7 +2977,8 @@ function Lifter:lift1(i)
 			pc += 1
 		end
 		-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
-		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A })
+		-- v16k fix_f (DG v6): recorded in p.dgCaps for Printer:dgStores' fast path (Lifter.dgNoteCaps returns the node)
+		self:set(i, A, Lifter.dgNoteCaps(p, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A }))
 	elseif op == OP.NAMECALL then
 		local obj = self:get(B)
 		local name = p.k[i.aux].value
@@ -10364,6 +10366,13 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- Keep the metadata for assign's empty-literal replay, but not a nonempty literal.
 		local predHash = #e.items == 0 and (e.predHash or 0) or 0
 		local predArr = #e.items == 0 and (e.predArr or 0) or 0
+		-- v16k fix_f (DG): Luau would size the printed `local t = {}` LARGER than the input (keys the source stored as
+		-- `t["k"]`, printed `t.k`): no prediction -- the padding below gives the input's sizes from the constructor
+		-- itself, and a non-empty constructor is never predicted (regress DG18)
+		if #e.items == 0 and ((e.ntB or 0) > 0 or (e.ntAux or 0) > 0)
+			and (encodedHashSize(e.predIdent or 0) > (e.ntB or 0) or predArr > (e.ntAux or 0)) then
+			predHash, predArr = 0, 0
+		end
 		if e.ntAux and e.ntAux > 0 and not intKeys then
 			local np, multret = 0, false
 			for _, it in e.items do
@@ -10414,7 +10423,9 @@ function Printer:expr(e, fctx, ctxPrec)
 			self.chunk.buAnchored = true
 		end
 		if #items == 0 and pad == 0 and hpad == 0 then
-			return "{}"
+			-- v16k fix_f (DG): an unsized input table whose declaration has no merge partner (Printer:assign): Luau does
+			-- not predict a type assertion's value (byte-identical at O0)
+			return e.dgAssert and "{} :: any" or "{}"
 		end
 		local out = {}
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
@@ -10875,6 +10886,7 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local nk = 0
+				local ni = 0 -- v16k fix_f (DG): keys printed `t.k`, the ones Luau's TableShape counts (`t["k"]` is not)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -10891,6 +10903,9 @@ function Printer:functionBody(p, fctx)
 						if tg.key.kind == "string" and not keys[tg.key.v] then
 							keys[tg.key.v] = true
 							nk += 1
+							if isIdent(tg.key.v) then
+								ni += 1
+							end
 						elseif tg.key.kind == "number" and tg.key.v == tg.key.v then
 							-- v16k fix_f (BE): a NaN key (the store raises "table index is NaN" at run time) is never an array
 							-- index for Luau's predictor and cannot be a key of `ints` (the decompiler crashed; regress BE01-BE05)
@@ -10903,6 +10918,7 @@ function Printer:functionBody(p, fctx)
 					na += 1
 				end
 				tv.predHash, tv.predArr = nk, na
+				tv.predIdent = ni
 			end
 		end
 	end
@@ -12788,6 +12804,665 @@ local function carriesOut(fctx, var, r)
 	return false
 end
 
+-- v16k fix_f (DG): Luau sizes an empty constructor from later stores only in a `local` statement with ONE variable and
+-- ONE value that is `{}` or `setmetatable({}, x)` (the global, two arguments; TableShape.cpp), counting the `NAME.k =` /
+-- `NAME[n] =` stores to that local in its scope, at O1 / O2. An input table Luau did not size must not be printed in
+-- that form when the printed code gives Luau a store to count (pairs order; regress DG_CG1C_MV_*).
+-- The empty constructor of a value Luau would predict (`{}` / `setmetatable({}, x)`), else nil
+function Printer.dgEmpty(v)
+	if v.t == "table" and #v.items == 0 and v.ntB ~= nil and not v.templateKeys then
+		return v
+	end
+	if v.t == "call" and not v.method and type(v.fn) == "table" and v.fn.t == "global" and v.fn.name == "setmetatable"
+		and type(v.args) == "table" and #v.args == 2 and v.args[1].t == "table" and #v.args[1].items == 0
+		and v.args[1].ntB ~= nil and not v.args[1].templateKeys then
+		return v.args[1]
+	end
+	return nil
+end
+-- input level, from fix_62127's CG level computation (its chunk.cgLevel; v6 / v7 refine it, below), cached in DG's own
+-- field: CG's R1 reads cgLevel in the dispatch printer, which normal-mode fallbacks use too, so DG must not set it
+-- (fix_62127's ACK). 1 = O1+, 0 = O0, -1 = unknown. Read from the ORIGINAL code (p.origCode: collapsed value regions /
+-- restored calls hide instructions of p.code), by the compiler source (extra/fix_f/luau_src/Compiler.cpp).
+-- O1+ (v6, rev_fix_f R18) = an opcode Luau emits only at O1+ (Printer.DG_O1OPS) or a LOADN other than a numeric for's
+-- default step (LOADN comes only from compileExprConstant, whose constants map foldConstants fills at O1+ only).
+-- O0 = none of them and an O0 pattern (v7, rev_fix_f R19: an O0 input printed in the unpredicted form while the rest of
+-- the chunk follows the target level shows neither endpoint):
+-- (a) a LOADK / LOADKX of a number LOADN could hold (an int16 integer, not -0): O0 loads every number literal with
+--     LOADK, O1+ only as a FASTCALL2K's fallback argument;
+-- (b) a jump to a forward JUMP, or a JUMP to a RETURN, in a function without JUMPX: at O1+ foldJumps retargets every
+--     one of them in each function without long jumps;
+-- (c) an operation foldConstants folds -- LENGTH of a string, MINUS of a number, NOT of any constant, arithmetic of two
+--     numbers -- on constants loaded right before it into registers above its result, the operation no jump target
+--     (O0 compiles `[#"a"] = v` this way; at O1+ the key is the constant 1, an array slot of the constructor);
+-- (d) a NEWCLOSURE that O1+ compiles as DUPCLOSURE (compileExprFunction, shouldShareClosure): no upvalue, or only
+--     unwritten (VAL) locals of the main function captured where no loop encloses the capture, no "setfenv" constant
+--     in the chunk (setfenvUsed), room for the closure constant -- the closure's identity is observable;
+-- (e) (fix_62127's rule) a GETGLOBAL of a global the chunk never writes (SETGLOBAL) whose name constant index is below
+--     1024 in a function with fewer than 32768 constants: O1+ reads it with GETIMPORT (canImport ignores getfenv /
+--     setfenv; R18: compileExprGlobal's encoding limits) -- v7: only a name whose O1+ treatment can be observed
+--     (Printer.DG_INERT: not for print / error / pcall / ...: no FASTCALL / folding, and a load-time import differs
+--     only after an environment change, which needs _G / getfenv / setfenv / require / loadstring / another chunk's
+--     function -- names this rule keeps).
+-- (c), (d), (e) can also match an O1+ input whose bytecode an O0 source produces byte for byte (a non-constant local
+-- read right after its constant initializer; code O1+ drops: `if false then g = x end` keeps g Written, a dead setfenv
+-- reference keeps setfenvUsed): AMBIG twins, the natural form (= k55's text) is printed for them. Unknown remains for
+-- input showing none of these differences: no observable O0 / O1+ difference but the table shapes, which the
+-- unpredicted form keeps at the input's (exact at the same config; the input endpoint for an O0 input).
+Printer.DG_O1OPS = {}
+for _, nm in { "GETIMPORT", "GETTABLEN", "SETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK", "POWK", "IDIVK", "ANDK", "ORK",
+	"SUBRK", "DIVRK", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FASTCALL", "FASTCALL1", "FASTCALL2",
+	"FASTCALL2K", "FASTCALL3", "FORGPREP_NEXT", "FORGPREP_INEXT", "DUPCLOSURE" } do
+	-- the K / N constant forms need foldConstants' constants map, FASTCALL* analyzeBuiltins (both run only at O1+, and
+	-- for O2 inlining / unrolling); FORGPREP_NEXT / INEXT and DUPCLOSURE are optimizationLevel >= 1 paths
+	Printer.DG_O1OPS[OP[nm]] = true
+end
+-- v7: globals whose never-written read leaves no observable O0 / O1+ difference (not in Luau's builtin tables -- no
+-- FASTCALL, FORGPREP_NEXT or O2 folding --, no environment / foreign-code access, no frame inspection)
+Printer.DG_INERT = {}
+for _, nm in { "print", "warn", "error", "pcall", "xpcall", "collectgarbage", "gcinfo", "newproxy", "_VERSION", "coroutine",
+	"os", "utf8" } do
+	Printer.DG_INERT[nm] = true
+end
+Printer.DG_FOLD = {}
+for _, nm in { "LENGTH", "MINUS", "NOT", "ADD", "SUB", "MUL", "DIV", "IDIV", "MOD", "POW" } do
+	Printer.DG_FOLD[OP[nm]] = true
+end
+-- v7: is instruction j a load of register r with a constant foldConstants folds in operation op? ((c) above)
+function Printer.dgFoldK(pr, j, r, op)
+	if not j or j.a ~= r then
+		return false
+	end
+	local jo = j.op
+	if jo == OP.LOADK or jo == OP.LOADKX then
+		local k = pr.k[jo == OP.LOADK and j.d or j.aux]
+		local t = k and k.type
+		if op == OP.LENGTH then
+			return t == "string"
+		end
+		return t == "number" or (op == OP.NOT and t ~= nil)
+	end
+	return op == OP.NOT and (jo == OP.LOADNIL or (jo == OP.LOADB and j.c == 0))
+end
+-- v7: the jump targets of a function's code ((c): a folded operation's operands are loaded on its only path)
+function Printer.dgTargets(pr, code)
+	local t, pc = {}, 0
+	while pc < pr.sizecode do
+		local i = code[pc]
+		local jt = jumpTarget(i)
+		if jt then
+			t[jt] = true
+		end
+		pc += i.size
+	end
+	return t
+end
+-- v7: a NEWCLOSURE that O1+ would compile as DUPCLOSURE ((d) above)
+function Printer.dgShared(ch)
+	local sites, ids, mainId = {}, {}, nil
+	for id = 0, #ch.protos do
+		local pr = ch.protos[id]
+		if pr == ch.main then
+			mainId = id
+		end
+		for _, kv in pr.k do
+			if kv.type == "string" and kv.value == "setfenv" then
+				return false -- setfenvUsed (any reference, even in dead code) disables sharing
+			end
+		end
+		local code, pc = pr.origCode or pr.code, 0
+		while pc < pr.sizecode do
+			local i = code[pc]
+			if i.op == OP.NEWCLOSURE and pr.p[i.d] ~= nil and pr.k[32000] == nil then
+				local caps, q = {}, pc + i.size
+				while code[q] and code[q].op == OP.CAPTURE do
+					table.insert(caps, code[q])
+					q += code[q].size
+				end
+				local child = pr.p[i.d]
+				-- one creation site per child (more: not decided)
+				sites[child] = sites[child] == nil and { id = id, pc = pc, caps = caps } or false
+				table.insert(ids, child)
+			end
+			pc += i.size
+		end
+	end
+	local loops = {}
+	-- a pc of function id inside a loop (between a back edge's target and the back edge)
+	local function inLoop(id, at)
+		local l = loops[id]
+		if not l then
+			l = {}
+			local pr = ch.protos[id]
+			local code, pc = pr.origCode or pr.code, 0
+			while pc < pr.sizecode do
+				local i = code[pc]
+				local jt = jumpTarget(i)
+				if jt and jt <= pc then
+					table.insert(l, { jt, pc })
+				end
+				pc += i.size
+			end
+			loops[id] = l
+		end
+		for _, r in l do
+			if at >= r[1] and at <= r[2] then
+				return true
+			end
+		end
+		return false
+	end
+	-- capture c of the closure created at site s: an unwritten local of the main function, declared outside loops
+	-- (in scope where no loop encloses its capture), directly (VAL) or through enclosing functions' upvalues (UPVAL)
+	local function topLocal(s, c, depth)
+		if c.a == 0 then
+			return s.id == mainId and not inLoop(s.id, s.pc)
+		elseif c.a == 2 and depth < 32 then
+			-- the creating function's upvalue c.b, captured where that function was created
+			local ps = sites[s.id]
+			local pcap = ps and ps.caps[c.b + 1]
+			if not pcap then
+				return false
+			end
+			return topLocal(ps, pcap, depth + 1)
+		end
+		return false -- REF: a written local
+	end
+	for _, child in ids do
+		local s = sites[child]
+		if s then
+			local ok = true
+			for _, c in s.caps do
+				if not topLocal(s, c, 0) then
+					ok = false
+					break
+				end
+			end
+			if ok then
+				return true
+			end
+		end
+	end
+	return false
+end
+function Printer:dgLevel()
+	local ch = self.chunk
+	if not ch then
+		return -1
+	end
+	if ch.dgLevel == nil then
+		local o1, o0, written, reads = false, false, {}, {}
+		local O1, FOLD, LOADN, LOADK, LOADKX, FORNPREP = Printer.DG_O1OPS, Printer.DG_FOLD, OP.LOADN, OP.LOADK, OP.LOADKX,
+			OP.FORNPREP
+		local SETGLOBAL, GETGLOBAL, JUMP, JUMPX, RETURN, LOADB, LENGTH, MINUS, NOT = OP.SETGLOBAL, OP.GETGLOBAL, OP.JUMP,
+			OP.JUMPX, OP.RETURN, OP.LOADB, OP.LENGTH, OP.MINUS, OP.NOT
+		for id = 0, #ch.protos do
+			local pr = ch.protos[id]
+			local code, pc = pr.origCode or pr.code, 0
+			local s2, long, prev, prev2, targets = false, false, nil, nil, nil
+			while pc < pr.sizecode do
+				local i = code[pc]
+				pc += i.size
+				local op = i.op
+				if O1[op] then
+					o1 = true
+					break
+				elseif op == LOADN then
+					local nx = code[pc] -- the default step: `LOADN base+1, 1` right before `FORNPREP base`
+					if not (i.d == 1 and nx and nx.op == FORNPREP and nx.a == i.a - 1) then
+						o1 = true
+						break
+					end
+				elseif (op == LOADK or op == LOADKX) and not o0 then
+					local k = pr.k[op == LOADK and i.d or i.aux]
+					local d = k and k.type == "number" and k.value
+					if d and d >= -32768 and d <= 32767 and d == math.floor(d) and not (d == 0 and 1 / d < 0) then
+						o0 = true -- (a)
+					end
+				elseif op == SETGLOBAL and pr.k[i.aux] then
+					written[pr.k[i.aux].value] = true
+				elseif op == GETGLOBAL and pr.k[i.aux] and i.aux < 1024 and pr.k[32767] == nil then
+					reads[pr.k[i.aux].value] = true
+				elseif op == JUMPX then
+					long = true
+				end
+				if not o0 then
+					-- v7 (b): a jump to a forward JUMP / a JUMP to a RETURN (decided at the function's end: no JUMPX)
+					if not s2 and op ~= LOADB and op ~= JUMPX then
+						local t = jumpTarget(i)
+						local j = t and code[t]
+						if j and not j.rawop and ((j.op == JUMP and j.d >= 0) or (op == JUMP and not i.rawop and j.op == RETURN)) then
+							s2 = true
+						end
+					end
+					-- v7 (c): a folded operation's constant operands
+					if FOLD[op] then
+						local hit
+						if op == LENGTH or op == MINUS or op == NOT then
+							hit = i.b > i.a and Printer.dgFoldK(pr, prev, i.b, op)
+						else
+							hit = i.b > i.a and i.c > i.a and i.b ~= i.c and Printer.dgFoldK(pr, prev2, i.b, op)
+								and Printer.dgFoldK(pr, prev, i.c, op)
+						end
+						if hit then
+							targets = targets or Printer.dgTargets(pr, code)
+							if not targets[i.pc] then
+								o0 = true
+							end
+						end
+					end
+				end
+				prev2, prev = prev, i
+			end
+			if o1 then
+				break
+			end
+			if s2 and not long then
+				o0 = true
+			end
+		end
+		if not (o1 or o0) then
+			for nm in reads do
+				if not written[nm] and not Printer.DG_INERT[nm] then
+					o0 = true -- (e)
+					break
+				end
+			end
+		end
+		if not (o1 or o0) and Printer.dgShared(ch) then
+			o0 = true -- (d)
+		end
+		ch.dgLevel = o1 and 1 or (o0 and 0 or -1)
+	end
+	return ch.dgLevel
+end
+-- g2 debug info proves a multi-variable declaration or a multi-value one (never predicted): Luau starts every local of
+-- `local a, t = x, {}` / `local t = {}, x` after the last value, so another local starts where register r's own local
+-- starts, or r's local starts later than right after its value (v6, rev_fix_f R15); a fresh single-variable,
+-- single-value local starts alone right after its value (fix_62127's CG1c2 guard; also the table-first order
+-- `local t, a = {}, x`).
+-- Scans from pc `from` (after the value's instruction) to r's local start; another write of r or a loop / return /
+-- close on the way: no evidence
+function Printer.dgMulti(p, r, from)
+	if not p.locvars then
+		return false
+	end
+	local starts = p.locStartsAt -- the same map as FuncCtx.multiLocalStart's
+	if not starts then
+		starts = {}
+		for _, lv in p.locvars do
+			starts[lv.startpc] = starts[lv.startpc] or {}
+			table.insert(starts[lv.startpc], lv.reg)
+		end
+		p.locStartsAt = starts
+	end
+	local q = from
+	while q < p.sizecode do
+		local at = starts[q]
+		if at then
+			local mine, other = false, false
+			for _, reg in at do
+				if reg == r then
+					mine = true
+				else
+					other = true
+				end
+			end
+			if mine then
+				-- v6 (rev_fix_f R15): r's own local starting later than right after its value -- the declaration's other
+				-- values were evaluated first (`local t = {}, nil`, `local t = {}, f()`): a value list longer than one
+				-- is never predicted either
+				return other or q > from
+			end
+		end
+		local j = p.code[q]
+		if not j then
+			return false
+		end
+		if not j.dead then
+			local op = j.op
+			if op == OP.JUMPBACK or op == OP.FORNPREP or op == OP.FORNLOOP or op == OP.FORGLOOP or op == OP.FORGPREP
+				or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT or op == OP.RETURN or op == OP.CLOSEUPVALS then
+				return false
+			end
+			for _, w in writesOf(j) do
+				if w == r then
+					return false
+				end
+			end
+		end
+		q += j.size
+	end
+	return false
+end
+-- may the printed code give Luau a store to count for the local declared by s (register r)? A constant-key store into
+-- r in the rest of the block (the local's scope; anywhere in the function for a statement printed outside its block's
+-- list: hoisted, inside an expression), or in a closure capturing r: through the matching upvalue in its AST, nested
+-- closures followed (a closure without an AST, or nested deeper than 8: assumed to store). One summary per statement
+-- (the registers / upvalues it stores into with a constant key, the closures in it) and per (proto, upvalue, depth),
+-- memoized for the printer's lifetime: each node is walked once however many tables are declared
+function Printer:dgSummary(x)
+	local cache = self.dgSum
+	if not cache then
+		cache = setmetatable({}, { __mode = "k" })
+		self.dgSum = cache
+	end
+	local sum = cache[x]
+	if sum then
+		return sum
+	end
+	sum = { regs = {}, ups = {}, closures = {} }
+	cache[x] = sum
+	local seen = {}
+	local function walk(n)
+		if type(n) ~= "table" or seen[n] then
+			return
+		end
+		seen[n] = true
+		if n.t == "assign" and type(n.targets) == "table" then
+			for _, tg in n.targets do
+				local o = type(tg) == "table" and tg.t == "index" and tg.obj
+				if type(o) == "table" and type(tg.key) == "table" and tg.key.t == "k" then
+					if (o.t == "reg" or o.t == "regref") and o.r ~= nil then
+						sum.regs[o.r] = true
+					elseif o.t == "upval" and o.i ~= nil then
+						sum.ups[o.i] = true
+					end
+				end
+			end
+		elseif n.t == "closure" and type(n.caps) == "table" then
+			table.insert(sum.closures, n)
+		end
+		for _, v in n do
+			if type(v) == "table" then
+				walk(v)
+			end
+		end
+	end
+	walk(x)
+	return sum
+end
+-- does the child of closure cl store (constant key) into its upvalue k - 1 -- the captured table -- directly or through a
+-- nested closure capturing it? depth = the child's nesting depth below the declaring function (1 = its own closures)
+function Printer:dgCapStores(cl, k, depth)
+	local child = self.chunk and self.chunk.protos and self.chunk.protos[cl.proto]
+	if depth > 8 or not (child and child.ast) then -- (the closure found at scan depth 8 or deeper)
+		return true
+	end
+	local memo = child.dgUpStores
+	if not memo then
+		memo = {}
+		child.dgUpStores = memo
+	end
+	local key = (k - 1) * 16 + depth
+	local hit = memo[key]
+	if hit ~= nil then
+		return hit
+	end
+	local found = false
+	for _, st in child.ast do
+		local sum = self:dgSummary(st)
+		if sum.ups[k - 1] then
+			found = true
+			break
+		end
+		for _, cl2 in sum.closures do
+			for k2, c in cl2.caps do
+				if type(c) == "table" and c.kind == "up" and c.i == k - 1 and self:dgCapStores(cl2, k2, depth + 1) then
+					found = true
+					break
+				end
+			end
+			if found then
+				break
+			end
+		end
+		if found then
+			break
+		end
+	end
+	memo[key] = found
+	return found
+end
+-- v6 (CPU): the expression kinds of Printer:expr. Only an `iife` (the lifter's constructor buffer) holds statements; it is
+-- not listed -- a function with one takes the full walk (p.dgIife)
+Printer.DG_EXPR = { k = true, reg = true, regref = true, global = true, upval = true, outerlocal = true, index = true,
+	call = true, vararg = true, helper = true, rawcall = true, bin = true, un = true, ife = true, table = true,
+	closure = true, method = true, self = true, groupcont = true, raw = true }
+-- v6 (CPU): the registers (regs[r]) and upvalues (regs.ups[i]) that the assignments reachable from statement x store
+-- into with a constant key (the targets Printer:dgSummary records), reached through statements and plain lists /
+-- records only, never through an expression. An assignment's targets / values lists are looked at in place (every
+-- element; only a non-expression one would be followed). Memoized per statement for the printer's lifetime. No
+-- allocation unless a store is found (Printer.DG_NONE otherwise; the visited marks are per-call stamps in one table)
+Printer.DG_NONE = table.freeze({})
+function Printer:dgStmtRegs(x)
+	local cache = self.dgSR
+	if not cache then
+		cache = {}
+		self.dgSR = cache
+		self.dgSeen, self.dgStack, self.dgStamp = {}, {}, 0
+	end
+	local regs = cache[x]
+	if regs then
+		return regs
+	end
+	regs = nil
+	local expr = Printer.DG_EXPR
+	local seen, stack = self.dgSeen, self.dgStack
+	local stamp = self.dgStamp + 1
+	self.dgStamp = stamp
+	seen[x] = stamp
+	stack[1] = x
+	local n = 1
+	while n > 0 do
+		local node = stack[n]
+		stack[n] = nil
+		n -= 1
+		local tgs, vals = nil, nil
+		if node.t == "assign" then
+			tgs, vals = node.targets, node.values
+			if type(tgs) == "table" then
+				for _, tg in tgs do
+					local o = type(tg) == "table" and tg.t == "index" and tg.obj
+					if type(o) == "table" and type(tg.key) == "table" and tg.key.t == "k" then
+						if (o.t == "reg" or o.t == "regref") and o.r ~= nil then
+							regs = regs or {}
+							regs[o.r] = true
+						elseif o.t == "upval" and o.i ~= nil then
+							regs = regs or {}
+							regs.ups = regs.ups or {}
+							regs.ups[o.i] = true
+						end
+					end
+					if type(tg) == "table" and not expr[tg.t] and seen[tg] ~= stamp then
+						seen[tg] = stamp
+						n += 1
+						stack[n] = tg
+					end
+				end
+			else
+				tgs = nil
+			end
+			if type(vals) == "table" then
+				for _, e in vals do
+					if type(e) == "table" and not expr[e.t] and seen[e] ~= stamp then
+						seen[e] = stamp
+						n += 1
+						stack[n] = e
+					end
+				end
+			else
+				vals = nil
+			end
+		end
+		for _, v in node do
+			if type(v) == "table" and v ~= tgs and v ~= vals and not expr[v.t] and seen[v] ~= stamp then
+				seen[v] = stamp
+				n += 1
+				stack[n] = v
+			end
+		end
+	end
+	regs = regs or Printer.DG_NONE
+	cache[x] = regs
+	return regs
+end
+-- v6 (CPU): every closure the lifter makes for p, by what it captures: p.dgCaps[r] (register r) / p.dgUpCaps[i] (p's
+-- upvalue i) = { { cl = node, k = capture index }, ... } (a superset over lifting attempts and region lifts; copies of a
+-- node share its proto and captures). Returns cl (Lifter:lift1, NEWCLOSURE / DUPCLOSURE)
+function Lifter.dgNoteCaps(p, cl)
+	for k, c in cl.caps do
+		local field, at = nil, nil
+		if c.kind == "reg" then
+			field, at = "dgCaps", c.r
+		elseif c.kind == "up" then
+			field, at = "dgUpCaps", c.i
+		end
+		if field and at ~= nil then
+			local dc = p[field]
+			if not dc then
+				dc = {}
+				p[field] = dc
+			end
+			local l = dc[at]
+			if not l then
+				l = {}
+				dc[at] = l
+			end
+			table.insert(l, { cl = cl, k = k })
+		end
+	end
+	return cl
+end
+-- v6 (CPU): Printer:dgCapStores' answer through statements only (Printer:dgStmtRegs) when the child has no iife and
+-- none of its closures capturing the upvalue stores through it (child.dgUpCaps, decided the same way); otherwise -- and
+-- for the depth / no-AST cases -- Printer:dgCapStores itself. Same memo (equal answers)
+function Printer:dgCapFast(cl, k, depth)
+	local child = self.chunk and self.chunk.protos and self.chunk.protos[cl.proto]
+	if depth > 8 or not (child and child.ast) or child.dgIife then
+		return self:dgCapStores(cl, k, depth)
+	end
+	local memo = child.dgUpStores
+	if not memo then
+		memo = {}
+		child.dgUpStores = memo
+	end
+	local key = (k - 1) * 16 + depth
+	local hit = memo[key]
+	if hit ~= nil then
+		return hit
+	end
+	local nested = child.dgUpCaps and child.dgUpCaps[k - 1]
+	if nested then
+		for _, c in nested do
+			if self:dgCapFast(c.cl, c.k, depth + 1) then
+				return self:dgCapStores(cl, k, depth)
+			end
+		end
+	end
+	local found = false
+	for _, st in child.ast do
+		local ups = self:dgStmtRegs(st).ups
+		if ups and ups[k - 1] then
+			found = true
+			break
+		end
+	end
+	memo[key] = found
+	return found
+end
+function Printer:dgStores(fctx, s, r)
+	local frame = fctx.blockStack and fctx.blockStack[#fctx.blockStack]
+	local list, from = fctx.p.ast or EMPTY_LIST, 1
+	if frame and frame.stmts[frame.index] == s then
+		list, from = frame.stmts, frame.index + 1
+	end
+	-- v6 (CPU; same answer): when the function has no iife (p.dgIife) and none of its closures capturing r stores through
+	-- it (p.dgCaps), only an assignment statement can store into r: expressions are not walked (Printer:dgStmtRegs).
+	-- Otherwise the full walk below
+	local p = fctx.p
+	local fast = not p.dgIife
+	if fast and p.dgCaps and p.dgCaps[r] then
+		for _, c in p.dgCaps[r] do
+			if self:dgCapFast(c.cl, c.k, 1) then
+				fast = false
+				break
+			end
+		end
+	end
+	if fast then
+		for n = from, #list do
+			if self:dgStmtRegs(list[n])[r] then
+				return true
+			end
+		end
+		return false
+	end
+	for n = from, #list do
+		local sum = self:dgSummary(list[n])
+		if sum.regs[r] then
+			return true
+		end
+		for _, cl in sum.closures do
+			for k, c in cl.caps do
+				if type(c) == "table" and c.kind == "reg" and c.r == r and self:dgCapStores(cl, k, 1) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+-- the empty constructor of s's value when its declaration must not be printed in a predicted form, else nil
+function Printer:dgNeeded(s, v, r, fctx)
+	if fctx.dispatch then
+		return nil -- the dispatch printer keeps registers (never Luau's predicted form; fix_62127's CG pass)
+	end
+	local tbl = Printer.dgEmpty(v)
+	if not tbl or (tbl.ntB or 0) ~= 0 or (tbl.ntAux or 0) ~= 0 then
+		return nil
+	end
+	local level = self:dgLevel()
+	local multi = nil
+	if level ~= 1 then
+		local p = fctx.p
+		local ci = s.pc and p.code[s.pc]
+		multi = ci and Printer.dgMulti(p, r, s.pc + ci.size) or false
+		if level == 0 and not multi then
+			return nil -- PROVEN O0, g0 / g1 or a proven single local: the natural form (AMBIG)
+		end
+	end
+	if not self:dgStores(fctx, s, r) then
+		return nil -- nothing for Luau to count: `local t = {}` stays unsized
+	end
+	-- v16k fix_f (DG, rev_fix_f R14): an UNKNOWN level (no GETIMPORT: getfenv / setfenv, or every global the chunk reads
+	-- is one it writes) can be O1+, where B = aux = 0 means an unpredicted source: the unpredicted form is exact at the
+	-- same config (and follows both endpoints there). v6 (rev_fix_f R16): no chunk.buAnchored for it -- BU2's
+	-- whole-chunk retry (buOff) folds a refused overwrite into a duplicate-key literal that is exact only at the input
+	-- level, so across O0 <-> O1+ (the only case where this form can differ from the target endpoint: an O0 input) the
+	-- retry cannot make the chunk follow one endpoint, and it broke a correct BU refusal (RVDG23 / RVDG24)
+	return tbl
+end
+-- a value that may share one multi-variable declaration with an unsized table (one line, no call / closure / vararg)
+function Printer.dgSimple(v)
+	local t = v.t
+	if t == "k" then
+		return not (v.kind == "string" and string.find(v.v, "[\n\r]"))
+	elseif t == "global" or t == "upval" or t == "reg" then
+		return true
+	end
+	local e = Printer.dgEmpty(v)
+	-- Joining a sized neighbour would suppress its own prediction as well.
+	if e and (e.ntB ~= 0 or (e.ntAux or 0) ~= 0) then
+		return false
+	end
+	if e and e ~= v then
+		local mt = v.args[2] -- `setmetatable({}, x)`: x a plain read or constant
+		return mt.t == "global" or mt.t == "upval" or mt.t == "reg" or (mt.t == "k" and mt.kind ~= "string")
+	end
+	return e ~= nil
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -12976,12 +13651,77 @@ function Printer:assign(s, fctx, out)
 				return
 			end
 		end
-		local str = self:expr(v, fctx, 0)
+		-- v16k fix_f (DG): an unsized input table must not get Luau's predicted `local t = {}` form (Printer.dgEmpty;
+		-- v6: only a table or call value can be one)
+		local dgT = (v.t == "table" or v.t == "call") and self:dgNeeded(s, v, r, fctx) or nil
+		local prev = fctx.dgPrev
+		fctx.dgPrev = nil
+		local simple = Printer.dgSimple(v)
+		-- v16k fix_f (DG): merged with the declaration printed right before it (`local a, t = x, {}`, the source's form,
+		-- never predicted) when one of the two is such a table and both values are simple (one line each); the values
+		-- are evaluated in the same order and neither refers to the other local (registers)
+		local merge = prev and simple and (dgT ~= nil or prev.dg) and prev.out == out and prev.line == #out
+			and prev.seq == (fctx.seq or 0) - 1
+		if merge then
+			if not prev.regs then
+				-- v6 (CPU): a single declaration's record keeps r / var / indent; the lists only for a merge
+				prev.regs, prev.vars = { prev.r }, { prev.var }
+				prev.head = string.rep("\t", prev.indent) .. "local "
+			end
+			for _, pr in prev.regs do
+				if pr == r or MENTIONS_REG(v, pr) then
+					merge = false
+				end
+			end
+		end
+		local shown = v
+		if dgT ~= nil and not merge then
+			-- `{} :: any` (no merge partner; the table printer). v6 (read2: constructor-rendering ownership): rendered from a
+			-- local copy -- the shared AST is never marked, so speculative / fallback printing cannot see the mark
+			local c = table.clone(dgT)
+			c.dgAssert = true
+			if v == dgT then
+				shown = c
+			else
+				shown = table.clone(v) -- `setmetatable({}, x)`
+				shown.args = table.clone(v.args)
+				shown.args[1] = c
+			end
+		end
+		local str = self:expr(shown, fctx, 0)
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		local decl = name .. self:fixfMark(declared, fx)
+		if merge then
+			-- one statement for fix_scopes: the earlier line declares both (no hoist of the merged line)
+			declared.declSeq = prev.declSeq
+			for _, pv in prev.vars do
+				pv.hoist = nil
+			end
+			table.insert(prev.vars, declared)
+			table.insert(prev.regs, r)
+			prev.names ..= ", " .. decl
+			prev.values ..= ", " .. str
+			prev.dg = false -- a multi-variable line is never predicted: only a following unsized table joins it
+			out[#out] = prev.head .. prev.names .. " = " .. prev.values
+			prev.seq = fctx.seq or 0
+			fctx.dgPrev = prev
+			return
+		end
+		self:line(out, fctx, "local " .. decl .. " = " .. str)
+		if simple then
+			-- v16k fix_f (DG): the merge partner of the next declaration; an asserted table's value text without
+			-- `:: any` (a multi-variable declaration is never predicted)
+			local plain = str
+			if shown ~= v then
+				local a, b = string.find(str, "{} :: any", 1, true)
+				plain = a and (string.sub(str, 1, a - 1) .. "{}" .. string.sub(str, b + 1)) or str
+			end
+			fctx.dgPrev = { out = out, line = #out, seq = fctx.seq or 0, declSeq = declared.declSeq, r = r, var = declared,
+				indent = fctx.indent, names = decl, values = plain, dg = dgT ~= nil }
+		end
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end

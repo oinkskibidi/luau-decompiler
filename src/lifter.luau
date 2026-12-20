@@ -1025,6 +1025,7 @@ function Lifter:lift1(i)
 			if pend.ctorBuf then
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
+				p.dgIife = true -- v16k fix_f (DG v6): an expression holding statements (Printer:dgStores walks fully)
 			end
 			table.insert(pend.e.items, { k = key, v = v })
 			pend.e.arrayCount = nil
@@ -1081,7 +1082,8 @@ function Lifter:lift1(i)
 			pc += 1
 		end
 		-- v16k fix_k (AP): dest = the register the closure is made in (a capture of it is a self-capture)
-		self:set(i, A, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A })
+		-- v16k fix_f (DG v6): recorded in p.dgCaps for Printer:dgStores' fast path (Lifter.dgNoteCaps returns the node)
+		self:set(i, A, Lifter.dgNoteCaps(p, { t = "closure", proto = protoId, caps = caps, bindPc = bindPc, dest = A }))
 	elseif op == OP.NAMECALL then
 		local obj = self:get(B)
 		local name = p.k[i.aux].value
