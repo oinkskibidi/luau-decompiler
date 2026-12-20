@@ -41,6 +41,11 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Extract the modsplit snapshot
+        run: |
+          git fetch --no-tags --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > cy-base.luau
+          sha256sum cy-base.luau builds/LuauDecompiler_v17_wip.luau
       - name: Time all builds in one process
         shell: bash
         env:

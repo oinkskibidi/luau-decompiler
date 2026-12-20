@@ -28,6 +28,14 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare CY regressions with the modsplit snapshot
+        run: |
+          git fetch --no-tags --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > cy-base.luau
+          for build in cy-base.luau builds/LuauDecompiler_v17_wip.luau; do
+            sha256sum "$build"
+            python tests/harness_r3.py "$build" tests/regress.luau normal forced roblox --filter CY_
+          done
       - name: Rebuild and report module budgets
         run: |
           mkdir -p .scratch
