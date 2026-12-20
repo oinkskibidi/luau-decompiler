@@ -225,11 +225,14 @@ up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
 
-`fuzz_r4` cycles through six families: compound proxy writes with protected
+Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
-constants and wide vararg calls. Use `--dump SEED` to reproduce the source.
-The CI helper tests run seeds 0–59 on the reference VM at all nine configs.
+constants and wide vararg calls. From 500000 onward the cycle also covers
+nested breaks with captured locals, numeric edge values and fractional loop
+steps, and 195–200 locals with escaping closures. Use `--dump SEED` to
+reproduce the source. The CI helper tests run seeds 0–59 and 500000–500089
+on the reference VM at all nine configs.
 `gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
 
 ## Reducing a failure (`reduce.yml`)
@@ -326,6 +329,55 @@ subtracts wrapped children and reports median calls. Unwrapped work stays
 with its caller, and wrapper overhead can distort ranks. A missing function
 counts as zero, so check renames and moved code. Never add the two tables
 together or use instrumented results for a speed decision.
+
+## Scaling
+
+The fixed speed corpus measures overall cost, not growth. Before promotion,
+run **Scaling gate** (`scale.yml`) against current stable, in addition to
+the strict correctness and relative speed gates:
+
+```sh
+gh workflow run scale.yml -f base=builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates=builds/LuauDecompiler_v17_wip.luau -f families=all
+```
+
+Use repository paths or `REF:PATH` for the base and space-separated candidates.
+`families` accepts `all` (four shards), comma-separated names from `FAMILIES`
+in `tests/scale_r3.py`, or `screen` (one measurement job, reduced caps).
+For example, `gh workflow run scale.yml -f families=screen` runs a quick
+check, not a promotion gate. Non-draft PRs changing `src/` also run this
+informational screen against the PR base in `ci.yml`, with a five-minute
+job limit. Changes to the benchmark or its workflow run a full PR comparison
+of the base revision's v17 against the merge build, without publishing.
+This isolates new regressions from existing v17 vs stable differences.
+If both builds have identical hashes, relative timing differences are A/A
+noise, not code changes. Dispatches append the report
+to `SCALING.md` on `speed-results`, including failing comparisons.
+
+Each family doubles its size parameter in O2g0 and O1g2. The base determines
+the last size (target 2–4 seconds, stopping before a projected overshoot or
+at a family cap). Compiler limits can make this much shorter. DU grows the
+backward child list chain of a compiled seed rather than source nesting.
+The five inline seeds are separate series. Each runner uses a separate VM
+in one process, warming each build once per size, then alternating builds
+for three rounds and retaining the minimum
+CPU time with collection outside the timer. Never compare times across jobs.
+
+In the summary and `scaling` artifact, **p** is half the base-2 logarithm of
+the last value divided by the value two doublings earlier (1 linear, 2
+quadratic); **q** is candidate/base CPU at the largest size. Expand the
+ratios for each doubling. JSON includes samples, byte counts and digests.
+`DIFF` reports nonidentical final output, not a correctness verdict.
+CPU p increasing by more than 0.15 with q above 1.05, or q above 1.10
+alone, is a regression. The 1.05 guard limits noise on fast inputs.
+When final output differs, a bytes p increase above 0.15 also fails,
+even on known exceptions. Linear
+families also require CPU and output-byte exponents at most 1.3. Known
+class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
+#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
+regressions. XPASS means the limits now hold. Check both configurations
+before closing the issue and removing
+the exception. Do not promote with a relative regression.
 
 ## Permanent cases
 

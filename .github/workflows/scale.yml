@@ -1,0 +1,131 @@
+name: Scaling gate
+on:
+  pull_request:
+    paths:
+      - tests/scale_r3.py
+      - .github/workflows/scale.yml
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Anchor build (PATH or REF:PATH)
+        type: string
+        default: builds/LuauDecompiler_v16j_verified.luau
+        required: true
+      candidates:
+        description: Space-separated candidates (PATH or REF:PATH)
+        type: string
+        default: builds/LuauDecompiler_v17_wip.luau
+        required: true
+      families:
+        description: all, screen or comma-separated family names
+        type: string
+        default: all
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scale-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((github.event_name == 'pull_request' || inputs.families == 'all') && '[0,1,2,3]' || '[0]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Measure interleaved doublings
+        env:
+          BASE: ${{ inputs.base || format('{0}:builds/LuauDecompiler_v17_wip.luau', github.event.pull_request.base.sha) }}
+          CANDIDATES: ${{ inputs.candidates || 'builds/LuauDecompiler_v17_wip.luau' }}
+          FAMILIES: ${{ inputs.families || 'all' }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          python tests/scale_r3.py --base="$BASE" --candidates="$CANDIDATES" \
+            --families="$FAMILIES" --shard "$SHARD" --shards "$SHARDS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scale-${{ matrix.shard }}
+          path: scale-*.json
+          if-no-files-found: error
+          overwrite: true
+
+  verdict:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scale-*
+          merge-multiple: true
+      - name: Compare exponents, largest-size CPU and output
+        run: |
+          trap 'if [[ -f scaling.md ]]; then cat scaling.md >> "$GITHUB_STEP_SUMMARY"; fi' EXIT
+          python tests/scale_r3.py --report scale-*.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scaling
+          path: |
+            scaling.md
+            scale-*.json
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [measure, verdict]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.measure.result == 'success' && !cancelled()
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: speed-results
+      - uses: actions/download-artifact@v4
+        with:
+          name: scaling
+          path: ${{ runner.temp }}/scaling
+      - name: Append the comparison, including failing verdicts
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            git fetch --no-tags origin refs/heads/speed-results
+            git checkout --detach FETCH_HEAD
+            if [[ ! -e SCALING.md ]]; then printf '# Scaling results\n' > SCALING.md; fi
+            {
+              printf '\n## [Run %s · attempt %s](%s)\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUN_URL"
+              cat "$RUNNER_TEMP/scaling/scaling.md"
+            } >> SCALING.md
+            git add SCALING.md
+            git commit -m "Publish scaling run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            if git push origin HEAD:refs/heads/speed-results; then exit 0; fi
+            sleep "$attempt"
+          done
+          exit 1
