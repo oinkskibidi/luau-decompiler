@@ -75,6 +75,10 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.indices) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Extract the pre-CY main build for comparison
+        run: |
+          git fetch --no-tags --depth=1 origin 70dae8f5e5e689f30fdf200195adcf0614518a8a
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > cy-reference.luau
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
