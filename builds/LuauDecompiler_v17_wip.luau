@@ -11252,7 +11252,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	-- v16k fix_scopes D1.2 (AO-e scoping): plan D = plan C with the nested blocks at their plan-D peaks and every
 	-- hoisting policy (Printer:hoistChoice "all": first cut, best score, fewest hoisted locals; the lowest plan);
 	-- used only where a whole tree's plans A, B and C all exceed the limit
-	local peakAtD, nestedD, kidsDifferD, dDiffA = {}, 0, false, false
+	-- v16k fix_scopes D1.2 (review R10): planned by Printer:planD, only for such a tree (from node.own / node.planX)
 	for _, kid in node.kids do
 		peakAt[kid.at] = math.max(peakAt[kid.at] or 0, kid.peak)
 		nestedPeak = math.max(nestedPeak, kid.peak)
@@ -11268,14 +11268,6 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 		end
 		if kid.cpeak ~= kid.peak then
 			cDiffA = true
-		end
-		peakAtD[kid.at] = math.max(peakAtD[kid.at] or 0, kid.dpeak)
-		nestedD = math.max(nestedD, kid.dpeak)
-		if kid.dpeak ~= kid.cpeak then
-			kidsDifferD = true
-		end
-		if kid.dpeak ~= kid.peak then
-			dDiffA = true
 		end
 	end
 	local own = active + #sc.list - list0
@@ -11294,11 +11286,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 			node.cpeak = math.max(own, nestedC)
 			node.optsC = { { wraps = {}, peak = node.cpeak } }
 		end
-		node.dpeak, node.optsD = node.cpeak, node.optsC
-		if kidsDifferD then
-			node.dpeak = math.max(own, nestedD)
-			node.optsD = { { wraps = {}, peak = node.dpeak } }
-		end
+		node.own = own
 		return
 	end
 	-- statement n covers sequence numbers (seqAt[n], seqAt[n + 1]]; anything later is "after the block" (N + 1)
@@ -11517,7 +11505,36 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	else
 		node.optsC, node.cpeak = node.optsB, node.hpeak
 	end
-	if kidsDifferD or node.cpeak > LOCAL_LIMIT then
+	node.planX = planX
+end
+
+-- v16k fix_scopes D1.2 (review R10): plan D of node's tree (node.dpeak / node.optsD), computed bottom-up exactly as
+-- Printer:wrapScopes computed it when each block ended -- from the same state: node.planX, or node.own for a block
+-- without planning. Printer:placeWraps calls it only for a tree whose plans A, B and C all exceed the limit; elsewhere
+-- plan D is never used, and planning it (every hoisting policy again) only cost time (R059: an inner block at 207
+-- in a tree that fits at 82). The state is unchanged since: what planX reads of fctx and sc later grows only past the
+-- block (sequence numbers above seqAt[N + 1], ignored there).
+function Printer:planD(node)
+	local peakAtD, nestedD, kidsDifferD, dDiffA = {}, 0, false, false
+	for _, kid in node.kids do
+		self:planD(kid)
+		peakAtD[kid.at] = math.max(peakAtD[kid.at] or 0, kid.dpeak)
+		nestedD = math.max(nestedD, kid.dpeak)
+		if kid.dpeak ~= kid.cpeak then
+			kidsDifferD = true
+		end
+		if kid.dpeak ~= kid.peak then
+			dDiffA = true
+		end
+	end
+	local planX = node.planX
+	if not planX then
+		node.dpeak, node.optsD = node.cpeak, node.optsC
+		if kidsDifferD then
+			node.dpeak = math.max(node.own, nestedD)
+			node.optsD = { { wraps = {}, peak = node.dpeak } }
+		end
+	elseif kidsDifferD or node.cpeak > LOCAL_LIMIT then
 		node.optsD, node.dpeak = planX(peakAtD, nestedD, dDiffA, "all")
 	else
 		node.optsD, node.dpeak = node.optsC, node.cpeak
@@ -11928,7 +11945,11 @@ function Printer:placeWraps(root)
 	local useC = root.peak > LOCAL_LIMIT and root.hpeak > LOCAL_LIMIT and root.cpeak <= LOCAL_LIMIT
 	-- v16k fix_scopes D1.2: plan D only for a tree whose plans A, B and C all exceed the limit and plan D stays within it
 	local useD = root.peak > LOCAL_LIMIT and root.hpeak > LOCAL_LIMIT and root.cpeak > LOCAL_LIMIT
-		and root.dpeak <= LOCAL_LIMIT
+	-- v16k fix_scopes D1.2 (review R10): planned only here, for such a tree (Printer:planD)
+	if useD then
+		self:planD(root)
+		useD = root.dpeak <= LOCAL_LIMIT
+	end
 	local found = {}
 	local function resolve(node, closedAbove)
 		local opts = if useD then node.optsD elseif useC then node.optsC elseif useB then node.optsB else node.opts
