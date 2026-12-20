@@ -286,6 +286,198 @@ local function upvalWritten(chunk, pid, u, depth)
 	memo[key] = res
 	return res
 end
+-- v16k fix_k (CS): closure creation sites of the chunk, from the original code (snapshotted before any analysis):
+-- byChild[pid] = the sites making proto pid, byParent[id] = the sites inside proto id; a site = { X = the creating
+-- proto, child = pid (nil if unknown), caps = its CAPTURE instructions in order }
+function Lifter.closureSites(chunk)
+	local sites = chunk.csClosureSites
+	if sites then
+		return sites
+	end
+	sites = { byChild = {}, byParent = {} }
+	for id = 0, #chunk.protos do
+		local X = chunk.protos[id]
+		local oc = X.origCode or X.code
+		local list = {}
+		local pc = 0
+		while pc < X.sizecode do
+			local i = oc[pc]
+			if not i then
+				break
+			end
+			if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+				local cpid = nil
+				if i.op == OP.NEWCLOSURE then
+					cpid = X.p[i.d]
+				elseif X.k[i.d] then
+					cpid = X.k[i.d].proto
+				end
+				local caps, x = {}, pc + i.size
+				while oc[x] and oc[x].op == OP.CAPTURE do
+					table.insert(caps, oc[x])
+					x += 1
+				end
+				local site = { X = X, child = cpid, caps = caps, reg = i.a } -- v16k fix_k (CS v6): reg
+				table.insert(list, site)
+				if cpid then
+					local l = sites.byChild[cpid]
+					if not l then
+						l = {}
+						sites.byChild[cpid] = l
+					end
+					table.insert(l, site)
+				end
+			end
+			pc += i.size
+		end
+		sites.byParent[id] = list
+	end
+	chunk.csClosureSites = sites
+	return sites
+end
+
+-- v16k fix_k (CS): can a closure other than proto excl write the cell that upvalue u of proto pid refers to? Writers:
+-- closures made inside pid that capture u again, closures the creator of pid makes over the same register (by
+-- reference) or upvalue, and so on up the chain of upvalue captures; a by-value capture is a cell of its own
+-- (Luau captures by value only a local that is never written again). Unknown -> true
+function Lifter.cellWrittenByOthers(chunk, pid, u, excl, depth)
+	if depth > 8 then
+		return true
+	end
+	local sites = Lifter.closureSites(chunk)
+	for _, o in sites.byParent[pid] or {} do
+		if o.child ~= excl then
+			for n, c in o.caps do
+				if c.a == 2 and c.b == u and (not o.child or upvalWritten(chunk, o.child, n - 1, 0)) then
+					return true
+				end
+			end
+		end
+	end
+	for _, s in sites.byChild[pid] or {} do
+		local cap = s.caps[u + 1]
+		if not cap then
+			return true
+		end
+		-- A local recursive function captures its own destination. A nested
+		-- invocation can update this cell even without a sibling writer.
+		if pid == excl then
+			for _, c in s.caps do
+				if c.a ~= 2 and c.b == s.reg and upvalWritten(chunk, pid, u, 0) then
+					return true
+				end
+			end
+		end
+		if cap.a == 1 or cap.a == 2 then
+			for _, o in sites.byParent[s.X.id] or {} do
+				if o.child ~= excl and o.child ~= pid then
+					for n, c in o.caps do
+						if c.a == cap.a and c.b == cap.b and (not o.child or upvalWritten(chunk, o.child, n - 1, 0)) then
+							return true
+						end
+					end
+				end
+			end
+			if cap.a == 2 and Lifter.cellWrittenByOthers(chunk, s.X.id, cap.b, excl, depth + 1) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- v16k fix_k (CS v6): can the printed program call proto pid's closure directly, so that Luau's O2 inliner may put
+-- its body into the caller? Only through a CALL whose function register can hold the closure (its register in the
+-- creator or a MOVE copy of it) or through a closure capturing such a register; a closure that is only stored,
+-- passed or returned is never inlined. Unknown creation sites -> true. Memoized per chunk
+function Lifter.protoCallable(chunk, pid)
+	local memo = chunk.csCallable
+	if not memo then
+		memo = {}
+		chunk.csCallable = memo
+	end
+	local m = memo[pid]
+	if m ~= nil then
+		return m
+	end
+	local list = Lifter.closureSites(chunk).byChild[pid]
+	m = list == nil or #list == 0
+	for _, s in list or EMPTY_LIST do
+		local bad = Lifter.callableRegs(chunk, s.X) -- v16k fix_k (CS v7): linear, once per creating proto
+		if bad.unknown or bad[s.reg] then
+			m = true
+			break
+		end
+	end
+	memo[pid] = m
+	return m
+end
+
+-- v16k fix_k (CS v7): registers of proto X whose value can reach a CALL's function register or a register a closure
+-- captures (by value or reference) through MOVE copies: the backward closure of those registers over the MOVE edges
+-- of X's original code (flow-insensitive). Memoized per chunk; unreadable code -> { unknown = true }
+function Lifter.callableRegs(chunk, X)
+	local all = chunk.csCallableRegs
+	if not all then
+		all = {}
+		chunk.csCallableRegs = all
+	end
+	local bad = all[X]
+	if bad then
+		return bad
+	end
+	bad = {}
+	local srcOf = {} -- MOVE A B: srcOf[A] = the registers copied into A
+	local work = {}
+	local oc = X.origCode or X.code
+	local pc = 0
+	while pc < X.sizecode do
+		local i = oc[pc]
+		if not i then
+			bad.unknown = true
+			break
+		end
+		local op = i.op
+		if op == OP.MOVE then
+			local l = srcOf[i.a]
+			if not l then
+				l = {}
+				srcOf[i.a] = l
+			end
+			table.insert(l, i.b)
+		elseif op == OP.CALL or (op == OP.CAPTURE and i.a ~= 2) then
+			local r = op == OP.CALL and i.a or i.b
+			if not bad[r] then
+				bad[r] = true
+				table.insert(work, r)
+			end
+		end
+		pc += i.size
+	end
+	while #work > 0 do
+		local r = table.remove(work)
+		for _, b in srcOf[r] or EMPTY_LIST do
+			if not bad[b] then
+				bad[b] = true
+				table.insert(work, b)
+			end
+		end
+	end
+	all[X] = bad
+	return bad
+end
+
+-- v16k fix_k (CS): cs = Lifter.csLate (the proto being lifted): may a call write upvalue u of it? (memoized)
+function Lifter.upvalShared(cs, u)
+	local m = cs.memo[u]
+	if m == nil then
+		m = Lifter.cellWrittenByOthers(cs.chunk, cs.p.id, u, cs.p.id, 0)
+			and Lifter.protoCallable(cs.chunk, cs.p.id)
+		cs.memo[u] = m
+	end
+	return m
+end
+
 -- v16k fix_k (AK): registers of p captured by reference into a closure that can write that upvalue (upvalWritten);
 -- captures inside collapsed value regions (capRefs) count as written
 local function closureWrittenSet(chunk, p)
@@ -325,11 +517,15 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	-- table.insert, jumpTarget directly (endsBlock(i) = jumpTarget(i) ~= nil or i.op == OP.RETURN)
 	local code, sizecode, OP_RETURN = p.code, p.sizecode, OP.RETURN
 	local nBlocks, nCur, cins = 0, 0, nil
+	local mayCall = false
 	local wpc = 0
 	while wpc < sizecode do
 		local i = code[wpc]
 		wpc += i.size
 		if i and not i.dead then
+			if not mayCall and (i.op == OP.CALL or i.pseudo) then
+				mayCall = true
+			end
 			local ipc = i.pc
 			if leaders[ipc] or not cur then
 				cins = {}
@@ -364,17 +560,27 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 	p.blocks, p.blockAt, p.blockOf = blocks, blockAt, blockOf
 
-	local function inlinable(i, r)
+	local function inlinable(i, r, pending)
 		-- v16j: even a single use inside a collapsed value region must not absorb a closure referenced
 		-- by another function (regress R3B_B1a_deinlined_outer_local_function_not_declared)
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
 			return false
 		end
-		local uses = i.defUses and i.defUses[r]
-		if not uses or #uses ~= 1 then
-			return false
+		local du = i.defUses
+		local single = p.duLazy and du and du.single
+		local u
+		if single then
+			u = single(i, r)
+			if not u then
+				return false
+			end
+		else
+			local uses = du and du[r]
+			if not uses or #uses ~= 1 then
+				return false
+			end
+			u = uses[1]
 		end
-		local u = uses[1]
 		if u <= i.pc or blockOf[u] ~= blockOf[i.pc] then
 			return false
 		end
@@ -419,10 +625,25 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				end
 			end
 			if cp and cp.debugname then
+				-- A NEWTABLE prefix made entirely of named functions needs one separate binding.
+				if p.ctorSkip and p.ctorSkip[ui.pc] then
+					return false
+				end
 				-- v16: `function name()` / `function t.name()`: the only use stores it under its own name
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.ctor and ui.c ~= r then
+					-- DK: only a literal record field names the closure. Check this lift's actual pending
+					-- operands (including capture and order-retry refusals), not just the key's definition.
+					local tbl, key = pending[ui.b], pending[ui.c]
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					if tbl and tbl.e.t == "table" and not tbl.ctorBuf and key and ki and key.pc == ki.pc
+						and (ki.op == OP.LOADK or ki.op == OP.LOADKX) and key.e.t == "k" and isIdent(key.e.v)
+						and ui.pc == i.pc + i.size + cp.nups then
+						kname = key.e.v
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals
@@ -436,6 +657,12 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	local refCaptured = refCapturedSet(p)
 	REF_CAPTURED = refCaptured
 	CLOSURE_WRITTEN = next(refCaptured) ~= nil and closureWrittenSet(chunk, p) or nil -- v16k fix_k (AK)
+	-- Dispatch reads boxed captures in order. Otherwise defer the closure
+	-- graph walk until an operand actually needs a shared-cell check.
+	Lifter.csLate = nil
+	if mayCall and not chunk.csDispatchAll and (CLOSURE_WRITTEN or (p.nups or 0) > 0) then
+		Lifter.csLate = { chunk = chunk, p = p, memo = {} }
+	end
 	-- a by-reference capture of register r is open from the CAPTURE until a CLOSEUPVALS covering r
 	-- (or the end of the function); outside these ranges the register is an ordinary temporary
 	-- register r is open at pc when pc is reachable from a by-reference CAPTURE of r without passing a
@@ -667,7 +894,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if captureOpenAt(r, i.pc) or (anyNoInline and noInline[i.pc .. ":" .. r]) then
 				return false
 			end
-			return inlinable(i, r)
+			return inlinable(i, r, L.pending)
 		end
 		-- v16k read2: preserve a complete constructor on the first order retry (N). It has no
 		-- allocation-time seq: only its children point to it. Internal violations still retry a
@@ -683,6 +910,9 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		end
 		local term = b.term
 		local insns = b.insns
+		if #blocks == 1 and not from and not strictOrder then
+			L:checkCallStack(insns)
+		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
 		local snaps, k0 = from and {} or nil, 1
@@ -715,8 +945,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		-- orders) cannot change such a statement. Each taken statement adds every late value of its order list
 		-- (findOrderViolations). The round ends at the first other violating statement (lateStop): the lift stops
 		-- there. -> false when the round ends
-		local function batchStmt(ol)
-			local v = findOrderViolation(ol)
+		local function batchStmt(ol, v)
 			if not found then
 				if not v then
 					table.move(ol, 1, #ol, #all + 1, all)
@@ -757,15 +986,34 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local function check()
 			local stmts = L.stmts
 			for n = checked + 1, #stmts do
+				Lifter.csMaybe = nil -- v16k fix_k (CS v8)
 				local ol = stmtOrder(stmts[n])
-				if batch then -- v16k fix_close
-					if not batchStmt(ol) then
+				local v, vo = findOrderViolation(ol)
+				if batch and (v or not Lifter.csMaybe or found) then
+					if not batchStmt(ol, v) then
 						break
 					end
 					continue
 				end
-				local v, vo = findOrderViolation(ol)
+				-- v16k fix_k (CS): the order the printed statement has once O2 inlining turns shared upvalues into
+				-- registers and drops calls between builtin arguments (late leaves); both orders must agree
+				if not v and Lifter.csLate and Lifter.csMaybe then -- v16k fix_k (CS v8): only with a candidate leaf
+					table.clear(Lifter.csLateLeaves) -- v16k fix_k (CS v5)
+					Lifter.csLateMode = true
+					local ol2 = stmtOrder(stmts[n])
+					Lifter.csLateMode = nil
+					-- v16k fix_k (CS v5): only inversions of moved leaves against calls
+					if next(Lifter.csLateLeaves) ~= nil then
+						v, vo = Lifter.findLateViolation(ol2)
+						table.clear(Lifter.csLateLeaves)
+					end
+				end
 				if v then
+					if batch then
+						table.insert(late, { v, vo })
+						found, lateStop = true, true
+						break
+					end
 					found, fv, fvo = true, v, vo
 					break
 				end
@@ -878,13 +1126,31 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			return nil, orderFailure(fv, fvo), record()
 		end
 		local list = {}
+		Lifter.csMaybe = nil -- v16k fix_k (CS v8)
 		for _, e in extra do
 			evalOrder(e, list)
 		end
 		local v, vo = findOrderViolation(list)
+		if not v and Lifter.csLate and Lifter.csMaybe then -- v16k fix_k (CS): the second order check (see check above)
+			table.clear(Lifter.csLateLeaves) -- v16k fix_k (CS v5)
+			Lifter.csLateMode = true
+			local list2 = {}
+			for _, e in extra do
+				evalOrder(e, list2)
+			end
+			Lifter.csLateMode = nil
+			if next(Lifter.csLateLeaves) ~= nil then -- v16k fix_k (CS v5): see check above
+				v, vo = Lifter.findLateViolation(list2)
+				table.clear(Lifter.csLateLeaves)
+			end
+		end
 		if v then
 			if batch then -- v16k fix_close
-				return nil, lateInfo(findOrderViolations(list))
+				local violations = findOrderViolations(list)
+				if #violations == 0 then
+					table.insert(violations, { v, vo })
+				end
+				return nil, lateInfo(violations)
 			end
 			return nil, orderFailure(v, vo), record()
 		end
@@ -1023,6 +1289,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 	REF_CAPTURED = nil
 	CLOSURE_WRITTEN = nil -- v16k fix_k (AK)
+	Lifter.csLate = nil -- v16k fix_k (CS)
 	CUR_BLOCK = nil
 	return blocks
 end

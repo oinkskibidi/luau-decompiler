@@ -1,0 +1,92 @@
+# k55 test suites
+
+These tests track the k55 development snapshot (`071df2f4`), not a claim that the stable, WIP or development build passes them. `SUITE_PROVENANCE.tsv` has one row per supplied section. Hashes identify the entire original file before splitting, annotation and comment cleanup. `base` means a frozen input; a blank merge/step marks the separate backlog. The two existing hand suites (42 and 22 cases) are unchanged and not duplicated here.
+
+| File under `tests/` | Cases | Use |
+|---|---:|---|
+| `regress.luau` | 1,884 | Ordinary behavior suite with mode and option directives |
+| `style.luau` | 100 | Normal readability and behavior |
+| `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
+| `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
+| `regress_r19n2.luau` | 36 | Separate exposure test; see below |
+| `open_bugs.luau` | 216 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
+| `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
+
+The counts above track the imported sections. Six of the original 222 ledger
+cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
+The live `regress.luau` also retains
+the two DP cases added on main after the snapshot.
+
+For each new fix, add a new file under `tests/regress.d/`, for example
+`0094-two-result-local-limit.luau`. Start each case with `--== NAME`.
+Names must be unique across the two hand suites, `regress.luau` and all
+new files because they identify failures. `tests/suite_files.py` reads the
+hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
+order. Existing cases stay in place. Frozen snapshots do not read live files.
+
+## Running the extra gates
+
+From the repository root, using the same Python environment as the other tests:
+
+```sh
+BUILD=builds/LuauDecompiler_v16k_wip.luau
+python tests/modules/harness_ck.py harness "$BUILD" tests/modules/regress_modules.luau normal forced roblox
+python tests/style_dispatch.py "$BUILD" tests/style_forced.luau
+```
+
+The gate registers `modules` and `style_forced` on live suites. Frozen inputs only opt in if the corresponding file exists. Each runner must exit successfully, print its summaries and `# COMPLETE`, and pass the gate's failure checks. `--only` runs parts for later summarization; by itself it is not a verdict.
+
+Do not concatenate module tests into the ordinary suite. The wrapper compiles fixtures at O1g1, creates a fresh module cache and environment for each original and recompiled program, and runs `_init` before the main chunk. The single `regress_modules.modules/` directory combines the three source folders; four repeated files were byte-identical. All 22 O1g1 original traces matched the separate source environments. The wrapper supports the repository harness, not the historical standalone cross-optimization tool.
+
+## Per-case comments
+
+Place these in leading single-line comments below a `--== NAME` header,
+before any code or block comment:
+
+```luau
+--@ modes: normal roblox
+--@ opts: vectorCtor="self.create", deinline=false
+```
+
+Both are optional and independently applicable. Modes are whitespace-separated `normal`, `forced`, `roblox`. Each omitted case/mode contributes one `skipped` to the harness summary, outside the pass denominator. Styles use their runner's mode and still honor `--@ configs:`. A constructor must be a double-quoted ASCII identifier or dotted path; `deinline` accepts only `true` or `false`. No other options, expressions, escapes or duplicate keys are accepted. Options are passed as data, not evaluated. The Roblox plain comparison uses the same options, including when no normal pass was requested.
+
+- R075_RR1O_01–02: custom constructor; 03–07: disable de-inlining.
+- R077/R100 spilled-frame cases: 16 forced only. R092: 19 normal/Roblox only.
+- `fbcount_r2` and `same_output_r1` filter by their selected mode. `equiv_r2` treats strict as a normal-output variant; forced encoded comparisons require both forced and Roblox. `robust_r2` keeps ordinary malformed-input checks for undirected tests, uses forced dispatch for forced-only plain cases and omits disallowed encoded/plain test variants. `seeds_r1` takes generator seed numbers rather than suite files; no change required.
+
+## Held guards (ungated)
+
+`tests/held_guards.luau` preserves 32 cases from after the k55 snapshot:
+five RV_AOD register-pressure cases (k62), twelve large control-flow cases
+G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
+[`HELD_GUARDS.tsv`](HELD_GUARDS.tsv) maps each case to its step, merge,
+producer filename and SHA-256 of the entire original producer file.
+
+Like `open_bugs.luau`, this file runs only on request. It adds no gate
+exceptions. The `held-guards` artifact from the [k55 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50614168325)
+records failures for a subset of the cases, not all 32.
+
+```sh
+python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/held_guards.luau normal forced roblox
+```
+
+## Separate R19N2 checks
+
+These 36 programs need different **builds**, not just options. Run the unmodified build in forced mode:
+
+```sh
+python tests/harness_r3.py "$BUILD" tests/regress_r19n2.luau forced
+```
+
+For the historical normal/Roblox exposure test only, use a disposable build copy in which the **single** retry assignment `retry.tailExitRecovery, retry.valueTailStaging = true, true` is changed to `retry.tailExitRecovery, retry.valueTailStaging = true, false`. This disables value-tail staging to exercise the structuring fallback. Do not use the copy as a release build or silently substitute an unmodified build if the anchor differs.
+
+```sh
+python tests/harness_r3.py "$INJECTED_BUILD" tests/regress_r19n2.luau normal roblox
+```
+
+## Pending styles and original-only validation
+
+S020_SR1_17 has an archived replacement. For S015_SR1_02, four S018 cases and S021_SY04, `__new_proposed` reproduces observed k54 text on the affected configurations only. These six proposals are not approved archival expectations; their provenance identifies the source program, not the proposed directive text.
+
+All 2,288 supplied sections parsed, compiled at O0–2 × g0–2 (20,592 compiles) and completed the original O1g1 run under the five-second CPU limit. There were no compile errors or timeouts. Nine original error traces are retained: R064m/R064p deliberately exercise a throwing discarded argument or invalid key; three R100 iterator cases deliberately fail on the third step after environment changes. R035 (mixed-type sort), R041 and S003 (empty arguments), and R110 (number/table multiplication) were not explicitly marked intentional. These traces are inputs to the differential oracle, not suite pass results. All 13 supporting module files also compiled at every configuration.

@@ -429,9 +429,23 @@ local function hoistDefs(p)
 	end
 	local DI, DW, DPC, DMN, DMX = {}, {}, {}, {}, {}
 	local n = 0
+	-- v16k perf_c1 (CB): a lazily analyzed function gives each definition's min / max use pc without its use list
+	local run = p.duLazy
+	if run and run.insns ~= insns then
+		run = nil
+	end
 	for idx, i in insns do
 		for _, w in i.writes do
-			local uses = i.defUses[w]
+			local uses = nil
+			if run then
+				local mn, mx = run.span(i, w)
+				if mn ~= nil then
+					n += 1
+					DI[n], DW[n], DPC[n], DMN[n], DMX[n] = idx, w, i.pc, mn, mx
+				end
+			else
+				uses = i.defUses[w]
+			end
 			if uses and #uses > 0 then
 				local mn, mx = uses[1], uses[1]
 				for k = 2, #uses do
@@ -955,33 +969,76 @@ function Structurer:range(s, e, ctx)
 	return out
 end
 
+-- An inlined short-circuit operand can contain its own diamonds before the final test.
+-- Only move a forward, single-entry region whose paths all reach that test (issue 86).
+function Structurer:conditionPrefix(ch, ft, tail)
+	local pc = ft
+	while pc <= tail.start do
+		local b = self.p.blockAt[pc]
+		if not b or #b.succ == 0 then
+			return false
+		end
+		for _, pred in b.preds do
+			if pc == ft then
+				if not ch.inChain[pred.start] then
+					return false
+				end
+			elseif pred.start < ft or pred.start >= pc then
+				return false
+			end
+		end
+		if b ~= tail then
+			for _, dest in b.succ do
+				if dest.start <= pc or dest.start > tail.start then
+					return false
+				end
+			end
+		end
+		for _, i in b.insns do
+			if i.deinlined or i.capRefs or i.capVals or i.op == OP.CLOSEUPVALS or i.op == OP.NEWCLOSURE
+				or i.op == OP.DUPCLOSURE or i.op == OP.CAPTURE then
+				return false
+			end
+		end
+		pc = b.endPc
+	end
+	return pc == tail.endPc
+end
+
 -- v16i: an effectful short-circuit block cannot join a condition-only chain. Instead of duplicating its
 -- shared then/else body, evaluate the condition into a fresh boolean and structure its two exits normally
--- (regress FB001-FB007). Only a single-entry prelude with no escaping register definitions or capture scopes
--- is moved into the first if; its stores/calls and both conditions keep their original order.
+-- (regress FB001-FB007). Keep stores/calls and both conditions in their original order.
 function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	-- v16j: leave unrelated successful conditions alone on the first recovery attempt (regress RF12).
 	if not self.conditionTemps or (self.stageAt and not self.stageAt[s]) then
 		return nil
 	end
 	local tail = self.p.blockAt[ft]
-	if not (tail and tail.cond and #tail.stmts > 0) then
+	local boundary = self.boundaries and self.boundaries[other] and self:blockEndingAt(other)
+	if boundary and ch.inChain and s < ft and ft <= boundary.start and other <= e and boundary.cond
+		and boundary.term.pc == self.boundaries[other] and self:conditionPrefix(ch, ft, boundary) then
+		tail = boundary
+	else
+		boundary = nil
+	end
+	if not (tail and tail.cond and (#tail.stmts > 0 or tail.start > ft)) then
 		return nil
 	end
 	local taken, fall = jumpTarget(tail.term), tail.endPc
 	-- A branch may skip the enclosing else to the region's known continuation (regress FB007).
 	local follows = ctx.followsFor == e and ctx.follows and ctx.follows[taken]
-	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall)
-		or #self:hoistInfo(ft, fall) > 0 then
+	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall) then
 		return nil
 	end
-	local nodes = {}
-	for _, b in ch.nodes do
-		nodes[b.start] = true
+	local hoist = self:hoistInfo(ft, fall)
+	if #hoist > 0 and not boundary then
+		return nil
 	end
-	for _, b in tail.preds do
-		if not nodes[b.start] then
-			return nil
+	if not boundary then
+		for _, b in tail.preds do
+			if not (ch.inChain and ch.inChain[b.start] or b.start == ch.nodes[1].start) then
+				return nil
+			end
 		end
 	end
 	for _, i in tail.insns do
@@ -998,6 +1055,8 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	-- local per staged condition can exceed Luau's 200-local limit in long elseif ladders (regress R058)
 	local r = self.condTemp or self.p.nextTemp()
 	self.condTemp = r
+	local thenB = tail.start > ft and self:range(ft, tail.start, { depth = (ctx.depth or 0) + 1 }) or {}
+	self:appendStmts(thenB, tail.stmts)
 	local branch = table.clone(tail)
 	branch.cond, branch.stmts = Reg(r), {}
 	local rest = {}
@@ -1018,15 +1077,15 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	-- v16j: simplify in value context: constants/comparisons are already booleans, arbitrary values still
 	-- need truth conversion. Never complement ordered comparisons (NaN and metamethods; regress R050-R051).
 	local value = simplify(invert and Un("not", tail.cond) or Un("not", Un("not", tail.cond)), false)
-	local thenB = table.clone(tail.stmts)
 	table.insert(thenB, { t = "assign", targets = { Reg(r) }, values = { value }, pc = tail.term.pc })
 	local skipped = other == taken
 	if invert then
 		skipped = not skipped
 	end
 	local elseB = { { t = "assign", targets = { Reg(r) }, values = { K(skipped, "boolean") }, pc = s } }
+	table.insert(hoist, { r = r, pc = s, name = "cond" })
 	table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = thenB, elseB = elseB, pc = s,
-		s = s, m = fall, hoist = { { r = r, pc = s, name = "cond" } } })
+		s = s, m = fall, hoist = hoist })
 	self:appendStmts(out, rest)
 	return nextPc
 end
@@ -1445,6 +1504,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			return fend
 		end
 	end
+	if ft == e and other > e then
+		self.failedBoundaries = self.failedBoundaries or {}
+		self.failedBoundaries[e] = s
+	end
 	self:unstructured(out, "conditional jump to " .. other, s)
 	return ft
 end
@@ -1452,9 +1515,32 @@ end
 -- v14: a repeat body can jump past the presumed start of the until-condition (cs) into the condition itself;
 -- then cs's statements are conditional, not the end of the body. The condition starts at the furthest such
 -- target (all blocks from there to L were already accepted as condition blocks by the caller's walk).
+-- v16k perf_c1 (CB): index in p.blocks of the first block whose start is >= pc (#p.blocks + 1 if none). buildBlocks
+-- appends the blocks in pc order (ascending starts) and nothing changes p.blocks afterwards, so a scan of the blocks
+-- with start in a range can begin there and stop at the first start past the range: the same blocks in the same order
+-- as a scan of all blocks with that range test (one such scan per loop made repeat-until chains quadratic)
+function Structurer:firstBlockFrom(pc)
+	local blocks = self.p.blocks
+	local lo, hi = 1, #blocks
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		if blocks[mid].start < pc then
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	return lo
+end
+
 function Structurer:untilStart(h, cs, L)
 	local far = nil
-	for _, bb in self.p.blocks do
+	local blocks = self.p.blocks
+	for k = self:firstBlockFrom(h.start), #blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+		local bb = blocks[k]
+		if bb.start >= cs.start then
+			break
+		end
 		if bb.start >= h.start and bb.start < cs.start and bb.term and self.reachable[bb] then
 			local t = jumpTarget(bb.term)
 			if t and t > cs.start and t <= L and (not far or t > far) then
@@ -1492,7 +1578,11 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 		cs = self:untilStart(h, cs, L)
 		local nodes = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= cs.start and bb.start <= L then
 				table.insert(nodes, bb)
 			end
@@ -1528,7 +1618,11 @@ function Structurer:loop(out, h, L, e, ctx)
 	-- into a tail is printed as `if cond then <tail> break end` inside `while true`.
 	if not brk2 then
 		local loopJumps = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= h.start and bb.start <= L and bb.term then
 				local jt = jumpTarget(bb.term)
 				if jt then
@@ -1625,7 +1719,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				cs = self:untilStart(h, cs, L)
 				local nodes = {}
 				local hasExit = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L)
+					local bb = p.blocks[k]
+					if bb.start >= L then
+						break
+					end
 					if bb.start >= cs.start and bb.start < L then
 						table.insert(nodes, bb)
 						if bb.term and jumpTarget(bb.term) == exit then
@@ -1635,7 +1733,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				end
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
 				local bypass = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+					local bb = p.blocks[k]
+					if bb.start >= cs.start then
+						break
+					end
 					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
 						bypass = true
 					end

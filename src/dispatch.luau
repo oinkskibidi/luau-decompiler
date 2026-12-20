@@ -157,7 +157,37 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
+	-- DJ: check shadowing inside the closure, including the root of a box or packed field.
+	-- The wrapper gives captured registers in valRegs fresh names below.
+	local proto = self.chunk.protos[e.proto]
+	local djName = proto and proto.lines and proto.debugname
+	if djName then
+		local roots = {}
+		for n, c in e.caps do
+			local name
+			if c.kind ~= "reg" then
+				name = fctx.upNames[c.i]
+			elseif not seen[c.r] then
+				local v = fctx:lookup(c.r)
+				name = v and v.name
+			end
+			roots[n] = name and string.match(name, "^[^.]+")
+		end
+		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName, true) then
+			djName = nil
+		end
+	end
 	if #valRegs == 0 then
+		-- Limit the extra local to this assignment and leave its target accessible.
+		local djTarget = djName and header and string.match(header, "^([A-Za-z_][A-Za-z0-9_%.]*) = function$")
+		if djTarget and string.match(djTarget, "^[A-Za-z_][A-Za-z0-9_]*") ~= djName and fctx.dispatchLocals
+			and fctx.dispatchLocals + 1 <= 200 then
+			local ind = string.rep("\t", fctx.indent)
+			fctx.indent += 1
+			local inner = baseClosure(self, e, fctx, "local function " .. djName, selfMethod)
+			fctx.indent -= 1
+			return "do\n" .. ind .. "\t" .. inner .. "\n" .. ind .. "\t" .. djTarget .. " = " .. djName .. "\n" .. ind .. "end"
+		end
 		return baseClosure(self, e, fctx, header, selfMethod)
 	end
 	if header and string.find(header, ":", 1, true) then
@@ -184,9 +214,14 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	local selfName = nil
 	fctx:pushScope(true) -- v16k read2: these are wrapper parameters, not caller locals (R2).
 	fctx.indent += 1
+	if djName then
+		-- Reserve the name before allocating capN, capboxN or the packed record.
+		fctx.counts[djName] = (fctx.counts[djName] or 0) + 1
+		table.insert(fctx.scopes[#fctx.scopes].names, djName)
+	end
 	local capRecord = nil
 	if packed then
-		capRecord = fctx:uniqueName("__caps")
+		capRecord = fctx:uniqueName("_caps")
 		fctx:declare(-4, capRecord)
 		table.insert(params, capRecord)
 	end
@@ -194,7 +229,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		-- v16k fix_k (AP): only a closure made in r refers to itself through r; one made elsewhere and moved into r
 		-- (MOVE coalescing) captured r's previous value
 		if r == targetReg and not boxed[r] and (e.dest == nil or e.dest == r) then
-			selfName = fctx:uniqueName("self_fn")
+			selfName = djName or fctx:uniqueName("self_fn")
 			fctx:declare(r, selfName)
 		else
 			local outer = nil
@@ -226,12 +261,14 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
-	local inner = baseClosure(self, e, fctx, nil, selfMethod)
+	local inner = baseClosure(self, e, fctx, djName and ("local function " .. djName) or nil, selfMethod)
 	fctx.indent -= 1
 	fctx:popScope()
 	local ind = string.rep("\t", fctx.indent)
 	local body
-	if selfName then
+	if djName then
+		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. djName
+	elseif selfName then
 		body = ind .. "\tlocal " .. selfName .. "\n" .. ind .. "\t" .. selfName .. " = " .. inner .. "\n" .. ind .. "\treturn " .. selfName
 	else
 		body = ind .. "\treturn " .. inner
@@ -445,6 +482,43 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 		end
 		return open
 	end dispatchRefOpenShared = dispatchRefOpen end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- DW: an open capture can observe the old table without mentioning its register.
+	-- Only cross instructions that cannot call Lua (including metamethods), raise or exit.
+	local function dispatchRefMayRun(cb, cpc, region, user, fillAt)
+		local safe = {}
+		for _, n in { "NOP", "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETUPVAL", "SETUPVAL", "CLOSEUPVALS",
+			"NEWTABLE", "DUPTABLE", "SETLIST", "NEWCLOSURE", "DUPCLOSURE", "CAPTURE", "JUMP", "JUMPBACK", "JUMPX", "JUMPIF",
+			"JUMPIFNOT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "NOT", "AND", "OR", "ANDK", "ORK", "COVERAGE",
+			"FORNLOOP", "GETVARARGS", "PREPVARARGS" } do
+			safe[OP[n]] = true
+		end
+		local function runs(x, from, upto)
+			for _, ii in x.insns do
+				if not ii.dead and (from == nil or ii.pc > from) and (upto == nil or ii.pc <= upto) and not safe[ii.op] then
+					return true
+				end
+			end
+			return false
+		end
+		if runs(cb, cpc, nil) then
+			return true
+		end
+		for x in region do
+			if x ~= cb and x ~= user and runs(x, nil, nil) then
+				return true
+			end
+		end
+		-- A statement's pc is its last defining instruction. The filler itself stays after the creation.
+		local last = nil
+		for k = 1, fillAt - 1 do
+			local pc = user.stmts[k].pc
+			if not pc then
+				return runs(user, nil, nil)
+			end
+			last = math.max(last or pc, pc)
+		end
+		return last ~= nil and runs(user, nil, last)
+	end
 	-- v16k fix_62127 (review R6, AB11): the temporaries split (= splitDispatchCtors) makes in one statement list (all blocks if list
 	-- is nil). AB12 (speed): the pass treats each statement on its own (its temporaries are fresh registers that only that
 	-- statement's rewrite reads, its scratch insertions are deduplicated only on those), so the count of a list is the sum
@@ -674,6 +748,9 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 					-- v16k fix_62127 (bug AB): the filling statement may be a SETLIST-emulation call and need not be the
 					-- block's first statement (dispatchCtorFillAt); the creation goes right before it
 					local fillAt = ok and user and dispatchCtorFillAt(user, R)
+					if fillAt and refOpen and dispatchRefMayRun(b, st.pc or -1, region, user, fillAt) then
+						fillAt = nil
+					end
 					if fillAt and not budget and not canSpill then -- v16k fix_62127 (AB14): no local budget when P spills
 						-- v16k fix_62127 (review R6, AB11): splitDispatchCtors' temporaries reserved exactly (see above)
 						budget = math.min(MAX_DISPATCH_LOCALS, 240 - p.maxstack) - dispatchUsedCount(p) - splitNeed(p)
@@ -1336,7 +1413,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 		if reuseParams then
 			frame, reusedPc = fctx:lookup(0).name, fctx:lookup(1).name
 		else
-			frame = fctx:uniqueName("__regs")
+			frame = fctx:uniqueName("_regs")
 		end
 		fctx:declare(-3, frame)
 		fctx:lookup(-3).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 0's local, already counted.
@@ -1773,7 +1850,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 				error("generic for exceeds the dispatch helper's local-variable limit", 0)
 			end
 			local packedIter = nvars > 100
-			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("__iter")
+			iterHelper = reuseParams and (frame .. ".iter") or fctx:uniqueName("_iter")
 			fctx:declare(-2, iterHelper)
 			fctx:lookup(-2).field = reuseParams or nil -- v16k integ (rev_fix_p R19, 5th resolution; fix_p audit): a frame field there.
 			if not reuseParams then -- v16k fix_p: a frame field adds no local at the parameter limit.
@@ -1845,7 +1922,7 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			end
 		end
 	end
-	local pcVar = reusedPc or fctx:uniqueName("__pc") -- v16k fix_p: reuse copied parameter storage.
+	local pcVar = reusedPc or fctx:uniqueName("_pc") -- v16k fix_p: reuse copied parameter storage.
 	fctx:declare(-1, pcVar)
 	fctx:lookup(-1).field = reusedPc and true or nil -- v16k integ (rev_fix_p R19, 5th resolution): parameter 1's local, already counted.
 	self:line(out, fctx, (reusedPc and "" or "local ") .. pcVar .. " = 0")

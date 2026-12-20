@@ -1,11 +1,14 @@
-"""gate_r1.py BUILD TAG [--fuzz1 S0:N] [--fuzz2 S0:N] [--fuzz3b S0:N] [--fuzz3a2 S0:N] [--chunk N] [--jobs N] [--no-robust] [--fb]
+"""gate_r1.py BUILD TAG [--fuzz1 S0:N] [--fuzz2 S0:N] [--fuzz3b S0:N] [--fuzz3a2 S0:N] [--fuzz4 S0:N] [--chunk N] [--jobs N] [--no-robust] [--fb]
 Full correctness gate, parts run in parallel (correctness only -- never benchmark while this runs):
   suite   harness_r3 BUILD all.luau normal forced roblox       (all.luau rebuilt from hand_r1+hand_r2+regress)
   seeds   seeds_r1 BUILD <38 historical fuzz_r1 seeds> --modes normal,forced
   fuzz1   fuzz_r1 BUILD in chunks, modes normal forced roblox
   fuzz2   fuzz_r2 BUILD in chunks, modes normal forced roblox
+  fuzz4   fuzz_r4 BUILD in chunks, modes normal forced roblox (opt-in)
   robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
   style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
+  style_forced  style_dispatch BUILD style_forced.luau (forced mode)
+  modules  modules/harness_ck harness BUILD modules/regress_modules.luau normal forced roblox
   stress  stress_r1 BUILD --modes normal,roblox (programs near Luau's local / nesting limits)
   fbcount fallback count over all.luau (no new fallbacks) [+ the fuzz1 range with --fb] (normal mode)
   --known FILE  allow exact failure keys with bug references (see docs/TESTING.md)
@@ -16,6 +19,7 @@ program itself fails to run, e.g. a non-terminating generated program); badtests
 import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
 from pathlib import Path
 from failure_keys import differential_key, read_known
+import suite_files
 
 SEEDS = "5 26 62 65 67 74 78 93 96 125 142 147 162 194 200 203 208 226 234 297 300 329 422 425 436 469 486 496 597 " \
         "832 1045 1215 1242 1427 1462 1529 1566 2361".split()
@@ -101,6 +105,11 @@ for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", 
         add(f"{gen}_{a}", cost * size / 100, f"{gen}.py", build, a, size, "normal", "forced", "roblox")
 if (source / "style.luau").exists():
     add("style", 5, "style_r1.py", build, source / "style.luau")
+if not args.frozen or (source / "style_forced.luau").exists():
+    add("style_forced", 3, "style_dispatch.py", build, source / "style_forced.luau")
+if not args.frozen or (source / "modules/regress_modules.luau").exists():
+    add("modules", 8, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
+        "normal", "forced", "roblox")
 add("stress", 670, "stress_r1.py", build, "--modes", "normal,roblox")
 s0, n = seed_range(f1) if args.fb else (0, 0)
 add("fbcount", 550 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
@@ -133,7 +142,7 @@ if not args.summarize:
                 (logdir / (name + suffix)).unlink(missing_ok=True)
 
 build_sha = hashlib.sha256(Path(build).read_bytes()).hexdigest()
-suite_text = "".join((source / f).read_text() for f in ("hand_r1.luau", "hand_r2.luau", "regress.luau"))
+suite_text = suite_files.suite_text(source)
 ncases = len(re.findall(r"^--== ", suite_text, flags=re.M))
 if not args.summarize:
     # Other gates may be reading the live suite.
@@ -145,9 +154,19 @@ if not args.summarize:
 # Different runners can check out identical inputs in different directories.
 normalized = {py: "<python>", build: "<build>",
               str(suite): "suite:" + hashlib.sha256(suite_text.encode()).hexdigest()}
-if "style" in parts:
-    style = source / "style.luau"
-    normalized[str(style)] = "style:" + hashlib.sha256(style.read_bytes()).hexdigest()
+extra_suites = {}
+for name in ("style", "style_forced"):
+    if name in parts:
+        style = source / f"{name}.luau"
+        extra_suites[name] = style
+        normalized[str(style)] = name + ":" + hashlib.sha256(style.read_bytes()).hexdigest()
+if "modules" in parts:
+    modules = source / "modules/regress_modules.luau"
+    extra_suites["modules"] = modules
+    digest = hashlib.sha256(modules.read_bytes())
+    for fixture in sorted(modules.with_suffix(".modules").glob("*.luau")):
+        digest.update(fixture.name.encode() + b"\0" + hashlib.sha256(fixture.read_bytes()).digest())
+    normalized[str(modules)] = "modules:" + digest.hexdigest()
 
 
 def fingerprint(cmd):
@@ -204,7 +223,8 @@ else:
     by_name = {result[0]: result for result in results}
     results = [by_name.get(name, (name, 1, 0, "FAIL missing worker result")) for name in parts]
 summary = [f"# gate_r1 build={os.path.basename(build)} sha256={build_sha} "
-           f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} robust={not no_robust} python={sys.version.split()[0]}"]
+           f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} "
+           f"fuzz4={args.fuzz4} robust={not no_robust} python={sys.version.split()[0]}"]
 ok = True
 badtests = []
 xfail = set()
@@ -212,13 +232,13 @@ completed = set()
 
 
 def failure_key(name, line):
-    if name.startswith(("suite", "fuzz_")):
+    if name == "modules" or name.startswith(("suite", "fuzz_")):
         family = "suite" if name.startswith("suite") else name.rsplit("_", 1)[0]
         return differential_key(family, line)
-    elif name == "style":
+    elif name in ("style", "style_forced"):
         m = re.match(r"FAIL (.+? O\dg\d) ", line)
         if m:
-            return "style " + m[1]
+            return name + " " + m[1]
     elif name == "seeds":
         m = re.match(r"FAIL seed=(\d+) ", line)
         if m:
@@ -243,6 +263,10 @@ def failure_key(name, line):
 def covered(key):
     """Only report XPASS for keys in completed shards and selected seed ranges."""
     family, _, rest = key.partition(" ")
+    if family in extra_cases:
+        if family == "modules":
+            rest = rest.partition(" ")[2]
+        return family in completed and rest.split(" O", 1)[0] in extra_cases[family]
     if family.startswith("fuzz_"):
         m = re.match(r"\[\w+\] (\d+) ", rest)
         if not m:
@@ -287,6 +311,10 @@ def judge(name, rc, dt, text):
             record(failure_key(name, line), line)
     keep = [l for l in text.splitlines() if l.startswith(("SUMMARY", "still failing", "chunks=", "corruptions=", "#  MEM",
                                                            "# MEMWATCH")) or "decompilations use the state machine" in l]
+    if name == "modules" and not all(f"SUMMARY [{mode}]" in text for mode in ("normal", "forced", "roblox")):
+        real.append("modules: missing mode summary")
+    if name == "style_forced" and "SUMMARY " not in text:
+        real.append("style_forced: missing summary")
     if name == "seeds":
         m = re.search(r"^still failing: \[((?:\d+(?:, \d+)*)?)\]$", text, re.M)
         if not m:
@@ -317,6 +345,8 @@ for result in results:
     ok = judge(*result) and ok
 if args.known:
     case_numbers = {case.strip(): i for i, case in enumerate(re.findall(r"^--== (.+)$", suite_text, re.M))}
+    extra_cases = {name: set(re.findall(r"^--== (.+?)\s*$", path.read_text(), re.M))
+                   for name, path in extra_suites.items()}
     xpass = {key for key in known.keys() - xfail if covered(key)}
     summary.append(f"known failures: {len(xfail)} xfail, {len(xpass)} xpass")
     for label, keys in (("XFAIL", xfail), ("XPASS", xpass)):

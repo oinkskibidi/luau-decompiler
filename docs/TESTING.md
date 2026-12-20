@@ -27,11 +27,15 @@ is available). Moving code does not change this check. Use the stricter
 line-sensitive `globals` check only for a line-preserving split.
 
 For a switch proof or an optimization PR, dispatch **Output equivalence**
-(`equiv.yml`) on the candidate branch. `ref` and `new` are paths in that
-checkout, not Git refs. Defaults for the full K55 comparison:
+(`equiv.yml`) on the candidate branch. Each build can be a path in that
+checkout or `REF:PATH` using a branch, tag or commit SHA. For example,
+`-f ref=b4b55c5:builds/LuauDecompiler_v17_wip.luau` pins the reference.
+The plan job resolves both inputs once, records commits and SHA-256 hashes
+in its summary and shares the same files with all shards. Defaults compare
+the candidate checkout with `main`:
 
 ```text
-ref=builds/LuauDecompiler_v16k55.luau
+ref=origin/main:builds/LuauDecompiler_v17_wip.luau
 new=builds/LuauDecompiler_v17_wip.luau
 tests=tests/all.luau
 fuzz=300
@@ -59,8 +63,10 @@ python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau local --jobs 2
 ```
 
 The general form is `python gate_r1.py ../builds/X.luau TAG`. The live gate
-assembles `all.luau` from `hand_r1.luau`, `hand_r2.luau` and `regress.luau`.
-For a standalone tool, create it with `cat hand_r1.luau hand_r2.luau regress.luau > all.luau`.
+assembles `all.luau` from `hand_r1.luau`, `hand_r2.luau`, `regress.luau`
+and `regress.d/*.luau` in filename order. All parts contribute to the gate
+fingerprint. Duplicate case names stop assembly.
+For a standalone tool, create it with `python suite_files.py > all.luau`.
 `--frozen frozen/v16j3_suite` instead assembles `gate_TAG/all.luau` and uses
 that directory's source snapshot for style, leaving the live suite untouched.
 See [the historical v16j command](../builds/BUILDS.md) for all four seed ranges.
@@ -118,7 +124,11 @@ robust basic_arith nonstring 123 # BUG-108
 robust basic_arith flip # BUG-109
 ```
 
-Suite and fuzz keys use the failure kind before the colon, not the diagnostic
+`modules` uses the same key format as `suite`, and `style_forced` uses the
+same format as `style`, with the respective part name as the first word.
+See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
+
+Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
 text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
@@ -155,21 +165,31 @@ workflow. All paths here are relative to the repository root.
 
 Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
-`ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
-runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
-CI dispatch is strict unless `known` is supplied. The `pr` profile uses five groups, eight suite shards, fuzz
+`ci.yml` cancels superseded PR runs. On `main`, the active run finishes
+and only the newest pending run is kept. Automatic runs use v17_wip and
+`tests/known/v17_wip.txt`; manual
+CI dispatch is strict unless `known` is supplied. The full `pr` profile
+uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
-Before the gate, lint checks the workflows, tracked Python, shell syntax,
+Draft PRs use two groups with all eight suite shards, seeds, style and
+fallback counts against the same known file. They skip fuzz, robustness,
+stress and the speed screen. Marking a draft ready for review triggers
+the full PR profile, including the 15-round screen for changed builds.
+Pushes to `main` and manual CI runs retain the full gate without the screen.
+Before the gate, lint checks the workflows, tracked Python, Bash syntax
+and ShellCheck findings in `.github/gate.sh`,
 changed lines, workflow helpers and bundle tests. The bundle job verifies
 the generated file, globals and loading in all nine configurations.
 
 ## CI capacity
 
-The Free plan allows 20 concurrent jobs per account. **Always reserve at
-least three slots for speed jobs.** A PR-profile run uses at most five jobs
-at once, and a full gate uses at most eight. Run at most three PR profiles
-at once, or one full gate plus one PR profile. Count pushes to `main` as
-PR profiles. Postpone additional runs and allow for other repositories.
+The Free plan allows 20 concurrent jobs per account, but in practice only
+about 8-10 jobs run at once. Both capacity tools default to 20 slots;
+we recommend `export CI_SLOTS=10` to plan against observed capacity.
+**Always reserve at least three slots for speed jobs.** A PR profile
+(including pushes to `main`) uses up to five jobs. With ten slots, limit
+a full gate to `max_parallel=7` instead of eight and request seven slots
+from the waiter. Postpone additional runs and allow for other repositories.
 
 From a checkout with authenticated `gh`, run `python tools/ci_jobs.py` to
 see running and queued jobs and estimated free slots. The script only reads
@@ -180,8 +200,9 @@ run; they cannot enforce the account-wide reserve across independent runs.
 
 From the repository root, run `python3 tools/ci_jobs.py` and then
 `python3 tools/ci_wait.py N --timeout 3600` before starting CI. Use the
-maximum simultaneous job count for N: 5 for PRs, 8 for a full gate, up to
-8 for a hunt, or 1 for a reduction. The waiter polls `gh` every 60 seconds
+maximum simultaneous job count for N: 2 for drafts, 5 for ready PRs,
+7–8 for a full gate (7 when `CI_SLOTS=10`), up to 8 for a hunt, or 1
+for a reduction. The waiter polls `gh` every 60 seconds
 until at least N + 3 slots are free. Timeout is in seconds (default 3600);
 zero checks once. A timeout or API error exits nonzero: do not dispatch.
 This is a snapshot, not a reservation; coordinate concurrent launches.
@@ -204,11 +225,14 @@ up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
 
-`fuzz_r4` cycles through six families: compound proxy writes with protected
+Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
-constants and wide vararg calls. Use `--dump SEED` to reproduce the source.
-The CI helper tests run seeds 0–59 on the reference VM at all nine configs.
+constants and wide vararg calls. From 500000 onward the cycle also covers
+nested breaks with captured locals, numeric edge values and fractional loop
+steps, and 195–200 locals with escaping closures. Use `--dump SEED` to
+reproduce the source. The CI helper tests run seeds 0–59 and 500000–500089
+on the reference VM at all nine configs.
 `gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
 
 ## Reducing a failure (`reduce.yml`)
@@ -237,7 +261,24 @@ Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
 default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
-the table in the summary and the text and JSON in the `speed` artifact.
+the table in the summary and the text, JSON and build provenance (`builds.tsv`)
+in the `speed` artifact. The benchmark job has read-only access. A separate
+publish job downloads successful results and writes one row per run in the public
+[speed ledger](https://github.com/oinkskibidi/luau-decompiler/blob/speed-results/SPEED.md)
+and raw output in `runs/<run_id>.txt` on `speed-results`, never on `main`.
+
+For the base and each candidate, use a repository path at the dispatched
+commit or `REF:PATH` to fetch a branch, tag or full commit SHA from `origin`.
+Use slash-separated components beginning with a letter, digit or underscore
+and containing only ASCII letters, digits, underscores, dots and hyphens.
+The summary maps each input to its resolved commit and file SHA-256.
+
+```sh
+gh workflow run speed.yml --ref main \
+  -f base=main:builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates='builds/LuauDecompiler_v16k_wip.luau modsplit:builds/LuauDecompiler_v17_wip.luau'
+```
+
 Equivalent command from `tests/` on the dedicated runner:
 
 ```sh
@@ -270,10 +311,82 @@ head's v17_wip file with that file at the PR base SHA, skipping identical
 hashes or a base without v17_wip. Its 15-round A/A screen never blocks the PR. Use 45 rounds for a
 decision, extending the run if A/A is invalid.
 
+### Diagnosing regressions
+
+Run **Profile decompiler** (`profile.yml`) with `base` and `candidate`
+(default v16j verified and v17_wip). It also runs on PRs changing the profiler
+or its workflow. One job uses the same corpus builder and defaults as the
+speed gate. Check the corpus hash in the summary or `profile` artifact.
+Each pass counts failed decompiles and reports the first failing chunk instead
+of ranking an incomplete sample. A new run on the same ref cancels the previous one.
+
+Six interleaved rounds compare the candidate with the mean of two base VMs.
+Rows rank median paired changes as a percentage of the entire base profile,
+not the individual row. The second column shows copy-minus-base noise.
+Passes use the built-in phase timers; `print+rest` includes parsing and all
+other untimed work. The separate function run wraps column-zero definitions,
+subtracts wrapped children and reports median calls. Unwrapped work stays
+with its caller, and wrapper overhead can distort ranks. A missing function
+counts as zero, so check renames and moved code. Never add the two tables
+together or use instrumented results for a speed decision.
+
+## Scaling
+
+The fixed speed corpus measures overall cost, not growth. Before promotion,
+run **Scaling gate** (`scale.yml`) against current stable, in addition to
+the strict correctness and relative speed gates:
+
+```sh
+gh workflow run scale.yml -f base=builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates=builds/LuauDecompiler_v17_wip.luau -f families=all
+```
+
+Use repository paths or `REF:PATH` for the base and space-separated candidates.
+`families` accepts `all` (four shards), comma-separated names from `FAMILIES`
+in `tests/scale_r3.py`, or `screen` (one measurement job, reduced caps).
+For example, `gh workflow run scale.yml -f families=screen` runs a quick
+check, not a promotion gate. Non-draft PRs changing `src/` also run this
+informational screen against the PR base in `ci.yml`, with a five-minute
+job limit. Changes to the benchmark or its workflow run a full PR comparison
+of the base revision's v17 against the merge build, without publishing.
+This isolates new regressions from existing v17 vs stable differences.
+If both builds have identical hashes, relative timing differences are A/A
+noise, not code changes. Dispatches append the report
+to `SCALING.md` on `speed-results`, including failing comparisons.
+
+Each family doubles its size parameter in O2g0 and O1g2. The base determines
+the last size (target 2–4 seconds, stopping before a projected overshoot or
+at a family cap). Compiler limits can make this much shorter. DU grows the
+backward child list chain of a compiled seed rather than source nesting.
+The five inline seeds are separate series. Each runner uses a separate VM
+in one process, warming each build once per size, then alternating builds
+for three rounds. At the last size (including screen caps and adaptive
+stops), continue for six more rounds without another warm-up. The first
+three rounds determine when to stop; the minimum across all nine final
+samples determines the reported CPU time and ratios. Collection stays
+outside the timer. Never compare times across jobs.
+
+In the summary and `scaling` artifact, **p** is half the base-2 logarithm of
+the last value divided by the value two doublings earlier (1 linear, 2
+quadratic); **q** is candidate/base CPU at the largest size. Expand the
+ratios for each doubling. JSON includes samples, byte counts and digests.
+`DIFF` reports nonidentical final output, not a correctness verdict.
+CPU p increasing by more than 0.15 with q above 1.05, or q above 1.10
+alone, is a regression. The 1.05 guard limits noise on fast inputs.
+When final output differs, a bytes p increase above 0.15 also fails,
+even on known exceptions. Linear
+families also require CPU and output-byte exponents at most 1.3. Known
+class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
+#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
+regressions. XPASS means the limits now hold. Check both configurations
+before closing the issue and removing
+the exception. Do not promote with a relative regression.
+
 ## Permanent cases
 
-Reduce a failing program, then append an independently runnable section to
-`regress.luau` with a unique name and a comment explaining the bug. Use
+Reduce a failing program, then add a new file under `tests/regress.d/`
+per fix, for example `0094-two-result-local-limit.luau`. Give each
+independently runnable section a unique name and a comment explaining the bug. Use
 deterministic prints or returns to expose the difference. For example:
 
 ```luau
@@ -285,7 +398,7 @@ x = 2
 return read()
 ```
 
-Run `python harness_r3.py BUILD regress.luau normal forced roblox --filter RNNN`.
+Run `python harness_r3.py BUILD regress.d/0094-two-result-local-limit.luau normal forced roblox --filter RNNN`.
 The harness compares printed output, returns and normalized errors in fresh
 VMs for each O0–2 × g0–2 pair. Forced mode uses `forceDispatch`; Roblox mode
 re-encodes opcodes and adds 24 trailing bytes, checking the listing against
@@ -337,4 +450,4 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `bench_r2.py A B 5 TESTS` | Alternating warmed-up A/B timing. Specify TESTS explicitly. |
 | `speed_r1.py BUILD [--reps N]` | Time growing program families and check recompilation. |
 | `scale_r2.py BUILD [kmax]` | Measure scaling on a growing synthetic program. |
-| `tests/prof_r3.py BUILD [--reps N]` (**root**) | Phase and exclusive hotspot profiler. Legacy input: first copy `tests/all.luau` to `tests/all_r13.luau` locally; remove that copy afterwards. |
+| `tests/prof_r3.py BUILD [CANDIDATE] [--reps N]` (**root**) | Phase and exclusive hotspot profiler on the speed corpus; optional `--frozen` and `--fuzz` overrides. |

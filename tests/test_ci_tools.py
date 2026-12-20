@@ -1,17 +1,90 @@
 """Small hosted checks for the manual workflow helpers."""
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 import fuzz_r4
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
+from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
+from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_scaling_final_rounds(self):
+        for screen, initial in ((True, 0.5), (False, 2), (False, 1.5)):
+            with self.subTest(screen=screen, initial=initial):
+                order = []
+
+                def runner(index):
+                    times = iter([0, 0.25, 0.25, 0.25, 0, 0.5, 0.5, 0.5, 0] +
+                                 [initial] * 3 + [1] * 5 + [0.375 + index / 8])
+
+                    def run(bc):
+                        order.append(index)
+                        return next(times), b"output"
+
+                    return Mock(run=run)
+
+                points = series("straight", 2, 0, [runner(0), runner(1)], screen)["points"]
+                self.assertEqual([p["n"] for p in points], [256, 512, 1024])
+                short = [0, 1, 0, 1, 1, 0, 0, 1]
+                self.assertEqual(order, short * 3 + [1, 0, 0, 1] * 3)
+                for i, build in enumerate(points[-1]["builds"]):
+                    self.assertEqual(build["samples"], [initial] * 3 + [1] * 5 + [0.375 + i / 8])
+                    self.assertEqual(build["cpu_ratio"], (0.75, 1)[i])
+
+    def test_scaling_verdict(self):
+        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
+            points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
+                      for base, cpu, size, ref in zip((1, 2, 4), times, sizes, base_sizes)]
+            return verdict(points, 1, FAMILIES[name])[:2]
+
+        self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
+        self.assertEqual(check((1.2, 2.4, 4.8)), ("FAIL", ["time"]))
+        self.assertEqual(check((0.75, 2, 4)), ("PASS", []))
+        self.assertEqual(check((0.75, 2, 4.3)), ("FAIL", ["slope"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn"), ("FAIL", ["bytes-slope", "bytes"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
+        self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
+        self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
+
+    def test_scaling_backward_children(self):
+        for config in ((2, 0), (1, 2)):
+            seed = H.compile_src(FAMILIES["du"].source(128), *config)
+            chunk = Chunk(backward_chain(seed, 128))
+            self.assertEqual(chunk.main, 129)
+            self.assertEqual([p.children for p in chunk.protos], [[]] + [[i] for i in range(129)])
+            for kind, value in chunk.protos[-1].k:
+                if kind == "closure":
+                    self.assertEqual(value, 128)
+
+    def test_suite_assembly(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = ("hand_r1.luau", "hand_r2.luau", "regress.luau")
+            for name in files:
+                (root / name).write_bytes((Path(__file__).parent / name).read_bytes())
+            legacy = b"".join((root / name).read_bytes() for name in files)
+            self.assertEqual(suite_text(root).encode(), legacy)
+            extra = root / "regress.d"
+            extra.mkdir()
+            self.assertEqual(suite_text(root).encode(), legacy)
+            (extra / "002.luau").write_text("--== second_extra\nreturn 2\n")
+            (extra / "001.luau").write_text("--== first_extra\nreturn 1")
+            suffix = "--== first_extra\nreturn 1\n--== second_extra\nreturn 2\n"
+            self.assertEqual(suite_text(root), legacy.decode() + suffix)
+            self.assertEqual(suite_text(root, regress_only=True), (root / files[-1]).read_text() + suffix)
+            (extra / "003.luau").write_text("--== basic_arith  \nreturn 3\n")
+            with self.assertRaisesRegex(ValueError, "basic_arith.*hand_r1.*003"):
+                suite_text(root)
+
     def test_r4_reference(self):
-        seeds = range(10 * len(fuzz_r4.FAMILIES))
+        start = fuzz_r4.EXTENDED_START
+        seeds = [*range(60), *range(start, start + 10 * len(fuzz_r4.FAMILIES))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r4", seed)
             self.assertEqual(src, fuzz_r4.gen(seed))
@@ -22,6 +95,25 @@ class WorkflowTools(unittest.TestCase):
                     self.assertIn("\n=> RET ", trace)
                     self.assertFalse(trace.startswith("\n=>"), trace)
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
+    def test_r4_detects_wrong_addition(self):
+        build = Path("builds/LuauDecompiler_v17_wip.luau")
+        changed = Path(".scratch/r4-wrong-addition.luau")
+        changed.parent.mkdir(exist_ok=True)
+        text = build.read_text()
+        for op in ("ADD", "ADDK"):
+            text = text.replace(f'[OP.{op}] = "+"', f'[OP.{op}] = "-"', 1)
+        changed.write_text(text)
+        original = H.Decompiler(build)
+        control = H.Decompiler(changed)
+        for seed in (500001, 500002, 500003):
+            src = fuzz_r4.gen(seed)
+            with self.subTest(seed=seed):
+                status, detail, _ = H.check(original, src, 0, 2)
+                self.assertEqual(status, "pass", detail)
+                status, detail, _ = H.check(control, src, 0, 2)
+                self.assertEqual(status, "mismatch", detail)
+                print(f"fuzz_r4 {seed} {fuzz_r4.family_for(seed).__name__} O0g2: pass -> {status}")
 
     def test_hunt_ranges_and_findings(self):
         groups = partition("5000:5", 2)
