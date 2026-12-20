@@ -37,7 +37,10 @@ jobs:
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
           set -o pipefail
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
+          git fetch --depth 1 origin a7f10a27d787430e57b468ed9d607875825f2ae5
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
+          python tests/suite_files.py > tests/all.luau
+          python tests/compare_shared.py | tee profile.txt
           {
             echo '```text'
             cat profile.txt
