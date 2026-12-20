@@ -17042,3 +17042,42 @@ local v7, v8 = m3((select('#', m3(v6))))
 local t56 = {[3] = -3, k2 = h2(3), nil, v7}
 log(#t56, t56.k1, t56[2])
 print(table.concat(Lg, '\n'))
+
+--== DJ_named_local_and_anonymous_control
+-- Dispatch assigned anonymous closures to registers, losing the original
+-- function name at g1/g2. An anonymous initializer must stay anonymous.
+local function hello()
+	return debug.info(1, "n")
+end
+local f = function() return 3 end
+print(debug.info(hello, "n"), hello(), debug.info(f, "n"), f())
+
+--== DJ_recursive_value_capture
+-- The wrapper must name the function it returns, including recursive calls.
+local function fact(n)
+	if n <= 1 then return 1 end
+	return n * fact(n - 1)
+end
+print(debug.info(fact, "n"), fact(5))
+
+--== DJ_reassigned_self
+-- A reference capture must still see a later assignment, not the named local.
+local function step(n)
+	if n == 0 then return 1 end
+	return step(n - 1)
+end
+local saved = step
+print(debug.info(saved, "n"), saved(1))
+step = function() return 2 end
+print(saved(1), debug.info(step, "n"))
+
+--== DJ_capture_parameter_collision
+-- A generated wrapper parameter called cap1 would hide the captured value.
+local function make(k)
+	local function cap1(x)
+		return k + x
+	end
+	return cap1
+end
+local add = make(3)
+print(debug.info(add, "n"), add(4))
