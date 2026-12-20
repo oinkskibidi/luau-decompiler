@@ -13,8 +13,23 @@ Each file is a standalone Luau module. Status here refers to the exact bytes bel
 ## Promotion checklist
 
 - Full strict correctness gate passes without exceptions.
-- Relative speed gate against current stable; optimize if slower.
-- [Scaling gate](../docs/TESTING.md#scaling): no family regresses vs current stable.
+- Relative speed gate against current stable, on the speed corpus.
+- [Scaling gate](../docs/TESTING.md#scaling) against current stable.
+
+Correctness is the hard requirement. Speed and scaling are weighed against what a build fixes,
+because the priority order is behaviour, then readability, then speed:
+
+- **Speed.** A build that fixes real behaviour or readability bugs may be promoted even if it is
+  somewhat slower than stable on the speed corpus. Any slowdown is stated in its build entry with an
+  open performance issue to win it back. A slowdown with nothing to show for it is a regression to
+  fix before promotion.
+- **Scaling.** Constant-factor differences on a scaling family are judged like speed. Worse
+  *growth* than stable (for example linear becoming quadratic) blocks promotion, unless the family
+  is an unusual input shape, the gap is small at realistic sizes, and an open issue tracks it. Such
+  a build entry lists each exception.
+- The lead orchestrator makes and records these calls in the build entry. A known wrong-value bug
+  doesn't count as fixed just because the gate passes, so the open behaviour bugs are reviewed
+  before every promotion.
 
 ## v16j · Full gate PASS, 2026-11-02
 

@@ -409,7 +409,10 @@ class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
 #41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
-the exception. Do not promote with a relative regression.
+the exception. A relative regression doesn't block promotion automatically. The lead weighs it
+against what the build fixes (see the [promotion checklist](../builds/BUILDS.md#promotion-checklist)).
+Worse growth class than stable blocks promotion unless the build entry lists it as an exception
+with an open issue.
 
 ## Permanent cases
 
