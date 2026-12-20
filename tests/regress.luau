@@ -83551,6 +83551,45 @@ for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFort
 	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
 end
 
+--== DJ_named_local_and_anonymous_control
+-- Dispatch assigned anonymous closures to registers, losing the original
+-- function name at g1/g2. An anonymous initializer must stay anonymous.
+local function hello()
+	return debug.info(1, "n")
+end
+local f = function() return 3 end
+print(debug.info(hello, "n"), hello(), debug.info(f, "n"), f())
+
+--== DJ_recursive_value_capture
+-- The wrapper must name the function it returns, including recursive calls.
+local function fact(n)
+	if n <= 1 then return 1 end
+	return n * fact(n - 1)
+end
+print(debug.info(fact, "n"), fact(5))
+
+--== DJ_reassigned_self
+-- A reference capture must still see a later assignment, not the named local.
+local function step(n)
+	if n == 0 then return 1 end
+	return step(n - 1)
+end
+local saved = step
+print(debug.info(saved, "n"), saved(1))
+step = function() return 2 end
+print(saved(1), debug.info(step, "n"))
+
+--== DJ_capture_parameter_collision
+-- A generated wrapper parameter called cap1 would hide the captured value.
+local function make(k)
+	local function cap1(x)
+		return k + x
+	end
+	return cap1
+end
+local add = make(3)
+print(debug.info(add, "n"), add(4))
+
 --== DK_repeated_constructor_key
 -- O0 uses a register key. Extracting the second function into a renamed local loses its debug name.
 -- A plain local is the control throughout: stripped code and pre-DJ dispatch lack names even for that local.
