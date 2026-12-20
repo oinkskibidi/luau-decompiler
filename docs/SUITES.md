@@ -25,6 +25,19 @@ new files because they identify failures. `tests/suite_files.py` reads the
 hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
 order. Existing cases stay in place. Frozen snapshots do not read live files.
 
+## Non-gating behaviour triage
+
+Dispatch `equiv.yml` with `triage=true`, `new=builds/LuauDecompiler_v17_wip.luau`
+and `tests=tests/open_bugs.luau` or `tests=tests/triage/issues.luau` (#68 and #69).
+This replaces equivalence checking with two fixed shards. Read both `triage-*`
+artifacts through `# TRIAGE COMPLETE`: success means the run finished, not that
+all cases passed. `CASE` names with no `FAIL` passed the applicable checks;
+`badtest` indicates an unusable original, not a decompiler failure. Readability,
+scaling and module fixtures are reported as `not-applicable`. In addition to
+the same-config harness, selected ledger families in `tests/triage_cases.py`
+compare across optimization levels at fixed debug level, accepting either
+complete original trace.
+
 ## Running the extra gates
 
 From the repository root, using the same Python environment as the other tests:
