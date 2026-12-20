@@ -2857,6 +2857,7 @@ local function hasVararg(x, seen)
 	end
 	return false
 end
+Lifter.hasVararg = hasVararg -- v16k integ (#56 CX x kH): for code outside kH block H2 (CX's iife branch in Printer:expr, block H7)
 -- a statement produced while a table constructor is still being filled (inlined call inside the constructor)
 -- can stay inside the constructor (see fix_ctor_inline_stmt.py) when nothing can be reordered
 function Lifter:tryCtorBuffer(s, must, cinfo)
@@ -4129,8 +4130,9 @@ function Lifter:lift1(i)
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
 			end
+			-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
 			-- Keyed items never change the positional count cached by SETLIST.
-			table.insert(pend.e.items, { k = key, v = v })
+			table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
@@ -4166,10 +4168,40 @@ function Lifter:lift1(i)
 			-- an earlier loop iteration, or one made after this point), this is where that variable is declared:
 			-- without it the printer declares it at the later store, inside the loop / block (a new local there).
 			-- Bind nil instead of printing the unused function body
-			if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
-				self:set(i, A, K(nil, "nil"))
+			-- v16k read1 (U1): skip copies of closures: O2 inlining re-creates the nested functions
+			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
+			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
+			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
+			-- nothing calls (or whose calls were all inlined): print it, its body appears nowhere else (r4b: 311 of
+			-- 315 never-called `local function`s were missing from the output)
+			local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+			local chunk = self.chunk
+			local home = chunk.protoHome
+			if not home then
+				home = {}
+				for id = 0, #chunk.protos do
+					local q = chunk.protos[id]
+					for _, child in q.p do
+						if home[child] == nil or id < home[child] then
+							home[child] = id
+						end
+					end
+					for _, k in q.k do
+						if k.type == "closure" and (home[k.proto] == nil or id < home[k.proto]) then
+							home[k.proto] = id
+						end
+					end
+				end
+				chunk.protoHome = home
 			end
-			return true
+			-- Children are analyzed first. Don't restore a dead definition as a state machine
+			-- when its calls have already been inlined (R112 BZW12).
+			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
+				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
+					self:set(i, A, K(nil, "nil"))
+				end
+				return true
+			end
 		end
 		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
 		local caps = {}
@@ -4364,7 +4396,9 @@ function Lifter:lift1(i)
 	elseif op == OP.LENGTH then
 		self:set(i, A, Un("#", self:get(B)))
 	elseif op == OP.NEWTABLE then
-		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut })
+		-- v16k read2 BT: original def-use links distinguish complete literals from split prefixes (R24).
+		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut,
+			ntProto = p.id, ntPc = i.pc, ntReg = A })
 	elseif op == OP.DUPTABLE then
 		local tk = p.k[i.d]
 		local items = {}
@@ -4404,10 +4438,10 @@ function Lifter:lift1(i)
 			for n, v in vals do
 				local index = i.aux + n - 1
 				if index == arrayCount + 1 then
-					table.insert(tbl.items, { v = v, positional = true })
+					table.insert(tbl.items, { v = v, positional = true, storePc = i.pc })
 					arrayCount += 1
 				else
-					table.insert(tbl.items, { k = K(index, "number"), v = v })
+					table.insert(tbl.items, { k = K(index, "number"), v = v, storePc = i.pc })
 				end
 				summarize(v, pend.sum, self.known)
 			end
@@ -9302,6 +9336,32 @@ function Structurer:copied(x, from)
 	end
 end
 
+-- v16k fix_gij: the span [start, exit) of a loop range / Structurer:loop prints, by its natural exit (bug CN)
+function Structurer:loopSpanAt(exit, start)
+	self.loopSpan = self.loopSpan or {}
+	self.loopSpan[exit] = start
+end
+
+-- v16k fix_gij: a copy of the exit block at x printed where a loop over [from, to) continues also prints every reachable
+-- edge into x whose jump lies in [from, to): Luau threads the loop's exits -- FORNPREP's zero-trip skip, the body's
+-- breaks, a while / repeat condition's exit -- past the jump-only block after the loop straight to x, and the printed
+-- loop leads each of them to the end of the loop statement, i.e. to this copy. Unregistered, they kept routedSkip(x)
+-- false, so x was also printed in sequence and another path (an else arm's `continue`) fell into it (R4A_NEW19 = bug
+-- CN, family AJ)
+function Structurer:copiedSpan(x, from, to)
+	local xb = self.p.blockAt[x]
+	if not xb then
+		return
+	end
+	local edges = {}
+	for _, pb in xb.preds do
+		if pb.term and pb.term.pc >= from and pb.term.pc < to and self.reachable[pb] then
+			table.insert(edges, pb)
+		end
+	end
+	self:copied(x, edges)
+end
+
 -- v16k fix_gij: Structurer:range would print nothing in [from, to): every block there is dead or routed through
 function Structurer:allSkipped(from, to)
 	for _, b in self.p.blocks do
@@ -9854,17 +9914,23 @@ end
 -- on replaces a jump to a RETURN by a copy of it; the block the layout assumes (a for body's start, the loop's natural
 -- exit) can then be dead while control really goes to t. Emit what an explicit jump at `at` (a dead position) to t
 -- means in this region, as the JUMP case of Structurer:range does; returns the pc where the range continues.
-function Structurer:jumpTo(out, t, at, e, ctx)
+function Structurer:jumpTo(out, t, at, e, ctx, regFrom, regTo)
 	local bseq = self:breakSeq(t, ctx)
 	if bseq then
 		self:appendStmts(out, bseq)
 		return at
-	elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and t > e) then
+	elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and (t > e or (t == e and at < e and not self:allUnreachable(at, e)
+		and not self:allSkipped(at, e)))) then
+		-- v16k fix_gij: the latch case as in Structurer:range's JUMP case
 		if not (t == e and self:allUnreachable(at, e)) then
 			table.insert(out, { t = "continue", pc = at })
 		end
 		return at
 	elseif t == e or (t > e and ctx.follows and ctx.follows[t] and self:allUnreachable(at, e)) then
+		-- v16k fix_gij: falling to the region end is only that when range prints nothing in between (bug CN; loud check)
+		if t == e and at < e and not self:allUnreachable(at, e) and not self:allSkipped(at, e) then
+			self:unstructured(out, "jump to the region end over printed code", at)
+		end
 		return at
 	elseif t >= at and t < e and self:allUnreachable(at, t) then
 		return t
@@ -9872,6 +9938,10 @@ function Structurer:jumpTo(out, t, at, e, ctx)
 	local exitStmts = not (t >= at and t < e) and self:exitBlockStmts(t)
 	if exitStmts then
 		self:appendStmts(out, table.clone(exitStmts))
+		-- v16k fix_gij: the caller's loop exits that Luau threaded to t are printed by this copy (bug CN)
+		if regFrom then
+			self:copiedSpan(t, regFrom, regTo or at)
+		end
 	else
 		self:unstructured(out, "unexpected jump to pc " .. t, at)
 	end
@@ -10011,6 +10081,7 @@ function Structurer:range(s, e, ctx)
 				end
 			end
 			local exit = loopPc + 1
+			self:loopSpanAt(exit, term.pc) -- v16k fix_gij: bug CN
 			local brk2 = skipTo ~= exit and skipTo or nil
 			-- v16k fix_s22: a jump past the code after the loop (inlined `return`; regress S22_*)
 			local fl = nil
@@ -10028,20 +10099,22 @@ function Structurer:range(s, e, ctx)
 			-- and the breaks to skipTo, e.g. the enclosing loop's exit: that edge is the loop's real exit (R4A_I1 = bug I)
 			local xb = p.blockAt[exit]
 			if not fl and brk2 and not (xb and (self.reachable[xb] or (self.forceVisit and self.forceVisit[exit]))) then
-				pc = self:jumpTo(out, skipTo, exit, e, ctx)
+				pc = self:jumpTo(out, skipTo, exit, e, ctx, term.pc, exit) -- v16k fix_gij: + bug CN's registration
 			end
 			pc = self:continueAt(pc, e) -- v16k fix_gij: the loop's exit is entered
 		elseif op == OP.FORGPREP or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT then
 			local loopPc = jumpTarget(term)
 			local li = p.code[loopPc]
 			local exit = loopPc + li.size
+			self:loopSpanAt(exit, term.pc) -- v16k fix_gij: bug CN
 			local fl = self:skippedTail(b, term.pc + 1, exit, e, ctx) -- v16k fix_s22 (regress S22_*)
 			local body = self:range(term.pc + 1, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 })
 			-- v16k fix_gij: a body that only jumps (`break`) makes Luau thread FORGLOOP's continue edge to where that jump
 			-- leads; the body start is then dead and the body printed empty, i.e. the loop ran on (R4A_G1/G2 = bug G)
 			local back = jumpTarget(li)
 			if back ~= term.pc + 1 and back > loopPc and #body == 0 and self:allUnreachable(term.pc + 1, loopPc) then
-				self:jumpTo(body, back, loopPc, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 })
+				-- v16k fix_gij: term.pc, exit = the loop's span: a copy jumpTo prints also prints FORGLOOP's threaded edge (bug CN)
+				self:jumpTo(body, back, loopPc, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 }, term.pc, exit)
 			end
 			flattenGuardRuns(body)
 			local regs = {}
@@ -10063,13 +10136,22 @@ function Structurer:range(s, e, ctx)
 			if bseq then
 				bseq[#bseq].pc = term.pc
 				self:appendStmts(out, bseq)
-			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and t > e) then
+			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and (t > e or (t == e and b.endPc < e
+				and not self:allUnreachable(b.endPc, e) and not self:allSkipped(b.endPc, e)))) then
+				-- v16k fix_gij: ... also a jump to the while loop's latch when the region ends there but range still prints
+				-- code in between: it skips that code, i.e. `continue` (it fell into the next printed statement -- the
+				-- merge's `return` -- at O1: R4A-style LATCH cases, found by the loud check below; pre-existing on k5)
 				if not (b.endPc >= e and t == e) then
 					table.insert(out, { t = "continue", pc = term.pc })
 				end
 			elseif t == e or (t > e and ctx.follows and ctx.follows[t] and (b.endPc >= e or self:allUnreachable(b.endPc, e))) then
 				-- falls to the end of the region (or jumps exactly where the region's end leads; v15: also when only
 				-- dead code -- e.g. an inlined function's implicit `return nil` -- lies in between, regress R037)
+				-- v16k fix_gij: ... only when range prints nothing in between: a block it still prints would run on this path
+				-- (R4A_NEW19 = bug CN: an else arm's `continue` fell into a copied RETURN tail). A loud check: report it
+				if t == e and b.endPc < e and not self:allUnreachable(b.endPc, e) and not self:allSkipped(b.endPc, e) then
+					self:unstructured(out, "jump to the region end over printed code", term.pc)
+				end
 			elseif t > term.pc and t < e and (self:allUnreachable(b.endPc, t) or self:allSkipped(b.endPc, t)) then
 				-- jump over dead code left behind by the optimizer (e.g. inlined functions)
 				-- v16k fix_gij: ... or over blocks range skips anyway (Structurer:allSkipped: dead, or routed through / copied
@@ -10088,6 +10170,11 @@ function Structurer:range(s, e, ctx)
 				if exitStmts then
 					self:appendStmts(out, exitStmts)
 					self:copied(t, { b }) -- v16k fix_gij: this edge into t is printed (R4A_NEW6b = bug AJ)
+					-- v16k fix_gij: ... and so are the exits Luau threaded to t of the loop whose natural exit is b (bug CN)
+					local ls = self.loopSpan and self.loopSpan[b.start]
+					if ls then
+						self:copiedSpan(t, ls, b.start)
+					end
 				else
 					self:unstructured(out, "unexpected jump to pc " .. t, term.pc)
 				end
@@ -10547,7 +10634,17 @@ function Structurer:conditionalBody(out, b, e, ctx)
 		if size <= 40 and self.dupBudget >= size then
 			self.dupBudget -= size
 			local copyCtx = { brk = ctx.brk, brk2 = ctx.brk2, cont = ctx.cont, cont2 = ctx.cont2, guards = guards, depth = ctx.depth }
-			local thenB = self:range(ft, e, withGuards(ctx))
+			-- v16k fix_gij: the fall-through may lead past the region (resolved through a jump-only block, e.g. the
+			-- `do break end` of a one-shot repeat jumping to the loop's exit): range(ft, e) is then empty and that path
+			-- fell to the merge; print the jump itself (break / continue / a copy of a small return block, or reported)
+			-- (R4A_NEW21 = bug CU, hunt_r4a's rung)
+			local thenB
+			if ft > e then
+				thenB = {}
+				self:jumpTo(thenB, ft, e, e, withGuards(ctx))
+			else
+				thenB = self:range(ft, e, withGuards(ctx))
+			end
 			local elseB = self:range(ctx.elseStart, ctx.elseEnd, copyCtx)
 			table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = thenB, elseB = elseB, pc = s, s = s, m = e,
 				hoist = self:hoistInfo(s, e) })
@@ -10692,6 +10789,7 @@ function Structurer:loop(out, h, L, e, ctx)
 	local p = self.p
 	local li = p.code[L]
 	local exit = L + li.size
+	self:loopSpanAt(exit, h.start) -- v16k fix_gij: bug CN
 	local hoist = self:hoistInfo(h.start, exit)
 	if COND_JUMPS[li.op] then
 		-- repeat ... until <cond> with a conditional back jump
@@ -10808,7 +10906,7 @@ function Structurer:loop(out, h, L, e, ctx)
 			-- v16k fix_gij: the exits jump past the end of the enclosing region (e.g. to the enclosing loop's exit, over a dead
 			-- RETURN copy of its `break`): emit that jump after the loop (R4A_L1 = bug L)
 			if x > e then
-				self:jumpTo(out, x, exit, e, ctx)
+				self:jumpTo(out, x, exit, e, ctx, h.start, exit) -- v16k fix_gij: + bug CN's registration
 			end
 			return x
 		end
@@ -11614,10 +11712,23 @@ local function singleResultPath(e)
 end
 
 function Printer.new(chunk, options)
+	-- v16k read2 BT: GETIMPORT is emitted only with O1+; its presence proves table prediction is available.
+	local tableHints = false
+	for _, p in chunk.protos do
+		for _, ins in p.code do
+			if ins.op == OP.GETIMPORT then
+				tableHints = true
+				break
+			end
+		end
+		if tableHints then
+			break
+		end
+	end
 	-- v16k fix_wx: share fix_f's trust ledger; resolve result boundaries after all functions have printed.
 	-- v16k fix-f: fixfVars = declarations with a typed initializer (index = marker id), fixfSites = `k + e` / `k * e`
 	return setmetatable({ chunk = chunk, options = options, globals = {}, errors = 0,
-		fixfLibUnsafe = {}, singleResultSites = {}, fixfVars = {}, fixfSites = {} }, Printer)
+		fixfLibUnsafe = {}, singleResultSites = {}, fixfVars = {}, fixfSites = {}, tableHints = tableHints }, Printer)
 end
 
 -- v16k fix_wx: fix_f's library escape rule, shared by type and arity decisions; dynamic code defeats the proof.
@@ -11890,7 +12001,7 @@ function Printer:seedConstructors(stmts, p)
 		if not (tv and tv.ntB and tv.ntB > 0) then
 			continue
 		end
-		tv.seedKey = nil
+		tv.seedKey, tv.seedOp = nil, nil
 		local hasKey = false
 		for _, it in tv.items do
 			hasKey = hasKey or (not it.positional and Printer.scalarCtorKey(it.k))
@@ -11909,6 +12020,8 @@ function Printer:seedConstructors(stmts, p)
 				if tg and tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r
 					and Printer.scalarCtorKey(tg.key) and not MENTIONS_REG(x.values, r) then
 					tv.seedKey = K(tg.key.v, tg.key.kind)
+					-- v16k read2 BT: optimized source stores distinguish a prediction hint from an O0 literal.
+					tv.seedOp = p.code[x.pc] and p.code[x.pc].op
 				end
 				break
 			end
@@ -12199,38 +12312,113 @@ function Printer:expr(e, fctx, ctxPrec)
 				end
 			end
 		end
+		-- v16k read2 BT: explicit list entries retain sequential numeric allocation at O0 too.
+		-- Convert only the complete known array prefix, preserving each value's evaluation position.
+		-- v16k read2 R29: numeric input-pinning forms stand down together for a target-following chunk.
+		if e.ntAux and e.ntAux > 0 and not self.chunk.btTargetOnly then
+			local nextIndex, complete = 1, true
+			for _, it in items do
+				if it.positional then
+					complete = false
+					break
+				elseif it.k and it.k.t == "k" and it.k.kind == "number" then
+					if it.k.v ~= nextIndex then
+						complete = false
+						break
+					end
+					nextIndex += 1
+				end
+			end
+			if complete and nextIndex - 1 == e.ntAux then
+				self.chunk.btPinned, self.chunk.buAnchored = true, true
+				items = table.clone(items)
+				for n, it in items do
+					if it.k and it.k.t == "k" and it.k.kind == "number" then
+						items[n] = { v = it.v, positional = true, fixedResult = true }
+					end
+				end
+			end
+		end
 		-- v11: a NEWTABLE whose positional entries were split off (cut by a basic block, dispatch fallback, ...)
 		-- keeps its original array-part size via trailing nil entries; the split-off stores write absolute
 		-- indices afterwards, so contents are unchanged but #t with holes matches (regress R010 forced)
 		local pad = 0
 		-- v12: integer constant keys interact with the compiler's array prediction (O-level dependent) and a padded
 		-- positional nil could overwrite them: no padding then (regress R016)
-		local intKeys, seedAt, recordsOnly = false, nil, #e.items > 0
-		for n, it in e.items do
+		local intKeys, seedAt, recordAt, recordsOnly = false, nil, nil, #items > 0
+		local indexCount, predictsArray, indexedStore = 0, #items > 0, false
+		for n, it in items do
 			if not it.positional and not seedAt and Printer.scalarCtorKey(it.k) then
 				seedAt = n
 			end
 			if it.positional or it.k.t ~= "k" or it.k.kind ~= "string" then
 				recordsOnly = false
+			elseif not recordAt then
+				recordAt = n
 			end
 			if not it.positional and it.k and it.k.t == "k" and it.k.kind == "number" then
 				intKeys = true
 			end
+			-- v16k read2 BT: indexSize needs only records and the exact numeric sequence 1..n (R22).
+			if not it.positional and it.k.t == "k" and it.k.kind == "number" and it.k.v == indexCount + 1 then
+				indexCount += 1
+				indexedStore = indexedStore or it.storeOp == OP.SETTABLEN
+			elseif it.positional or not (it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)) then
+				predictsArray = false
+			end
 		end
 		-- v16k read2: NEWTABLE inserts keys sequentially, unlike a prepopulated DUPTABLE (Y).
-		local keepNewTable = e.ntB and e.ntB > 0 and e.ntAux == 0 and recordsOnly
-		local seedKey = seedAt and e.items[seedAt].k or e.seedKey
+		-- v16k read2 BT: later unrepresented stores make this a split prefix, even at O0 (R24).
+		local laterStore = false
+		local origin = e.ntProto and self.chunk.protos[e.ntProto]
+		local allocation = origin and e.ntPc and origin.code[e.ntPc]
+		if predictsArray and indexCount > 0 and allocation then
+			local represented = {}
+			for _, it in e.items do
+				if it.storePc then
+					represented[it.storePc] = true
+				end
+			end
+			-- v16k read2 BT: marked constructor stores omit the table from defUses; inspect the original stores (R24).
+			local pc = e.ntPc + (allocation.size or 1)
+			local ins = origin.code[pc]
+			while ins do
+				if ((ins.op == OP.SETTABLE or ins.op == OP.SETTABLEKS or ins.op == OP.SETTABLEN) and ins.b == e.ntReg)
+					or (ins.op == OP.SETLIST and ins.a == e.ntReg) then
+					if not represented[pc] then
+						laterStore = true
+						break
+					end
+				elseif table.find(ins.writes or EMPTY_LIST, e.ntReg) then
+					break
+				end
+				pc += ins.size or 1
+				ins = origin.code[pc]
+			end
+		end
+		-- v16k read2 BT: only complete O0 literals keep the compiler's natural indexSize quirk (R22/R24).
+		-- v16k read2 R29: BU's input-selected retry must keep its pin even if an overwrite now folds into the prefix.
+		local keepNewTable = e.ntB and e.ntB > 0 and e.ntAux == 0
+			and (recordsOnly or (not self.chunk.btTargetOnly and predictsArray
+				and indexCount > 0 and (indexedStore or laterStore or self.chunk.buOff)))
+		local seedKey = seedAt and items[seedAt].k or e.seedKey
 		-- v16k read2: without a real prefix store or a proven unobserved first-store seed,
 		-- retain the predecessor's empty-literal layout. Reads, captures, branches and
 		-- calls (including dynamic/reassigned callees) cannot use the no-padding path (R12-R15).
 		local legacyPad = #e.items == 0 and not seedKey
 		-- v16k read2: Luau predicts later stores only for an empty printed initializer (AU).
 		-- Keep the metadata for assign's empty-literal replay, but not a nonempty literal.
-		local predHash = #e.items == 0 and (e.predHash or 0) or 0
-		local predArr = #e.items == 0 and (e.predArr or 0) or 0
+		-- v16k read2 BT: only a proven empty local declaration may credit prediction for a seed (R19).
+		-- Keep the observable/unproved legacy path unchanged; reassignment repair is separate CC work.
+		local predHash = legacyPad and (e.predHash or 0) or (e.localPrediction and e.predLocalHash) or 0
+		local predArr = legacyPad and (e.predArr or 0) or (e.localPrediction and e.predLocalArr) or 0
+		-- v16k read2 R29: a target-selected actual local can use prediction instead of a new explicit seed reservation.
+		if self.chunk.btTargetOnly and e.btNaturalInit then
+			predHash, predArr = e.btPredHash or 0, e.btPredArr or 0
+		end
 		if e.ntAux and e.ntAux > 0 and not intKeys then
 			local np, multret = 0, false
-			for _, it in e.items do
+			for _, it in items do
 				if it.positional then
 					np += 1
 					if it.v.multret then
@@ -12250,7 +12438,7 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- v16k read2: intKeys restricts positional nils, not hash padding with a repeated key (R8).
 		if e.ntB and e.ntB > 0 and (seedKey or legacyPad) then
 			local nh = 0
-			for _, it in e.items do
+			for _, it in items do
 				if not it.positional then
 					nh += 1
 				end
@@ -12277,7 +12465,26 @@ function Printer:expr(e, fctx, ctxPrec)
 		if (pad > 0 or hpad > 0) and self.chunk then
 			self.chunk.buAnchored = true
 		end
+		-- v16k read2 BT: an existing bracketed reservation already disables indexSize.
+		if hpad > 0 and not recordsOnly then
+			keepNewTable = false
+		end
+		-- v16k read2 R29: a numeric guard is another input anchor; an empty declared table follows target sizing.
+		if keepNewTable and not recordsOnly and recordAt then
+			self.chunk.btPinned, self.chunk.buAnchored = true, true
+		end
+		-- v16k read2 R29: the empty seeded prefix's array/hash reservation is an input pin too.
+		if #e.items == 0 and not legacyPad and (pad > 0 or hpad > 0) then
+			self.chunk.btPinned, self.chunk.buAnchored = true, true
+		end
+		-- v16k read2 R29: observed legacy nil padding can rehash to a target trace; it is not a reliable input layout.
+		if legacyPad and (pad > 0 or hpad > 0) then
+			self.chunk.btTargetFollowing = true
+		end
 		if #items == 0 and pad == 0 and hpad == 0 then
+			if e.btNaturalInit then
+				self.chunk.btTargetFollowing = true
+			end
 			return "{}"
 		end
 		local out = {}
@@ -12301,12 +12508,15 @@ function Printer:expr(e, fctx, ctxPrec)
 			end
 			local vs = self:expr(it.v, fctx, 0)
 			if it.positional then
-				-- v16k fix_wx: constructor tails must also retain the bytecode's result truncation.
-				if n == #items and (it.v.t == "call" or it.v.t == "vararg") and not it.v.multret then
-					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
+				-- v16k read2 BT port: fixed-result fields override trust; ordinary tails keep WX's boundary.
+				if n == #items and it.fixedResult and (it.v.t == "call" or it.v.t == "vararg"
+					or it.v.t == "iife" or it.v.t == "rawcall") then
+					vs = "(" .. vs .. ")"
+				elseif n == #items and (it.v.t == "call" or it.v.t == "vararg") and not it.v.multret then
+					vs = self:singleResultBoundary(it.v, vs)
 				end
 				table.insert(out, vs)
-			elseif not (keepNewTable and n == 1) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
+			elseif not (keepNewTable and n == recordAt) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
 				-- v16k read1 (CP): `name = function` names the function name; an anonymous one keeps `["name"] =`, which
 				-- names nothing (`t.b = function` absorbed into the constructor at -O1+)
 				and not (it.v.t == "closure" and not self:namedDef(self.chunk.protos[it.v.proto], it.k.v)) then
@@ -12391,6 +12601,10 @@ function Printer:expr(e, fctx, ctxPrec)
 			v.localEnd = math.min(v.localEnd or math.huge, (fctx.seq or 0) + 0.5)
 		end
 		fctx.localRoot = root
+		-- v16k fix_62127 (CX): a body that uses the enclosing function's `...` gets the varargs passed through
+		if Lifter.hasVararg(e.stmts) or Lifter.hasVararg(e.value) then -- v16k integ (#56 CX x kH): hasVararg is local to kH block H2 (Lifter.hasVararg below it)
+			return "(function(...)\n" .. table.concat(lines, "\n") .. "\n" .. string.rep("\t", fctx.indent) .. "end)(...)"
+		end
 		return "(function()\n" .. table.concat(lines, "\n") .. "\n" .. string.rep("\t", fctx.indent) .. "end)()"
 	end
 	self.errors += 1
@@ -12727,10 +12941,13 @@ function Printer:functionBody(p, fctx)
 		walk(stmts)
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
+			local shapeOnly = false
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
 			-- initializer. A local/shadowed/dynamic callee does not establish that identity (RD7).
 			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-				and tv.fn.import and not ENV_DYNAMIC and #tv.args == 2 and tv.args[1].t == "table" then
+				and #tv.args == 2 and tv.args[1].t == "table" then
+				-- v16k read2 R29: classify the emitted syntax at O0 too, without granting new RD7 prediction credit.
+				shapeOnly = not tv.fn.import or ENV_DYNAMIC
 				tv = tv.args[1]
 			end
 			if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
@@ -12741,13 +12958,33 @@ function Printer:functionBody(p, fctx)
 						keys[it.k.v] = true
 					end
 				end
-				local nk = 0
-				for m = n + 1, math.min(#flat, n + 400) do
+				local namedKeys = table.clone(keys)
+				local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
+				-- v16k read2 BT: natural splits need every later store, not a truncated prediction window (R19).
+				for m = n + 1, #flat do
 					local x = flat[m]
 					local stop = false
 					for _, tg in x.targets or {} do
 						if tg.t == "reg" and tg.r == r then
 							stop = true
+						elseif tg.t == "index" and tg.obj.t == "reg" and tg.obj.r == r then
+							local key = tg.key
+							if key.t == "k" and key.kind == "string" and isIdent(key.v) then
+								if not namedKeys[key.v] then
+									namedKeys[key.v] = true
+									namedHash += 1
+								end
+								local ins = p.code[x.pc]
+								namedStores = namedStores and ins and ins.op == OP.SETTABLEKS or false
+							elseif key.t == "k" and key.kind == "number" and key.v >= 1 and key.v % 1 == 0 then
+								-- v16k read2 BT: Luau predicts numeric stores in visit order, not as a set (R19b).
+								if key.v == localArr + 1 then
+									localArr += 1
+								end
+								maxArray = math.max(maxArray, key.v)
+							else
+								extra = true
+							end
 						end
 					end
 					if stop then
@@ -12769,7 +13006,12 @@ function Printer:functionBody(p, fctx)
 				while ints[na + 1] do
 					na += 1
 				end
-				tv.predHash, tv.predArr = nk, na
+				if not shapeOnly then
+					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
+					-- v16k read2 BT: only printed identifier stores fund the natural declaration's hash part.
+					tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
+				end
+				tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
 			end
 		end
 	end
@@ -12966,7 +13208,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	-- v16k fix_scopes D1.2 (AO-e scoping): plan D = plan C with the nested blocks at their plan-D peaks and every
 	-- hoisting policy (Printer:hoistChoice "all": first cut, best score, fewest hoisted locals; the lowest plan);
 	-- used only where a whole tree's plans A, B and C all exceed the limit
-	local peakAtD, nestedD, kidsDifferD, dDiffA = {}, 0, false, false
+	-- v16k fix_scopes D1.2 (review R10): planned by Printer:planD, only for such a tree (from node.own / node.planX)
 	for _, kid in node.kids do
 		peakAt[kid.at] = math.max(peakAt[kid.at] or 0, kid.peak)
 		nestedPeak = math.max(nestedPeak, kid.peak)
@@ -12982,14 +13224,6 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 		end
 		if kid.cpeak ~= kid.peak then
 			cDiffA = true
-		end
-		peakAtD[kid.at] = math.max(peakAtD[kid.at] or 0, kid.dpeak)
-		nestedD = math.max(nestedD, kid.dpeak)
-		if kid.dpeak ~= kid.cpeak then
-			kidsDifferD = true
-		end
-		if kid.dpeak ~= kid.peak then
-			dDiffA = true
 		end
 	end
 	-- also when a nested block exceeds Luau's limit: ending this block's earlier locals before it can bring it down
@@ -13007,11 +13241,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 			node.cpeak = math.max(own, nestedC)
 			node.optsC = { { wraps = {}, peak = node.cpeak } }
 		end
-		node.dpeak, node.optsD = node.cpeak, node.optsC
-		if kidsDifferD then
-			node.dpeak = math.max(own, nestedD)
-			node.optsD = { { wraps = {}, peak = node.dpeak } }
-		end
+		node.own = own
 		return
 	end
 	-- statement n covers sequence numbers (seqAt[n], seqAt[n + 1]]; anything later is "after the block" (N + 1)
@@ -13230,7 +13460,36 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	else
 		node.optsC, node.cpeak = node.optsB, node.hpeak
 	end
-	if kidsDifferD or node.cpeak > LOCAL_LIMIT then
+	node.planX = planX
+end
+
+-- v16k fix_scopes D1.2 (review R10): plan D of node's tree (node.dpeak / node.optsD), computed bottom-up exactly as
+-- Printer:wrapScopes computed it when each block ended -- from the same state: node.planX, or node.own for a block
+-- without planning. Printer:placeWraps calls it only for a tree whose plans A, B and C all exceed the limit; elsewhere
+-- plan D is never used, and planning it (every hoisting policy again) only cost time (R059: an inner block at 207
+-- in a tree that fits at 82). The state is unchanged since: what planX reads of fctx and sc later grows only past the
+-- block (sequence numbers above seqAt[N + 1], ignored there).
+function Printer:planD(node)
+	local peakAtD, nestedD, kidsDifferD, dDiffA = {}, 0, false, false
+	for _, kid in node.kids do
+		self:planD(kid)
+		peakAtD[kid.at] = math.max(peakAtD[kid.at] or 0, kid.dpeak)
+		nestedD = math.max(nestedD, kid.dpeak)
+		if kid.dpeak ~= kid.cpeak then
+			kidsDifferD = true
+		end
+		if kid.dpeak ~= kid.peak then
+			dDiffA = true
+		end
+	end
+	local planX = node.planX
+	if not planX then
+		node.dpeak, node.optsD = node.cpeak, node.optsC
+		if kidsDifferD then
+			node.dpeak = math.max(node.own, nestedD)
+			node.optsD = { { wraps = {}, peak = node.dpeak } }
+		end
+	elseif kidsDifferD or node.cpeak > LOCAL_LIMIT then
 		node.optsD, node.dpeak = planX(peakAtD, nestedD, dDiffA, "all")
 	else
 		node.optsD, node.dpeak = node.optsC, node.cpeak
@@ -13641,7 +13900,11 @@ function Printer:placeWraps(root)
 	local useC = root.peak > LOCAL_LIMIT and root.hpeak > LOCAL_LIMIT and root.cpeak <= LOCAL_LIMIT
 	-- v16k fix_scopes D1.2: plan D only for a tree whose plans A, B and C all exceed the limit and plan D stays within it
 	local useD = root.peak > LOCAL_LIMIT and root.hpeak > LOCAL_LIMIT and root.cpeak > LOCAL_LIMIT
-		and root.dpeak <= LOCAL_LIMIT
+	-- v16k fix_scopes D1.2 (review R10): planned only here, for such a tree (Printer:planD)
+	if useD then
+		self:planD(root)
+		useD = root.dpeak <= LOCAL_LIMIT
+	end
 	local found = {}
 	local function resolve(node, closedAbove)
 		local opts = if useD then node.optsD elseif useC then node.optsC elseif useB then node.optsB else node.opts
@@ -14738,6 +15001,18 @@ local function carriesOut(fctx, var, r)
 	return false
 end
 
+-- v16k read2 BT: g2 distinguishes an empty declaration from a literal initialized before its local starts.
+function Printer:emptyCtorBinding(fctx, r, pc)
+	local p = fctx.p
+	local ins = pc and p.code[pc]
+	if not (p.locvars and ins and ins.op == OP.NEWTABLE) then
+		return false
+	end
+	local nextPc = pc + ins.size
+	local lv = liveLocvar(p, r, nextPc)
+	return lv ~= nil and lv.startpc == nextPc
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -14823,6 +15098,16 @@ function Printer:assign(s, fctx, out)
 			self:refuseInlineSites(self.chunk.inlineUsers[var.inlineProto])
 			self:refuseInlineSites(self.chunk.inlineLiterals[var.inlineProto])
 			var.inlineProto = nil
+		end
+		-- v16k read2 BT: Luau predicts an empty local initializer, never a reassignment.
+		-- Preserve the natural module form only when its identifier stores reproduce both sizes (R19).
+		if not var and not fctx.dispatch and v.t == "table" and #v.items == 0 and v.seedKey
+			and v.ntB and v.ntB > 0
+			and encodedHashSize(v.predLocalHash or 0) == v.ntB and (v.predLocalArr or 0) == (v.ntAux or 0)
+			and (self:emptyCtorBinding(fctx, r, s.pc) or (not fctx.p.locvars
+				and (self.tableHints or v.seedOp == OP.SETTABLEKS or v.seedOp == OP.SETTABLEN))) then
+			v = table.clone(v)
+			v.localPrediction = true
 		end
 		-- v16k read2: a missing duplicate must not overwrite an already written field with a
 		-- placeholder. Allocate the complete live template first, then replay the real prefix (R1/R4).
@@ -14941,23 +15226,31 @@ function Printer:assign(s, fctx, out)
 			self:line(out, fctx, "local " .. name .. " = " .. str)
 			return
 		end
-		-- v16: a constructor holding only named fields that would need `_ = nil` padding to keep its size was
-		-- `local t = {}` + `t.field = ...` in the source (Luau sizes that table from those stores)
-		if v.t == "table" and v.ntB and v.ntB > 0 and (v.ntAux or 0) == 0 and #v.items > 0 and not fctx.dispatch then
-			local ok, seen = true, {}
+		-- v16k read2 BT: only printed identifier fields fund an exact natural module allocation (R19).
+		if v.t == "table" and v.ntB and v.ntB > 0 and (v.ntAux or 0) == 0 and #v.items > 0
+			and not fctx.dispatch and v.predExtra ~= nil and (v.predLocalArr or 0) == 0 then
+			local ok, seen, namedPrefix = true, {}, true
 			for _, it in v.items do
-				if it.positional or not (it.k and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)) or seen[it.k.v] then
+				if it.positional or not (it.k and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v))
+					or seen[it.k.v] or MENTIONS_REG(it, r) then
 					ok = false
 					break
 				end
 				seen[it.k.v] = true
+				namedPrefix = namedPrefix and it.storeOp == OP.SETTABLEKS
 			end
-			if ok and encodedHashSize(#v.items) < v.ntB and encodedHashSize(#v.items + (v.predHash or 0)) == v.ntB then
+			-- v16k read2 BT: stripped optimized NEW5 twins are indistinguishable; prefer their natural source.
+			-- O0 stores and g2 local ranges retain the distinguishable literal form.
+			if ok and (self:emptyCtorBinding(fctx, r, s.pc)
+				or (not fctx.p.locvars and (self.tableHints or namedPrefix)))
+				and encodedHashSize(#v.items) < v.ntB
+				and encodedHashSize(#v.items + (v.predLocalHash or 0)) == v.ntB then
 				local name = self:newLocalName(fctx, r, s.pc, v)
 				fctx:declare(r, name)
 				noteWeb(fctx, r, s.pc, v)
 				self:line(out, fctx, "local " .. name .. " = {}")
 				fctx:noteRef(name) -- v16k fix_scopes D1
+				self.chunk.btTargetFollowing = true -- v16k read2 R29: this replay relies on target-level prediction.
 				for _, it in v.items do
 					if it.v.t == "closure" then
 						-- v16k read1 (CP): the named form only where the constructor field named the function too
@@ -14971,6 +15264,27 @@ function Printer:assign(s, fctx, out)
 					end
 				end
 				return
+			end
+		end
+		-- v16k read2 BT: non-identifier stores cannot fund a natural empty replay (NEW5).
+		-- v16k read2 R29: mark only a real single-local initializer; reassignments do not get table prediction.
+		local predicted = v.t == "table" and v or nil
+		local predictedCall = v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable"
+			and #v.args == 2 and v.args[1].t == "table"
+		if predictedCall then
+			predicted = v.args[1]
+		end
+		-- v16k read2 R29: a newly printed local is predicted even inside a dispatcher; reused registers are not.
+		if predicted and #predicted.items == 0
+			and ((predicted.btPredHash or 0) > 0 or (predicted.btPredArr or 0) > 0) then
+			predicted = table.clone(predicted)
+			predicted.btNaturalInit = true
+			if predictedCall then
+				v = table.clone(v)
+				v.args = table.clone(v.args)
+				v.args[1] = predicted
+			else
+				v = predicted
 			end
 		end
 		local str = self:expr(v, fctx, 0)
@@ -16257,7 +16571,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 						else
 							kk, vv = it.k, it.v
 						end
-						table.insert(items, { k = kk, v = vv, positional = it.positional })
+						table.insert(items, { k = kk, v = vv, positional = it.positional,
+							storeOp = it.storeOp, storePc = it.storePc })
 					end
 					local pi = 1
 					for k = n + 1, lastStore do
@@ -16274,7 +16589,7 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								if k < lastPlain then
 									v = temp(v, x.pc)
 								end
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							end
 						elseif isStore[k] then
 							local pl = plan[pi]
@@ -16285,9 +16600,10 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								key, v = rejoinItemTemps(key, v, temp, x.pc, out)
 							end
 							if pl.positional then
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							else
-								table.insert(items, { k = key, v = v })
+								-- v16k read2 BT: later optimized indexed stores must not become O1-predicted array fields (R22).
+								table.insert(items, { k = key, v = v, storeOp = p.code[x.pc] and p.code[x.pc].op, storePc = x.pc })
 							end
 						else
 							table.insert(out, x)
@@ -17031,7 +17347,7 @@ parseAuto = function(bytecode, options)
 end end --[[v16k integ: close R3]]
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
-local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
 	options = options or {}
 	if options.disassemble then
 		return Decompiler.disassemble(bytecode, options)
@@ -17040,7 +17356,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	chunk.outerSkip = outerSkip
 	chunk.buOff = outerSkip.buOff -- v16k fix_62127 (BU2): set by a retry below
 	chunk.ctorSkip = ctorSkip -- v16k read2: measured-overflow refusals survive a fresh analysis (R2).
+	chunk.forceRefusals = forceRefusals -- v16k fix_p (rollback): separate from inline/constructor retry policy.
 	chunk.inlineUsers, chunk.inlineLiterals, chunk.inlineCallers = {}, {}, {} -- v16k deinline2 BQ: accepted-site dependencies.
+	chunk.btTargetOnly = outerSkip.btTargetOnly -- v16k read2 R29: monotone whole-chunk endpoint choice.
 	if options.strict and chunk.trailingBytes > 0 then
 		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
 	end
@@ -17682,15 +18000,24 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		fctx.rtLocal = true
 	end
 	local body = printer:functionBody(chunk.main, fctx)
+	-- v16k fix_p (rollback): no policy decision or final output may consume a refused attempt's state.
+	if forceRefusals and #forceRefusals.pending > 0 then
+		return nil
+	end
 	if printer.retryOuter then
 		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
 	end
 	if printer.retryOuter or printer.retryCtor then
 		return nil
 	end
+	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
+	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
+		outerSkip.btTargetOnly = true
+		return nil
+	end
 	-- v16k fix_62127 (BU2): one endpoint for the whole program -- a BU refusal follows the target O level, an
 	-- input-anchored table the input level: with both in this output, decompile again with the refusals off
-	if chunk.buRefused and chunk.buAnchored and not outerSkip.buOff then
+	if (chunk.buRefused or chunk.cgUsed) and chunk.buAnchored and not outerSkip.buOff then -- v16k fix_62127 (CG): + cgUsed
 		outerSkip.buOff = true
 		return nil
 	end
@@ -17742,6 +18069,23 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	return header .. body
 end
 
+-- v16k fix_p (rollback): clone the retry data graph without adding a chunk-level binding.
+function Printer.copyAttemptState(x, seen)
+	if type(x) ~= "table" then
+		return x
+	end
+	seen = seen or {}
+	if seen[x] then
+		return seen[x]
+	end
+	local result = {}
+	seen[x] = result
+	for k, v in x do
+		result[k] = Printer.copyAttemptState(v, seen)
+	end
+	return result
+end
+
 function Decompiler.decompile(bytecode, options)
 	-- v16j: keep public argument-error locations and include all retry work in lastInfo.ms (regress RDI11)
 	if type(bytecode) ~= "string" then
@@ -17751,13 +18095,40 @@ function Decompiler.decompile(bytecode, options)
 	-- v16j: refusals are monotone and call-site-specific; retry until every emitted binding is real
 	-- (regress RDI11_definition_outside_printed_scope).
 	local outerSkip, ctorSkip = { inline = {} }, {} -- v16k deinline2 BQ: print-time frame refusals survive reparsing.
+	-- v16k fix_p (rollback): only refusal decisions survive an abandoned forced attempt.
+	local forceRefusals = options and options.forceDispatch and { known = {}, pending = {} } or nil
 	for _ = 1, 256 do
-		local source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		local source
+		if forceRefusals then
+			forceRefusals.pending = {}
+			local attempt = Printer.copyAttemptState({ outerSkip, ctorSkip })
+			local ok, result = pcall(decompileOnce, bytecode, options, attempt[1], clock0, attempt[2], forceRefusals)
+			if #forceRefusals.pending > 0 then
+				local added = false
+				for _, refusal in forceRefusals.pending do
+					if forceRefusals.known[refusal.id] == nil then
+						forceRefusals.known[refusal.id] = refusal.reason
+						added = true
+					end
+				end
+				if not added then
+					error("internal error: repeated forced-dispatch refusal", 0)
+				end
+			else
+				if not ok then
+					error(result, 0)
+				end
+				outerSkip, ctorSkip = attempt[1], attempt[2]
+				source = result
+			end
+		else
+			source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		end
 		if source then
 			return source
 		end
 	end
-	-- each retry disables at least one more call site, so this cannot happen; never loop forever
+	-- Each retry adds a refusal or advances an existing policy; never loop forever.
 	error("internal error: printed bindings or constructor locals did not converge", 0)
 end end --[[v16k integ (kH): close H8]]
 
@@ -17818,23 +18189,18 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): a fresh attempt prints the known-safe alternative without speculative state.
+			local refusal = self.chunk.forceRefusals.known[p.id]
+			if refusal ~= nil then
+				self.errors += 1
+				local note = string.rep("\t", fctx.indent) .. "-- note: forced dispatch refused: " .. refusal .. "\n"
+				local body = baseFunctionBody(self, p, fctx)
+				self:checkCtorLocals(fctx)
+				return note .. body
+			end
 			-- v16k fix_p: forced-only refusal may use the known structured body, with an explicit warning.
 			-- Preserve that AST before dispatch constructor moves mutate statements shared with basic blocks.
-			local function copy(x, seen)
-				if type(x) ~= "table" then
-					return x
-				end
-				seen = seen or {}
-				if seen[x] then
-					return seen[x]
-				end
-				local result = {}
-				seen[x] = result
-				for k, v in x do
-					result[k] = copy(v, seen)
-				end
-				return result
-			end
+			local copy = Printer.copyAttemptState
 			p.dispatchStructuredAst = p.dispatchStructuredAst or copy(p.ast)
 			local saved = table.clone(fctx)
 			saved.scopes, saved.counts = table.clone(fctx.scopes), table.clone(fctx.counts)
@@ -17853,6 +18219,8 @@ function Printer:functionBody(p, fctx)
 			local savedSkip = copy(self.chunk.outerSkip)
 			local savedLocals = #fctx.printedLocals -- v16k integ: read2 R2 (rollback below).
 			local savedSites = #self.fixfSites -- v16k fix-f: the discarded attempt's operands do not exist
+			local pending = self.chunk.forceRefusals.pending
+			local savedRefusals = #pending -- v16k fix_p (rollback): discard nested decisions with their parent text.
 			local ok, res = pcall(self.dispatchBody, self, p, fctx)
 			if ok then
 				p.usedDispatch = true
@@ -17862,6 +18230,11 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): collect all refusals; the local repair only lets this discarded pass continue.
+			for n = #pending, savedRefusals + 1, -1 do
+				pending[n] = nil
+			end
+			table.insert(pending, { id = p.id, reason = string.gsub(tostring(res), "[\r\n]", " ") })
 			table.clear(fctx)
 			for k, v in saved do
 				fctx[k] = v
@@ -18561,7 +18934,8 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 								kk = it.k and temp(it.k) or nil
 								vv = temp(it.v)
 							end
-							table.insert(items, { k = kk, v = vv, positional = it.positional })
+							table.insert(items, { k = kk, v = vv, positional = it.positional,
+								storeOp = it.storeOp, storePc = it.storePc })
 							-- v16k fix_62127 (review R1): the original inserts this key here and raises here if it is nil /
 							-- NaN, before the later entries and the code up to the moved creation run: insert it into a
 							-- scratch table here (same error, same place)
@@ -18991,13 +19365,266 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 	moveDispatchCtors(p, splitDispatchCtors, true) -- v16k fix_62127 (AB14 on fix_p): this printer spills the register file when locals do not suffice, so no local budget limits a move
 	p.dispatchSplitNeedOf = nil -- v16k fix_62127 (AB12): splitNeed's per-statement counts are not needed any more
 	splitDispatchCtors(p) -- v16k fix_62127 (review R3, bug AF)
+	-- v16k fix_62127 (CG): a register table created empty and filled only by stores of its creation block is printed in
+	-- Luau's predicted local form `do local tbl = <ctor> tbl.k = v .. rN = tbl end` (the block loop below): recompiled,
+	-- Luau sizes it from those stores as it sized the source local (TableShape: an empty `{}` / `setmetatable({}, x)`
+	-- local, distinct `t.name` fields, `t[k]` in sequence; O1+ only), so it follows the target level like the chunk's
+	-- other tables instead of the input's size (registers get no prediction; padding leaves a dead `_` key). O1+ input
+	-- (a SETTABLEKS / SETTABLEN store): only when that prediction is the input NEWTABLE's (B, aux). O0 input: only when
+	-- the run holds every store into the table value. Never for a captured value or a by-reference captured register.
+	-- (CG) forced output only (lead 04:3x: normal-mode output unchanged); off in the gate's retry, like BU's refusals
+	if self.options.forceDispatch and not (self.chunk and self.chunk.buOff) then
+		-- v16k fix_62127 (CG speed, review R12): the by-reference capture set is built only when a candidate needs it
+		local refd = nil
+		local function isRefd(r)
+			if not refd then
+				refd = {}
+				for i in eachInsn(p) do
+					for _, x in refCapsOf(i) or EMPTY_LIST do
+						refd[x] = true
+					end
+				end
+			end
+			return refd[r] == true
+		end
+		local function emptyCtor(v)
+			if v.t == "table" and #v.items == 0 and v.ntB ~= nil then
+				return v
+			end
+			if v.t == "call" and not v.method and type(v.fn) == "table" and v.fn.t == "global" and v.fn.name == "setmetatable"
+				and type(v.args) == "table" and #v.args == 2 and v.args[1].t == "table" and #v.args[1].items == 0
+				and v.args[1].ntB ~= nil then
+				return v.args[1]
+			end
+			return nil
+		end
+		-- input level (once per chunk): Luau O1+ reads every global the chunk never assigns with GETIMPORT unless
+		-- getfenv / setfenv disable imports; O0 never emits GETIMPORT (all.luau: GETIMPORT at O1 / O2 in 570/570
+		-- programs, at O0 in 0/570). cgLevel: 1 = O1+, 0 = O0, -1 = unknown
+		local ch = self.chunk
+		if ch and ch.cgLevel == nil then
+			local imp, written, reads = false, {}, {}
+			for id = 0, #ch.protos do
+				local pr = ch.protos[id]
+				for i in eachInsn(pr) do
+					if i.op == OP.GETIMPORT then
+						imp = true
+						break -- v16k fix_62127 (CG speed, review R12): O1+ decided; the reads / writes decide nothing then
+					elseif i.op == OP.SETGLOBAL and pr.k[i.aux] then
+						written[pr.k[i.aux].value] = true
+					elseif i.op == OP.GETGLOBAL and pr.k[i.aux] then
+						reads[pr.k[i.aux].value] = true
+					end
+				end
+				if imp then
+					break
+				end
+			end
+			local o0 = false
+			if not imp and not ENV_DYNAMIC then
+				for nm in reads do
+					if not written[nm] then
+						o0 = true
+						break
+					end
+				end
+			end
+			ch.cgLevel = imp and 1 or (o0 and 0 or -1)
+		end
+		local chunkO0 = ch ~= nil and ch.cgLevel == 0
+		-- v16k fix_62127 (CG speed, review R12): once the chunk holds an input-anchored form, a conversion could only make
+		-- BU2's G5 decompile it again with buOff, which prints no conversion: convert nothing (same text, no second pass)
+		for _, b in (ch and ch.buAnchored) and EMPTY_LIST or p.blocks do
+			local list = b.stmts
+			local n = 1
+			while n <= #list do
+				local st = list[n]
+				local tgt = st.t == "assign" and #st.targets == 1 and #st.values == 1 and st.targets[1]
+				local ctor = tgt and tgt.t == "reg" and st.pc and emptyCtor(st.values[1]) or nil
+				-- v16k fix_62127 (CG speed, review R12): an UNSIZED constructor is never converted here (the unsized branch below
+				-- refuses every one): drop it before any scan
+				if ctor and (ctor.ntB or 0) == 0 and (ctor.ntAux or 0) == 0 then
+					ctor = nil
+				end
+				if ctor and isRefd(tgt.r) then
+					ctor = nil
+				end
+				local R = ctor and tgt.r
+				local run = {}
+				if ctor and not (st.values[1].t == "call" and MENTIONS_REG(st.values[1].args[2], R)) then
+					local m = n + 1
+					while m <= #list do
+						local x = list[m]
+						local xt = x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.targets[1]
+						if not (xt and xt.t == "index" and xt.obj.t == "reg" and xt.obj.r == R and xt.key.t == "k"
+							and (xt.key.kind == "string" or xt.key.kind == "number") and not MENTIONS_REG(x.values[1], R)
+							and x.pc and p.code[x.pc]) then
+							break
+						end
+						table.insert(run, x)
+						m += 1
+					end
+				end
+				-- v16k fix_62127 (CG E1): an O1+-sized empty constructor needs no run (its hints carry the prediction)
+				local ok = #run > 0 or (ctor ~= nil and ((ctor.ntB or 0) > 0 or (ctor.ntAux or 0) > 0))
+				local hn, an = 0, 0
+				local hints = {} -- v16k fix_62127 (CG hints)
+				if ok then
+					local inRun, seen = {}, {}
+					for _, x in run do
+						inRun[x.pc] = true
+						local key = x.targets[1].key
+						if key.kind == "string" and isIdent(key.v) then
+							if not seen[key.v] then
+								seen[key.v] = true
+								hn += 1
+							end
+						elseif key.kind == "number" and key.v == an + 1 then
+							an += 1
+						end
+					end
+					local def = p.code[st.pc]
+					local uses = def and def.defUses and def.defUses[R]
+					local allIn = true
+					local later = {} -- v16k fix_62127 (CG hints): constant-key stores of the value outside the run
+					if not uses then
+						ok = false
+					else
+						for _, u in uses do
+							local j = p.code[u]
+							if j and not j.dead then
+								if j.op == OP.CAPTURE and j.a ~= 2 and j.b == R then
+									ok = false
+								elseif (j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN or j.op == OP.SETTABLE) and j.b == R
+									and not inRun[u] then
+									allIn = false
+									local key
+									if j.op == OP.SETTABLEKS then
+										key = p.k[j.aux] and p.k[j.aux].value
+									elseif j.op == OP.SETTABLEN then
+										key = j.c + 1
+									elseif j.c ~= R then
+										local kd = j.useDefs and j.useDefs[j.c]
+										local ki = kd and #kd == 1 and p.code[kd[1]]
+										if ki and ki.op == OP.LOADN then
+											key = ki.d
+										elseif ki and (ki.op == OP.LOADK or ki.op == OP.LOADKX) then
+											local kk = p.k[ki.op == OP.LOADK and ki.d or ki.aux]
+											key = kk and kk.value
+										end
+									end
+									if key ~= nil then
+										table.insert(later, { pc = u, key = key })
+									end
+								end
+							end
+						end
+					end
+					-- v16k fix_62127 (CG1b B): a plain `{}` holding a stored closure may be a split source literal (twin): refuse
+					if st.values[1].t ~= "call" then
+						for _, x in run do
+							if x.values[1].t == "closure" then
+								ok = false
+							end
+						end
+						for _, u in uses or EMPTY_LIST do
+							local j = p.code[u]
+							if j and not j.dead and (j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN or j.op == OP.SETTABLE) and j.b == R then
+								for _, d in (j.useDefs and j.useDefs[j.a]) or EMPTY_LIST do
+									local di = p.code[d]
+									if di and (di.op == OP.NEWCLOSURE or di.op == OP.DUPCLOSURE) then
+										ok = false
+									end
+								end
+							end
+						end
+					end
+					if (ctor.ntB or 0) > 0 or (ctor.ntAux or 0) > 0 then
+						-- sized by Luau's O1+ prediction (O0 never sizes an empty constructor): exactly that prediction.
+						-- v16k fix_62127 (CG hints): the value's other constant-key stores (later blocks) count too, as dead
+						-- hint stores after the run's (identifier names first seen, then the array sequence in key order)
+						table.sort(later, function(x, y) return x.pc < y.pc end)
+						local seenH = {}
+						for _, x in run do
+							local key = x.targets[1].key
+							if key.kind == "string" then
+								seenH[key.v] = true
+							end
+						end
+						for _, l in later do
+							if type(l.key) == "string" and isIdent(l.key) and not seenH[l.key] then
+								seenH[l.key] = true
+								hn += 1
+								table.insert(hints, K(l.key, "string"))
+							end
+						end
+						local nums = {}
+						for _, l in later do
+							if type(l.key) == "number" then
+								nums[l.key] = true
+							end
+						end
+						while nums[an + 1] do
+							an += 1
+							table.insert(hints, K(an, "number"))
+						end
+						-- v16k fix_62127 (CG R2): the source local's other values' stores count too (a reassigned local):
+						-- synthetic names (dead stores; only their number matters) up to exactly the input's size
+						local extra = 0
+						while ok and encodedHashSize(hn) < (ctor.ntB or 0) and extra < 64 do
+							extra += 1
+							local nm = "_" .. extra
+							if not seenH[nm] then
+								seenH[nm] = true
+								hn += 1
+								table.insert(hints, K(nm, "string"))
+							end
+						end
+						while ok and an < (ctor.ntAux or 0) and extra < 64 do
+							extra += 1
+							an += 1
+							table.insert(hints, K(an, "number"))
+						end
+						ok = ok and encodedHashSize(hn) == (ctor.ntB or 0) and an == (ctor.ntAux or 0)
+					else
+						-- unsized: O0 input (proved by the chunk) and every store of the value in the run; an O1+ value Luau
+						-- did not predict must stay unpredicted (the register form)
+						ok = false -- v16k fix_62127 (CG1b): no O0 conversion (an unsized O0 table may be an assignment `t = {}` source:
+						-- never predicted; the predicted form is then wrong at O1 / O2 -- cg_forms_probe M1_REG, fuzz_ctor NEW)
+					end
+				end
+				if ok then
+					local t2 = table.clone(ctor)
+					t2.predHash, t2.predArr = hn, an -- the stores re-create the size: no padding
+					local init = st.values[1]
+					if init.t == "call" then
+						init = table.clone(init)
+						init.args = { t2, init.args[2] }
+					else
+						init = t2
+					end
+					for _, x in run do
+						p.code[x.pc].cgLocal = true
+					end
+					for _ = 1, #run + 1 do
+						table.remove(list, n)
+					end
+					table.insert(list, n, { t = "cglocal", r = R, init = init, stores = run, assign = st, pc = st.pc, hints = hints })
+					if self.chunk then
+						self.chunk.cgUsed = true -- (CG) a target-following form for BU2's chunk-wide gate (G5)
+					end
+				end
+				n += 1
+			end
+		end
+	end
 	-- v16k fix_62127 (BU2): an empty constructor (NEWTABLE 0 0) whose value reaches a keyed store -- directly, through
 	-- a call taking it as first argument (setmetatable returns it) or a MOVE -- keeps the input's unpredicted size at
 	-- every O level when printed here (registers are never Luau's predicted `local t = {}` form): input-anchored.
 	-- Followed by value (def-use), not by register number: registers are reused for unrelated values.
 	if self.chunk and not self.chunk.buAnchored then
 		local function keyedStore(j, r)
-			if j.b ~= r then
+			if j.b ~= r or j.cgLocal then -- v16k fix_62127 (CG): printed in the predicted local form
 				return false
 			end
 			if j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN then
@@ -19026,7 +19653,9 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			return false
 		end
 		for i in eachInsn(p) do
-			if i.op == OP.NEWTABLE and i.b == 0 and (i.aux or 0) == 0 and reachesStore(i, i.a, 0) then
+			-- v16k fix_62127 (CG R1): at O1+ input (chunk.cgLevel 1) an UNSIZED empty constructor is not Luau's predicted
+			-- local form (that would be sized): its register form is unpredicted at every level, like the source (no anchor)
+			if i.op == OP.NEWTABLE and i.b == 0 and (i.aux or 0) == 0 and self.chunk.cgLevel ~= 1 and reachesStore(i, i.a, 0) then
 				self.chunk.buAnchored = true
 				break
 			end
@@ -19775,9 +20404,57 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			-- v16k integ (#30 read2 f69ec510, port before fix_p's block statement loop):
 			self:seedConstructors(stmts, p) -- v16k read2: dispatch predeclares registers, so it cannot use local prediction.
 			for n, st in stmts do
-				local fixed = fixStmt(st) -- v16k fix_p: budget the lowered form inside WX's dispatcher.
-				if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, st.pc) end
-				self:stmt(fixed, fctx, out, n == #stmts)
+				if st.t == "cglocal" then
+					-- v16k fix_62127 (CG): the predicted local form needs one more local: only outside the spilled register
+					-- file and with a free slot (Luau: 200 locals per function; fctx.dispatchLocals counts this function's,
+					-- native loop locals included)
+					if not spill and fctx.dispatchLocals + 1 <= 200 then
+						self:line(out, fctx, "do")
+						fctx.indent += 1
+						fctx:pushScope()
+						local nm = fctx:uniqueName("tbl")
+						fctx:declare(-1000000, nm)
+						self:line(out, fctx, "local " .. nm .. " = " .. self:expr(fixExpr(st.init), fctx, 0))
+						for _, x in st.stores do
+							local s2 = table.clone(x)
+							s2.targets = { Index(Reg(-1000000), x.targets[1].key) }
+							self:stmt(fixStmt(s2), fctx, out, false)
+						end
+						if #st.hints > 0 then
+							-- v16k fix_62127 (CG hints): never runs; sizes `nm` like the source's later stores do
+							self:line(out, fctx, "if false then -- table-size hint (Luau's shape prediction counts these stores)")
+							fctx.indent += 1
+							for _, key in st.hints do
+								self:line(out, fctx, self:expr(Index(Reg(-1000000), key), fctx, 0) .. " = nil")
+							end
+							fctx.indent -= 1
+							self:line(out, fctx, "end")
+						end
+						self:line(out, fctx, self:expr(Reg(st.r), fctx, 0) .. " = " .. nm)
+						fctx:popScope()
+						fctx.indent -= 1
+						self:line(out, fctx, "end")
+					else
+						-- the register form keeps the input's size: input-anchored (BU2's G4 skipped these stores)
+						if self.chunk then
+							self.chunk.buAnchored = true
+						end
+						local seq = { st.assign }
+						for _, x in st.stores do
+							table.insert(seq, x)
+						end
+						self:seedConstructors(seq, p) -- the seed #30 gives these statements unconverted
+						for k, x in seq do
+							local fixed = fixStmt(x)
+							if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, x.pc) end
+							self:stmt(fixed, fctx, out, n == #stmts and k == #seq)
+						end
+					end
+				else
+					local fixed = fixStmt(st) -- v16k fix_p: budget the lowered form inside WX's dispatcher.
+					if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, st.pc) end
+					self:stmt(fixed, fctx, out, n == #stmts)
+				end
 			end
 			if not term then
 				go(b.endPc)

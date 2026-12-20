@@ -402,6 +402,7 @@ local function hasVararg(x, seen)
 	end
 	return false
 end
+Lifter.hasVararg = hasVararg -- v16k integ (#56 CX x kH): for code outside kH block H2 (CX's iife branch in Printer:expr, block H7)
 -- a statement produced while a table constructor is still being filled (inlined call inside the constructor)
 -- can stay inside the constructor (see fix_ctor_inline_stmt.py) when nothing can be reordered
 function Lifter:tryCtorBuffer(s, must, cinfo)
@@ -1674,8 +1675,9 @@ function Lifter:lift1(i)
 				v = { t = "iife", stmts = pend.ctorBuf, value = v }
 				pend.ctorBuf = nil
 			end
+			-- v16k read2 BT: retain store syntax evidence for same-config constructor prediction (R22).
 			-- Keyed items never change the positional count cached by SETLIST.
-			table.insert(pend.e.items, { k = key, v = v })
+			table.insert(pend.e.items, { k = key, v = v, storeOp = op, storePc = i.pc })
 			pend.depth = math.max(pend.depth or 1, (self.consumedDepth or 0) + 1)
 			summarize(key, pend.sum, self.known)
 			summarize(v, pend.sum, self.known)
@@ -1711,10 +1713,40 @@ function Lifter:lift1(i)
 			-- an earlier loop iteration, or one made after this point), this is where that variable is declared:
 			-- without it the printer declares it at the later store, inside the loop / block (a new local there).
 			-- Bind nil instead of printing the unused function body
-			if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
-				self:set(i, A, K(nil, "nil"))
+			-- v16k read1 (U1): skip copies of closures: O2 inlining re-creates the nested functions
+			-- of an inlined body in the caller (and unrolling repeats it). At the function's defining site -- the
+			-- lowest function id referencing the prototype: Luau numbers a function after the functions nested in
+			-- it, and an inliner can only follow the local it inlines -- an unused closure is a source function that
+			-- nothing calls (or whose calls were all inlined): print it, its body appears nowhere else (r4b: 311 of
+			-- 315 never-called `local function`s were missing from the output)
+			local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
+			local chunk = self.chunk
+			local home = chunk.protoHome
+			if not home then
+				home = {}
+				for id = 0, #chunk.protos do
+					local q = chunk.protos[id]
+					for _, child in q.p do
+						if home[child] == nil or id < home[child] then
+							home[child] = id
+						end
+					end
+					for _, k in q.k do
+						if k.type == "closure" and (home[k.proto] == nil or id < home[k.proto]) then
+							home[k.proto] = id
+						end
+					end
+				end
+				chunk.protoHome = home
 			end
-			return true
+			-- Children are analyzed first. Don't restore a dead definition as a state machine
+			-- when its calls have already been inlined (R112 BZW12).
+			if home[protoId] ~= p.id or (chunk.protos[protoId].structErrors or 0) > 0 then
+				if p.refCaptured and p.refCaptured[A] and laterSharedStore(p, A, i) then
+					self:set(i, A, K(nil, "nil"))
+				end
+				return true
+			end
 		end
 		local protoId = op == OP.NEWCLOSURE and p.p[i.d] or p.k[i.d].proto
 		local caps = {}
@@ -1909,7 +1941,9 @@ function Lifter:lift1(i)
 	elseif op == OP.LENGTH then
 		self:set(i, A, Un("#", self:get(B)))
 	elseif op == OP.NEWTABLE then
-		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut })
+		-- v16k read2 BT: original def-use links distinguish complete literals from split prefixes (R24).
+		self:set(i, A, { t = "table", items = {}, ntB = B, ntAux = i.aux, ntCut = i.ctorCut,
+			ntProto = p.id, ntPc = i.pc, ntReg = A })
 	elseif op == OP.DUPTABLE then
 		local tk = p.k[i.d]
 		local items = {}
@@ -1949,10 +1983,10 @@ function Lifter:lift1(i)
 			for n, v in vals do
 				local index = i.aux + n - 1
 				if index == arrayCount + 1 then
-					table.insert(tbl.items, { v = v, positional = true })
+					table.insert(tbl.items, { v = v, positional = true, storePc = i.pc })
 					arrayCount += 1
 				else
-					table.insert(tbl.items, { k = K(index, "number"), v = v })
+					table.insert(tbl.items, { k = K(index, "number"), v = v, storePc = i.pc })
 				end
 				summarize(v, pend.sum, self.known)
 			end

@@ -2296,3 +2296,129 @@ local function pick(flag)
 end
 local g = pick(true)
 print(g(), g(), pick(false))
+
+--== READ2_BT_MODULE_FUNCTIONS
+--@ configs: O1g1 O1g2 O2g1 O2g2
+--@ present: = {}
+--@ present: .f()
+--@ absent: ["f"] = false
+local M = {}
+function M.f() return 1 end
+function M.g() return 2 end
+print(M.f(), M.g())
+
+--== READ2_BT_MODULE_PREFIX
+--@ configs: O1g1 O1g2 O2g1 O2g2
+--@ present: = {}
+--@ present: .VERSION = "1.0"
+--@ absent: ["VERSION"] = false
+local M = {}
+M.VERSION = "1.0"
+function M.f() return 1 end
+function M.g() return 2 end
+print(M.VERSION, M.f(), M.g())
+
+--== READ2_BT_FIELD_TAIL_ONE_RESULT
+--@ configs: O1g2 O2g2
+--@ present: (math.abs(a))
+local saved = math.abs
+math.abs = function(n) return 17, 29 end
+local function make(a)
+    return {tag = 4, [1] = math.abs(a)}
+end
+local ok, t = pcall(make, -1)
+math.abs = saved
+print(ok, #t, t[1], t[2], t.tag)
+
+--== READ2_BT_O0_NUMERIC_SOURCE
+--@ configs: O0g2
+--@ present: a = x, [1] = x + 1
+--@ absent: ["a"] =
+local function make(x) return {a = x, [1] = x + 1} end
+local ok, t = pcall(make, 3)
+print(ok, t.a, t[1], #t)
+
+--== READ2_BT_NON_SEQUENTIAL_KEY
+--@ configs: O0g2 O1g2 O2g2
+--@ present: a = x, [2] = x + 1
+--@ absent: ["a"] =
+local function make(x) return {a = x, [2] = x + 1} end
+local ok, t = pcall(make, 3)
+print(ok, t.a, t[2], #t)
+
+--== READ2_BT_OBSERVED_ARRAY_DECLARATION
+--@ configs: O1g2 O2g2
+--@ present: local t = {}
+--@ absent: [1] = false
+local function build(x)
+    local t = {}
+    t[1] = x
+    print(t.q)
+    t.a = 1
+    t.b = 2
+    t.c = 3
+    return t
+end
+local ok, t = pcall(build, 7)
+print(ok, #t, t[1], t.a, t.b, t.c)
+
+--== READ2_BT_G0_CLEAN_INLINE
+--@ configs: O1g0 O2g0
+--@ present: pairs({
+--@ absent: ["on"] = false
+local t = {on = 7, e = function() return 1 end, hp = 59, c = 2, name = 0, [true] = 1}
+local rows = {}
+for k in pairs(t) do rows[#rows + 1] = tostring(k) end
+print(table.concat(rows, ","))
+
+--== SR1_20_unused_local_function_printed
+-- read1 U1 (survey item 1; = style_survey SV17): a never-called local function is in the bytecode; bc92e7e8 dropped it
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function rand(n)
+--@ present: SEED = (SEED * 7 + 3) % 100
+local SEED = 1
+local function rand(n)
+	SEED = (SEED * 7 + 3) % 100
+	return SEED % n + 1
+end
+local function used(x)
+	return x * 2
+end
+print(used(4))
+
+--== SR1_21_unused_function_expression_printed
+-- read1 U1: `local cb = function` that is never called (bc92e7e8 dropped it)
+--@ configs: O0g2 O1g2 O2g2
+-- (read1 CP: the source function is anonymous, so the faithful form is the anonymous one)
+--@ present: local cb = function(x)
+local cb = function(x)
+	return x * 3
+end
+print("ok")
+
+--== SR1_22_unused_nested_function_inside_used_function
+-- read1 U1: the unused inner function is printed at its defining site, inside `outer`; at O2 `outer` is inlined into
+-- the main chunk, which re-creates its nested closures there -- those copies stay skipped (work/u1/dupcheck.py)
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function unusedInner(v)
+local function outer(t)
+	local function helper(v)
+		return v + 1
+	end
+	local function unusedInner(v)
+		return v - 1
+	end
+	return helper(t)
+end
+print(outer(1))
+
+--== SR1_23_unused_local_function_without_local_names
+-- read1 U1: at g1 (function names, no local names) the dropped function is printed with its function name
+--@ configs: O0g1 O1g1 O2g1
+--@ present: local function rand(
+local SEED = 1
+local function rand(n)
+	SEED = (SEED * 7 + 3) % 100
+	return SEED % n + 1
+end
+print(SEED)

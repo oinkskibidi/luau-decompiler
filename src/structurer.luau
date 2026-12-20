@@ -166,6 +166,32 @@ function Structurer:copied(x, from)
 	end
 end
 
+-- v16k fix_gij: the span [start, exit) of a loop range / Structurer:loop prints, by its natural exit (bug CN)
+function Structurer:loopSpanAt(exit, start)
+	self.loopSpan = self.loopSpan or {}
+	self.loopSpan[exit] = start
+end
+
+-- v16k fix_gij: a copy of the exit block at x printed where a loop over [from, to) continues also prints every reachable
+-- edge into x whose jump lies in [from, to): Luau threads the loop's exits -- FORNPREP's zero-trip skip, the body's
+-- breaks, a while / repeat condition's exit -- past the jump-only block after the loop straight to x, and the printed
+-- loop leads each of them to the end of the loop statement, i.e. to this copy. Unregistered, they kept routedSkip(x)
+-- false, so x was also printed in sequence and another path (an else arm's `continue`) fell into it (R4A_NEW19 = bug
+-- CN, family AJ)
+function Structurer:copiedSpan(x, from, to)
+	local xb = self.p.blockAt[x]
+	if not xb then
+		return
+	end
+	local edges = {}
+	for _, pb in xb.preds do
+		if pb.term and pb.term.pc >= from and pb.term.pc < to and self.reachable[pb] then
+			table.insert(edges, pb)
+		end
+	end
+	self:copied(x, edges)
+end
+
 -- v16k fix_gij: Structurer:range would print nothing in [from, to): every block there is dead or routed through
 function Structurer:allSkipped(from, to)
 	for _, b in self.p.blocks do
@@ -718,17 +744,23 @@ end
 -- on replaces a jump to a RETURN by a copy of it; the block the layout assumes (a for body's start, the loop's natural
 -- exit) can then be dead while control really goes to t. Emit what an explicit jump at `at` (a dead position) to t
 -- means in this region, as the JUMP case of Structurer:range does; returns the pc where the range continues.
-function Structurer:jumpTo(out, t, at, e, ctx)
+function Structurer:jumpTo(out, t, at, e, ctx, regFrom, regTo)
 	local bseq = self:breakSeq(t, ctx)
 	if bseq then
 		self:appendStmts(out, bseq)
 		return at
-	elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and t > e) then
+	elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and (t > e or (t == e and at < e and not self:allUnreachable(at, e)
+		and not self:allSkipped(at, e)))) then
+		-- v16k fix_gij: the latch case as in Structurer:range's JUMP case
 		if not (t == e and self:allUnreachable(at, e)) then
 			table.insert(out, { t = "continue", pc = at })
 		end
 		return at
 	elseif t == e or (t > e and ctx.follows and ctx.follows[t] and self:allUnreachable(at, e)) then
+		-- v16k fix_gij: falling to the region end is only that when range prints nothing in between (bug CN; loud check)
+		if t == e and at < e and not self:allUnreachable(at, e) and not self:allSkipped(at, e) then
+			self:unstructured(out, "jump to the region end over printed code", at)
+		end
 		return at
 	elseif t >= at and t < e and self:allUnreachable(at, t) then
 		return t
@@ -736,6 +768,10 @@ function Structurer:jumpTo(out, t, at, e, ctx)
 	local exitStmts = not (t >= at and t < e) and self:exitBlockStmts(t)
 	if exitStmts then
 		self:appendStmts(out, table.clone(exitStmts))
+		-- v16k fix_gij: the caller's loop exits that Luau threaded to t are printed by this copy (bug CN)
+		if regFrom then
+			self:copiedSpan(t, regFrom, regTo or at)
+		end
 	else
 		self:unstructured(out, "unexpected jump to pc " .. t, at)
 	end
@@ -875,6 +911,7 @@ function Structurer:range(s, e, ctx)
 				end
 			end
 			local exit = loopPc + 1
+			self:loopSpanAt(exit, term.pc) -- v16k fix_gij: bug CN
 			local brk2 = skipTo ~= exit and skipTo or nil
 			-- v16k fix_s22: a jump past the code after the loop (inlined `return`; regress S22_*)
 			local fl = nil
@@ -892,20 +929,22 @@ function Structurer:range(s, e, ctx)
 			-- and the breaks to skipTo, e.g. the enclosing loop's exit: that edge is the loop's real exit (R4A_I1 = bug I)
 			local xb = p.blockAt[exit]
 			if not fl and brk2 and not (xb and (self.reachable[xb] or (self.forceVisit and self.forceVisit[exit]))) then
-				pc = self:jumpTo(out, skipTo, exit, e, ctx)
+				pc = self:jumpTo(out, skipTo, exit, e, ctx, term.pc, exit) -- v16k fix_gij: + bug CN's registration
 			end
 			pc = self:continueAt(pc, e) -- v16k fix_gij: the loop's exit is entered
 		elseif op == OP.FORGPREP or op == OP.FORGPREP_INEXT or op == OP.FORGPREP_NEXT then
 			local loopPc = jumpTarget(term)
 			local li = p.code[loopPc]
 			local exit = loopPc + li.size
+			self:loopSpanAt(exit, term.pc) -- v16k fix_gij: bug CN
 			local fl = self:skippedTail(b, term.pc + 1, exit, e, ctx) -- v16k fix_s22 (regress S22_*)
 			local body = self:range(term.pc + 1, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 })
 			-- v16k fix_gij: a body that only jumps (`break`) makes Luau thread FORGLOOP's continue edge to where that jump
 			-- leads; the body start is then dead and the body printed empty, i.e. the loop ran on (R4A_G1/G2 = bug G)
 			local back = jumpTarget(li)
 			if back ~= term.pc + 1 and back > loopPc and #body == 0 and self:allUnreachable(term.pc + 1, loopPc) then
-				self:jumpTo(body, back, loopPc, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 })
+				-- v16k fix_gij: term.pc, exit = the loop's span: a copy jumpTo prints also prints FORGLOOP's threaded edge (bug CN)
+				self:jumpTo(body, back, loopPc, loopPc, { brk = exit, cont = loopPc, depth = (ctx.depth or 0) + 1 }, term.pc, exit)
 			end
 			flattenGuardRuns(body)
 			local regs = {}
@@ -927,13 +966,22 @@ function Structurer:range(s, e, ctx)
 			if bseq then
 				bseq[#bseq].pc = term.pc
 				self:appendStmts(out, bseq)
-			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and t > e) then
+			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and (t > e or (t == e and b.endPc < e
+				and not self:allUnreachable(b.endPc, e) and not self:allSkipped(b.endPc, e)))) then
+				-- v16k fix_gij: ... also a jump to the while loop's latch when the region ends there but range still prints
+				-- code in between: it skips that code, i.e. `continue` (it fell into the next printed statement -- the
+				-- merge's `return` -- at O1: R4A-style LATCH cases, found by the loud check below; pre-existing on k5)
 				if not (b.endPc >= e and t == e) then
 					table.insert(out, { t = "continue", pc = term.pc })
 				end
 			elseif t == e or (t > e and ctx.follows and ctx.follows[t] and (b.endPc >= e or self:allUnreachable(b.endPc, e))) then
 				-- falls to the end of the region (or jumps exactly where the region's end leads; v15: also when only
 				-- dead code -- e.g. an inlined function's implicit `return nil` -- lies in between, regress R037)
+				-- v16k fix_gij: ... only when range prints nothing in between: a block it still prints would run on this path
+				-- (R4A_NEW19 = bug CN: an else arm's `continue` fell into a copied RETURN tail). A loud check: report it
+				if t == e and b.endPc < e and not self:allUnreachable(b.endPc, e) and not self:allSkipped(b.endPc, e) then
+					self:unstructured(out, "jump to the region end over printed code", term.pc)
+				end
 			elseif t > term.pc and t < e and (self:allUnreachable(b.endPc, t) or self:allSkipped(b.endPc, t)) then
 				-- jump over dead code left behind by the optimizer (e.g. inlined functions)
 				-- v16k fix_gij: ... or over blocks range skips anyway (Structurer:allSkipped: dead, or routed through / copied
@@ -952,6 +1000,11 @@ function Structurer:range(s, e, ctx)
 				if exitStmts then
 					self:appendStmts(out, exitStmts)
 					self:copied(t, { b }) -- v16k fix_gij: this edge into t is printed (R4A_NEW6b = bug AJ)
+					-- v16k fix_gij: ... and so are the exits Luau threaded to t of the loop whose natural exit is b (bug CN)
+					local ls = self.loopSpan and self.loopSpan[b.start]
+					if ls then
+						self:copiedSpan(t, ls, b.start)
+					end
 				else
 					self:unstructured(out, "unexpected jump to pc " .. t, term.pc)
 				end
@@ -1411,7 +1464,17 @@ function Structurer:conditionalBody(out, b, e, ctx)
 		if size <= 40 and self.dupBudget >= size then
 			self.dupBudget -= size
 			local copyCtx = { brk = ctx.brk, brk2 = ctx.brk2, cont = ctx.cont, cont2 = ctx.cont2, guards = guards, depth = ctx.depth }
-			local thenB = self:range(ft, e, withGuards(ctx))
+			-- v16k fix_gij: the fall-through may lead past the region (resolved through a jump-only block, e.g. the
+			-- `do break end` of a one-shot repeat jumping to the loop's exit): range(ft, e) is then empty and that path
+			-- fell to the merge; print the jump itself (break / continue / a copy of a small return block, or reported)
+			-- (R4A_NEW21 = bug CU, hunt_r4a's rung)
+			local thenB
+			if ft > e then
+				thenB = {}
+				self:jumpTo(thenB, ft, e, e, withGuards(ctx))
+			else
+				thenB = self:range(ft, e, withGuards(ctx))
+			end
 			local elseB = self:range(ctx.elseStart, ctx.elseEnd, copyCtx)
 			table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = thenB, elseB = elseB, pc = s, s = s, m = e,
 				hoist = self:hoistInfo(s, e) })
@@ -1556,6 +1619,7 @@ function Structurer:loop(out, h, L, e, ctx)
 	local p = self.p
 	local li = p.code[L]
 	local exit = L + li.size
+	self:loopSpanAt(exit, h.start) -- v16k fix_gij: bug CN
 	local hoist = self:hoistInfo(h.start, exit)
 	if COND_JUMPS[li.op] then
 		-- repeat ... until <cond> with a conditional back jump
@@ -1672,7 +1736,7 @@ function Structurer:loop(out, h, L, e, ctx)
 			-- v16k fix_gij: the exits jump past the end of the enclosing region (e.g. to the enclosing loop's exit, over a dead
 			-- RETURN copy of its `break`): emit that jump after the loop (R4A_L1 = bug L)
 			if x > e then
-				self:jumpTo(out, x, exit, e, ctx)
+				self:jumpTo(out, x, exit, e, ctx, h.start, exit) -- v16k fix_gij: + bug CN's registration
 			end
 			return x
 		end

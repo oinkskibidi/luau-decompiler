@@ -55,23 +55,18 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): a fresh attempt prints the known-safe alternative without speculative state.
+			local refusal = self.chunk.forceRefusals.known[p.id]
+			if refusal ~= nil then
+				self.errors += 1
+				local note = string.rep("\t", fctx.indent) .. "-- note: forced dispatch refused: " .. refusal .. "\n"
+				local body = baseFunctionBody(self, p, fctx)
+				self:checkCtorLocals(fctx)
+				return note .. body
+			end
 			-- v16k fix_p: forced-only refusal may use the known structured body, with an explicit warning.
 			-- Preserve that AST before dispatch constructor moves mutate statements shared with basic blocks.
-			local function copy(x, seen)
-				if type(x) ~= "table" then
-					return x
-				end
-				seen = seen or {}
-				if seen[x] then
-					return seen[x]
-				end
-				local result = {}
-				seen[x] = result
-				for k, v in x do
-					result[k] = copy(v, seen)
-				end
-				return result
-			end
+			local copy = Printer.copyAttemptState
 			p.dispatchStructuredAst = p.dispatchStructuredAst or copy(p.ast)
 			local saved = table.clone(fctx)
 			saved.scopes, saved.counts = table.clone(fctx.scopes), table.clone(fctx.counts)
@@ -90,6 +85,8 @@ function Printer:functionBody(p, fctx)
 			local savedSkip = copy(self.chunk.outerSkip)
 			local savedLocals = #fctx.printedLocals -- v16k integ: read2 R2 (rollback below).
 			local savedSites = #self.fixfSites -- v16k fix-f: the discarded attempt's operands do not exist
+			local pending = self.chunk.forceRefusals.pending
+			local savedRefusals = #pending -- v16k fix_p (rollback): discard nested decisions with their parent text.
 			local ok, res = pcall(self.dispatchBody, self, p, fctx)
 			if ok then
 				p.usedDispatch = true
@@ -99,6 +96,11 @@ function Printer:functionBody(p, fctx)
 				self:checkCtorLocals(fctx) -- v16k integ: read2 R2: measure the successful printed function.
 				return res
 			end
+			-- v16k fix_p (rollback): collect all refusals; the local repair only lets this discarded pass continue.
+			for n = #pending, savedRefusals + 1, -1 do
+				pending[n] = nil
+			end
+			table.insert(pending, { id = p.id, reason = string.gsub(tostring(res), "[\r\n]", " ") })
 			table.clear(fctx)
 			for k, v in saved do
 				fctx[k] = v
@@ -798,7 +800,8 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 								kk = it.k and temp(it.k) or nil
 								vv = temp(it.v)
 							end
-							table.insert(items, { k = kk, v = vv, positional = it.positional })
+							table.insert(items, { k = kk, v = vv, positional = it.positional,
+								storeOp = it.storeOp, storePc = it.storePc })
 							-- v16k fix_62127 (review R1): the original inserts this key here and raises here if it is nil /
 							-- NaN, before the later entries and the code up to the moved creation run: insert it into a
 							-- scratch table here (same error, same place)
@@ -1228,13 +1231,266 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 	moveDispatchCtors(p, splitDispatchCtors, true) -- v16k fix_62127 (AB14 on fix_p): this printer spills the register file when locals do not suffice, so no local budget limits a move
 	p.dispatchSplitNeedOf = nil -- v16k fix_62127 (AB12): splitNeed's per-statement counts are not needed any more
 	splitDispatchCtors(p) -- v16k fix_62127 (review R3, bug AF)
+	-- v16k fix_62127 (CG): a register table created empty and filled only by stores of its creation block is printed in
+	-- Luau's predicted local form `do local tbl = <ctor> tbl.k = v .. rN = tbl end` (the block loop below): recompiled,
+	-- Luau sizes it from those stores as it sized the source local (TableShape: an empty `{}` / `setmetatable({}, x)`
+	-- local, distinct `t.name` fields, `t[k]` in sequence; O1+ only), so it follows the target level like the chunk's
+	-- other tables instead of the input's size (registers get no prediction; padding leaves a dead `_` key). O1+ input
+	-- (a SETTABLEKS / SETTABLEN store): only when that prediction is the input NEWTABLE's (B, aux). O0 input: only when
+	-- the run holds every store into the table value. Never for a captured value or a by-reference captured register.
+	-- (CG) forced output only (lead 04:3x: normal-mode output unchanged); off in the gate's retry, like BU's refusals
+	if self.options.forceDispatch and not (self.chunk and self.chunk.buOff) then
+		-- v16k fix_62127 (CG speed, review R12): the by-reference capture set is built only when a candidate needs it
+		local refd = nil
+		local function isRefd(r)
+			if not refd then
+				refd = {}
+				for i in eachInsn(p) do
+					for _, x in refCapsOf(i) or EMPTY_LIST do
+						refd[x] = true
+					end
+				end
+			end
+			return refd[r] == true
+		end
+		local function emptyCtor(v)
+			if v.t == "table" and #v.items == 0 and v.ntB ~= nil then
+				return v
+			end
+			if v.t == "call" and not v.method and type(v.fn) == "table" and v.fn.t == "global" and v.fn.name == "setmetatable"
+				and type(v.args) == "table" and #v.args == 2 and v.args[1].t == "table" and #v.args[1].items == 0
+				and v.args[1].ntB ~= nil then
+				return v.args[1]
+			end
+			return nil
+		end
+		-- input level (once per chunk): Luau O1+ reads every global the chunk never assigns with GETIMPORT unless
+		-- getfenv / setfenv disable imports; O0 never emits GETIMPORT (all.luau: GETIMPORT at O1 / O2 in 570/570
+		-- programs, at O0 in 0/570). cgLevel: 1 = O1+, 0 = O0, -1 = unknown
+		local ch = self.chunk
+		if ch and ch.cgLevel == nil then
+			local imp, written, reads = false, {}, {}
+			for id = 0, #ch.protos do
+				local pr = ch.protos[id]
+				for i in eachInsn(pr) do
+					if i.op == OP.GETIMPORT then
+						imp = true
+						break -- v16k fix_62127 (CG speed, review R12): O1+ decided; the reads / writes decide nothing then
+					elseif i.op == OP.SETGLOBAL and pr.k[i.aux] then
+						written[pr.k[i.aux].value] = true
+					elseif i.op == OP.GETGLOBAL and pr.k[i.aux] then
+						reads[pr.k[i.aux].value] = true
+					end
+				end
+				if imp then
+					break
+				end
+			end
+			local o0 = false
+			if not imp and not ENV_DYNAMIC then
+				for nm in reads do
+					if not written[nm] then
+						o0 = true
+						break
+					end
+				end
+			end
+			ch.cgLevel = imp and 1 or (o0 and 0 or -1)
+		end
+		local chunkO0 = ch ~= nil and ch.cgLevel == 0
+		-- v16k fix_62127 (CG speed, review R12): once the chunk holds an input-anchored form, a conversion could only make
+		-- BU2's G5 decompile it again with buOff, which prints no conversion: convert nothing (same text, no second pass)
+		for _, b in (ch and ch.buAnchored) and EMPTY_LIST or p.blocks do
+			local list = b.stmts
+			local n = 1
+			while n <= #list do
+				local st = list[n]
+				local tgt = st.t == "assign" and #st.targets == 1 and #st.values == 1 and st.targets[1]
+				local ctor = tgt and tgt.t == "reg" and st.pc and emptyCtor(st.values[1]) or nil
+				-- v16k fix_62127 (CG speed, review R12): an UNSIZED constructor is never converted here (the unsized branch below
+				-- refuses every one): drop it before any scan
+				if ctor and (ctor.ntB or 0) == 0 and (ctor.ntAux or 0) == 0 then
+					ctor = nil
+				end
+				if ctor and isRefd(tgt.r) then
+					ctor = nil
+				end
+				local R = ctor and tgt.r
+				local run = {}
+				if ctor and not (st.values[1].t == "call" and MENTIONS_REG(st.values[1].args[2], R)) then
+					local m = n + 1
+					while m <= #list do
+						local x = list[m]
+						local xt = x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.targets[1]
+						if not (xt and xt.t == "index" and xt.obj.t == "reg" and xt.obj.r == R and xt.key.t == "k"
+							and (xt.key.kind == "string" or xt.key.kind == "number") and not MENTIONS_REG(x.values[1], R)
+							and x.pc and p.code[x.pc]) then
+							break
+						end
+						table.insert(run, x)
+						m += 1
+					end
+				end
+				-- v16k fix_62127 (CG E1): an O1+-sized empty constructor needs no run (its hints carry the prediction)
+				local ok = #run > 0 or (ctor ~= nil and ((ctor.ntB or 0) > 0 or (ctor.ntAux or 0) > 0))
+				local hn, an = 0, 0
+				local hints = {} -- v16k fix_62127 (CG hints)
+				if ok then
+					local inRun, seen = {}, {}
+					for _, x in run do
+						inRun[x.pc] = true
+						local key = x.targets[1].key
+						if key.kind == "string" and isIdent(key.v) then
+							if not seen[key.v] then
+								seen[key.v] = true
+								hn += 1
+							end
+						elseif key.kind == "number" and key.v == an + 1 then
+							an += 1
+						end
+					end
+					local def = p.code[st.pc]
+					local uses = def and def.defUses and def.defUses[R]
+					local allIn = true
+					local later = {} -- v16k fix_62127 (CG hints): constant-key stores of the value outside the run
+					if not uses then
+						ok = false
+					else
+						for _, u in uses do
+							local j = p.code[u]
+							if j and not j.dead then
+								if j.op == OP.CAPTURE and j.a ~= 2 and j.b == R then
+									ok = false
+								elseif (j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN or j.op == OP.SETTABLE) and j.b == R
+									and not inRun[u] then
+									allIn = false
+									local key
+									if j.op == OP.SETTABLEKS then
+										key = p.k[j.aux] and p.k[j.aux].value
+									elseif j.op == OP.SETTABLEN then
+										key = j.c + 1
+									elseif j.c ~= R then
+										local kd = j.useDefs and j.useDefs[j.c]
+										local ki = kd and #kd == 1 and p.code[kd[1]]
+										if ki and ki.op == OP.LOADN then
+											key = ki.d
+										elseif ki and (ki.op == OP.LOADK or ki.op == OP.LOADKX) then
+											local kk = p.k[ki.op == OP.LOADK and ki.d or ki.aux]
+											key = kk and kk.value
+										end
+									end
+									if key ~= nil then
+										table.insert(later, { pc = u, key = key })
+									end
+								end
+							end
+						end
+					end
+					-- v16k fix_62127 (CG1b B): a plain `{}` holding a stored closure may be a split source literal (twin): refuse
+					if st.values[1].t ~= "call" then
+						for _, x in run do
+							if x.values[1].t == "closure" then
+								ok = false
+							end
+						end
+						for _, u in uses or EMPTY_LIST do
+							local j = p.code[u]
+							if j and not j.dead and (j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN or j.op == OP.SETTABLE) and j.b == R then
+								for _, d in (j.useDefs and j.useDefs[j.a]) or EMPTY_LIST do
+									local di = p.code[d]
+									if di and (di.op == OP.NEWCLOSURE or di.op == OP.DUPCLOSURE) then
+										ok = false
+									end
+								end
+							end
+						end
+					end
+					if (ctor.ntB or 0) > 0 or (ctor.ntAux or 0) > 0 then
+						-- sized by Luau's O1+ prediction (O0 never sizes an empty constructor): exactly that prediction.
+						-- v16k fix_62127 (CG hints): the value's other constant-key stores (later blocks) count too, as dead
+						-- hint stores after the run's (identifier names first seen, then the array sequence in key order)
+						table.sort(later, function(x, y) return x.pc < y.pc end)
+						local seenH = {}
+						for _, x in run do
+							local key = x.targets[1].key
+							if key.kind == "string" then
+								seenH[key.v] = true
+							end
+						end
+						for _, l in later do
+							if type(l.key) == "string" and isIdent(l.key) and not seenH[l.key] then
+								seenH[l.key] = true
+								hn += 1
+								table.insert(hints, K(l.key, "string"))
+							end
+						end
+						local nums = {}
+						for _, l in later do
+							if type(l.key) == "number" then
+								nums[l.key] = true
+							end
+						end
+						while nums[an + 1] do
+							an += 1
+							table.insert(hints, K(an, "number"))
+						end
+						-- v16k fix_62127 (CG R2): the source local's other values' stores count too (a reassigned local):
+						-- synthetic names (dead stores; only their number matters) up to exactly the input's size
+						local extra = 0
+						while ok and encodedHashSize(hn) < (ctor.ntB or 0) and extra < 64 do
+							extra += 1
+							local nm = "_" .. extra
+							if not seenH[nm] then
+								seenH[nm] = true
+								hn += 1
+								table.insert(hints, K(nm, "string"))
+							end
+						end
+						while ok and an < (ctor.ntAux or 0) and extra < 64 do
+							extra += 1
+							an += 1
+							table.insert(hints, K(an, "number"))
+						end
+						ok = ok and encodedHashSize(hn) == (ctor.ntB or 0) and an == (ctor.ntAux or 0)
+					else
+						-- unsized: O0 input (proved by the chunk) and every store of the value in the run; an O1+ value Luau
+						-- did not predict must stay unpredicted (the register form)
+						ok = false -- v16k fix_62127 (CG1b): no O0 conversion (an unsized O0 table may be an assignment `t = {}` source:
+						-- never predicted; the predicted form is then wrong at O1 / O2 -- cg_forms_probe M1_REG, fuzz_ctor NEW)
+					end
+				end
+				if ok then
+					local t2 = table.clone(ctor)
+					t2.predHash, t2.predArr = hn, an -- the stores re-create the size: no padding
+					local init = st.values[1]
+					if init.t == "call" then
+						init = table.clone(init)
+						init.args = { t2, init.args[2] }
+					else
+						init = t2
+					end
+					for _, x in run do
+						p.code[x.pc].cgLocal = true
+					end
+					for _ = 1, #run + 1 do
+						table.remove(list, n)
+					end
+					table.insert(list, n, { t = "cglocal", r = R, init = init, stores = run, assign = st, pc = st.pc, hints = hints })
+					if self.chunk then
+						self.chunk.cgUsed = true -- (CG) a target-following form for BU2's chunk-wide gate (G5)
+					end
+				end
+				n += 1
+			end
+		end
+	end
 	-- v16k fix_62127 (BU2): an empty constructor (NEWTABLE 0 0) whose value reaches a keyed store -- directly, through
 	-- a call taking it as first argument (setmetatable returns it) or a MOVE -- keeps the input's unpredicted size at
 	-- every O level when printed here (registers are never Luau's predicted `local t = {}` form): input-anchored.
 	-- Followed by value (def-use), not by register number: registers are reused for unrelated values.
 	if self.chunk and not self.chunk.buAnchored then
 		local function keyedStore(j, r)
-			if j.b ~= r then
+			if j.b ~= r or j.cgLocal then -- v16k fix_62127 (CG): printed in the predicted local form
 				return false
 			end
 			if j.op == OP.SETTABLEKS or j.op == OP.SETTABLEN then
@@ -1263,7 +1519,9 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			return false
 		end
 		for i in eachInsn(p) do
-			if i.op == OP.NEWTABLE and i.b == 0 and (i.aux or 0) == 0 and reachesStore(i, i.a, 0) then
+			-- v16k fix_62127 (CG R1): at O1+ input (chunk.cgLevel 1) an UNSIZED empty constructor is not Luau's predicted
+			-- local form (that would be sized): its register form is unpredicted at every level, like the source (no anchor)
+			if i.op == OP.NEWTABLE and i.b == 0 and (i.aux or 0) == 0 and self.chunk.cgLevel ~= 1 and reachesStore(i, i.a, 0) then
 				self.chunk.buAnchored = true
 				break
 			end
@@ -2012,9 +2270,57 @@ local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: ca
 			-- v16k integ (#30 read2 f69ec510, port before fix_p's block statement loop):
 			self:seedConstructors(stmts, p) -- v16k read2: dispatch predeclares registers, so it cannot use local prediction.
 			for n, st in stmts do
-				local fixed = fixStmt(st) -- v16k fix_p: budget the lowered form inside WX's dispatcher.
-				if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, st.pc) end
-				self:stmt(fixed, fctx, out, n == #stmts)
+				if st.t == "cglocal" then
+					-- v16k fix_62127 (CG): the predicted local form needs one more local: only outside the spilled register
+					-- file and with a free slot (Luau: 200 locals per function; fctx.dispatchLocals counts this function's,
+					-- native loop locals included)
+					if not spill and fctx.dispatchLocals + 1 <= 200 then
+						self:line(out, fctx, "do")
+						fctx.indent += 1
+						fctx:pushScope()
+						local nm = fctx:uniqueName("tbl")
+						fctx:declare(-1000000, nm)
+						self:line(out, fctx, "local " .. nm .. " = " .. self:expr(fixExpr(st.init), fctx, 0))
+						for _, x in st.stores do
+							local s2 = table.clone(x)
+							s2.targets = { Index(Reg(-1000000), x.targets[1].key) }
+							self:stmt(fixStmt(s2), fctx, out, false)
+						end
+						if #st.hints > 0 then
+							-- v16k fix_62127 (CG hints): never runs; sizes `nm` like the source's later stores do
+							self:line(out, fctx, "if false then -- table-size hint (Luau's shape prediction counts these stores)")
+							fctx.indent += 1
+							for _, key in st.hints do
+								self:line(out, fctx, self:expr(Index(Reg(-1000000), key), fctx, 0) .. " = nil")
+							end
+							fctx.indent -= 1
+							self:line(out, fctx, "end")
+						end
+						self:line(out, fctx, self:expr(Reg(st.r), fctx, 0) .. " = " .. nm)
+						fctx:popScope()
+						fctx.indent -= 1
+						self:line(out, fctx, "end")
+					else
+						-- the register form keeps the input's size: input-anchored (BU2's G4 skipped these stores)
+						if self.chunk then
+							self.chunk.buAnchored = true
+						end
+						local seq = { st.assign }
+						for _, x in st.stores do
+							table.insert(seq, x)
+						end
+						self:seedConstructors(seq, p) -- the seed #30 gives these statements unconverted
+						for k, x in seq do
+							local fixed = fixStmt(x)
+							if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, x.pc) end
+							self:stmt(fixed, fctx, out, n == #stmts and k == #seq)
+						end
+					end
+				else
+					local fixed = fixStmt(st) -- v16k fix_p: budget the lowered form inside WX's dispatcher.
+					if spill then budget(stmtNeed(fixed), fctx.dispatchLocals, st.pc) end
+					self:stmt(fixed, fctx, out, n == #stmts)
+				end
 			end
 			if not term then
 				go(b.endPc)

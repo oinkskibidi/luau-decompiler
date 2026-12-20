@@ -289,7 +289,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 						else
 							kk, vv = it.k, it.v
 						end
-						table.insert(items, { k = kk, v = vv, positional = it.positional })
+						table.insert(items, { k = kk, v = vv, positional = it.positional,
+							storeOp = it.storeOp, storePc = it.storePc })
 					end
 					local pi = 1
 					for k = n + 1, lastStore do
@@ -306,7 +307,7 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								if k < lastPlain then
 									v = temp(v, x.pc)
 								end
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							end
 						elseif isStore[k] then
 							local pl = plan[pi]
@@ -317,9 +318,10 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 								key, v = rejoinItemTemps(key, v, temp, x.pc, out)
 							end
 							if pl.positional then
-								table.insert(items, { v = v, positional = true })
+								table.insert(items, { v = v, positional = true, storePc = x.pc })
 							else
-								table.insert(items, { k = key, v = v })
+								-- v16k read2 BT: later optimized indexed stores must not become O1-predicted array fields (R22).
+								table.insert(items, { k = key, v = v, storeOp = p.code[x.pc] and p.code[x.pc].op, storePc = x.pc })
 							end
 						else
 							table.insert(out, x)
@@ -1063,7 +1065,7 @@ parseAuto = function(bytecode, options)
 end end --[[v16k integ: close R3]]
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
-local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
 	options = options or {}
 	if options.disassemble then
 		return Decompiler.disassemble(bytecode, options)
@@ -1072,7 +1074,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	chunk.outerSkip = outerSkip
 	chunk.buOff = outerSkip.buOff -- v16k fix_62127 (BU2): set by a retry below
 	chunk.ctorSkip = ctorSkip -- v16k read2: measured-overflow refusals survive a fresh analysis (R2).
+	chunk.forceRefusals = forceRefusals -- v16k fix_p (rollback): separate from inline/constructor retry policy.
 	chunk.inlineUsers, chunk.inlineLiterals, chunk.inlineCallers = {}, {}, {} -- v16k deinline2 BQ: accepted-site dependencies.
+	chunk.btTargetOnly = outerSkip.btTargetOnly -- v16k read2 R29: monotone whole-chunk endpoint choice.
 	if options.strict and chunk.trailingBytes > 0 then
 		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
 	end
@@ -1714,15 +1718,24 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		fctx.rtLocal = true
 	end
 	local body = printer:functionBody(chunk.main, fctx)
+	-- v16k fix_p (rollback): no policy decision or final output may consume a refused attempt's state.
+	if forceRefusals and #forceRefusals.pending > 0 then
+		return nil
+	end
 	if printer.retryOuter then
 		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
 	end
 	if printer.retryOuter or printer.retryCtor then
 		return nil
 	end
+	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
+	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
+		outerSkip.btTargetOnly = true
+		return nil
+	end
 	-- v16k fix_62127 (BU2): one endpoint for the whole program -- a BU refusal follows the target O level, an
 	-- input-anchored table the input level: with both in this output, decompile again with the refusals off
-	if chunk.buRefused and chunk.buAnchored and not outerSkip.buOff then
+	if (chunk.buRefused or chunk.cgUsed) and chunk.buAnchored and not outerSkip.buOff then -- v16k fix_62127 (CG): + cgUsed
 		outerSkip.buOff = true
 		return nil
 	end
@@ -1774,6 +1787,23 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	return header .. body
 end
 
+-- v16k fix_p (rollback): clone the retry data graph without adding a chunk-level binding.
+function Printer.copyAttemptState(x, seen)
+	if type(x) ~= "table" then
+		return x
+	end
+	seen = seen or {}
+	if seen[x] then
+		return seen[x]
+	end
+	local result = {}
+	seen[x] = result
+	for k, v in x do
+		result[k] = Printer.copyAttemptState(v, seen)
+	end
+	return result
+end
+
 function Decompiler.decompile(bytecode, options)
 	-- v16j: keep public argument-error locations and include all retry work in lastInfo.ms (regress RDI11)
 	if type(bytecode) ~= "string" then
@@ -1783,13 +1813,40 @@ function Decompiler.decompile(bytecode, options)
 	-- v16j: refusals are monotone and call-site-specific; retry until every emitted binding is real
 	-- (regress RDI11_definition_outside_printed_scope).
 	local outerSkip, ctorSkip = { inline = {} }, {} -- v16k deinline2 BQ: print-time frame refusals survive reparsing.
+	-- v16k fix_p (rollback): only refusal decisions survive an abandoned forced attempt.
+	local forceRefusals = options and options.forceDispatch and { known = {}, pending = {} } or nil
 	for _ = 1, 256 do
-		local source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		local source
+		if forceRefusals then
+			forceRefusals.pending = {}
+			local attempt = Printer.copyAttemptState({ outerSkip, ctorSkip })
+			local ok, result = pcall(decompileOnce, bytecode, options, attempt[1], clock0, attempt[2], forceRefusals)
+			if #forceRefusals.pending > 0 then
+				local added = false
+				for _, refusal in forceRefusals.pending do
+					if forceRefusals.known[refusal.id] == nil then
+						forceRefusals.known[refusal.id] = refusal.reason
+						added = true
+					end
+				end
+				if not added then
+					error("internal error: repeated forced-dispatch refusal", 0)
+				end
+			else
+				if not ok then
+					error(result, 0)
+				end
+				outerSkip, ctorSkip = attempt[1], attempt[2]
+				source = result
+			end
+		else
+			source = decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
+		end
 		if source then
 			return source
 		end
 	end
-	-- each retry disables at least one more call site, so this cannot happen; never loop forever
+	-- Each retry adds a refusal or advances an existing policy; never loop forever.
 	error("internal error: printed bindings or constructor locals did not converge", 0)
 end end --[[v16k integ (kH): close H8]]
 
