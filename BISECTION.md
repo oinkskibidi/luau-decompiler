@@ -75,4 +75,15 @@ What closed it, all output-identical except the targeted fixes:
 - #103: scope wrapping, DE.
 - #110: mixed constructor fields.
 
-v17 is no longer slower than stable on the corpus. Promotion still requires a full strict gate with no known-failure exceptions (81 fallback keys remain, #58/#86) and the scaling gate.
+v17 is no longer slower than stable on the corpus.
+
+Re-check after the next merges (run [50617333636](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50617333636), 45 rounds, A/A 0.9986 [0.9950, 1.0009]); all q values are vs stable v16j, measured in one process:
+
+| main | q vs v16j |
+|---|---|
+| `d28d029` | 0.9895 |
+| + #83 DY | 0.9916 |
+| + #112 nested calls | 0.9927 |
+| + #80 DJ (`103fb37`) | 0.9927 [0.9913, 0.9952] |
+
+Correctness fixes landing on top keep v17 faster than stable. Promotion still requires a full strict gate with no known-failure exceptions (81 fallback keys remain, #58/#86) and the scaling gate.
