@@ -736,15 +736,15 @@ end
 
 -- v16j perf: deinline's plainPrefixKey (moved here unchanged, same cache P.diKey2): the shapes of the callee's first
 -- two instructions when both are plain, else false. Not protected: a shape error is raised to the caller.
-local function diKey2Of(P)
+local plainShared local function diKey2Of(P) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local key = P.diKey2
 	if key == nil then
 		key = false
 		local a = P.origCode[0]
 		local b = a and P.origCode[a.size]
-		local function plain(x)
+		local plain = plainShared if not plain then function plain(x)
 			return x and DI_ALLOWED[x.op] and x.op ~= OP.MOVE and x.op ~= OP.CALL and x.op ~= OP.GETUPVAL
-		end
+		end plainShared = plain end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 		if plain(a) and plain(b) then
 			key = shapeOf(P, a) .. "|" .. shapeOf(P, b)
 		end
@@ -1030,7 +1030,7 @@ local function diFastCands(chunk, p, cands)
 end
 
 local feedsCall
-function deinline(chunk, p)
+local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- local functions defined in this function: closure register -> callee
 	local cands = {}
 	for i in eachInsn(p) do
@@ -1357,7 +1357,7 @@ function deinline(chunk, p)
 	local plainPrefixKey = diKey2Of -- v16j perf: moved to module level (unchanged), shared with diFastCands
 	-- v16k perf_c1: does callee P's MOVE at pc `at` begin the call-a-parameter pattern (MOVE A, param; MOVE A+1.. ;
 	-- CALL A n+1 1|2)? The structural test of matchInlined's literal path (same as move0 below)
-	local function beginsParamCall(P, at)
+	local beginsParamCall = beginsParamCallShared if not beginsParamCall then function beginsParamCall(P, at)
 		local PC = P.origCode
 		local mv = PC[at]
 		local A = mv.a
@@ -1370,7 +1370,7 @@ function deinline(chunk, p)
 		local ci = PC[q2]
 		return mv.b < P.numparams and ci ~= nil and ci.op == OP.CALL and ci.a == A and ci.b == n + 1
 			and (ci.c == 1 or ci.c == 2)
-	end
+	end beginsParamCallShared = beginsParamCall end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k perf_c1: the candidate loop runs under pcall only to restore the old error-path state (see below)
 	local loopOk, loopErr = pcall(function()
 	for candidateIndex, c in cands do

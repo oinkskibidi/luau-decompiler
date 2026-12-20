@@ -549,15 +549,15 @@ local ESCAPES = { ["\a"] = "\\a", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n"
 
 -- v16j: explicit ASCII classes: %c / %a / %w / %u depend on the C locale (e.g. Latin-1 letters, or bytes 128-159
 -- as control characters, which split UTF-8 sequences: regress R060)
-local function fmtString(s)
+local fmtStringEsc local function fmtString(s) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local pattern = utf8.len(s) and '[\0-\31\127\\"]' or '[\0-\31\127\\"\128-\255]'
-	local out = string.gsub(s, pattern, function(ch)
+	local out = string.gsub(s, pattern, fmtStringEsc or (function() fmtStringEsc = function(ch)
 		local e = ESCAPES[ch]
 		if e then
 			return e
 		end
 		return string.format("\\%03d", string.byte(ch))
-	end)
+	end return fmtStringEsc end)()) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	return '"' .. out .. '"'
 end
 

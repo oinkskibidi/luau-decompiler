@@ -317,7 +317,7 @@ local function closureWrittenSet(chunk, p)
 	return set
 end
 
-local function buildBlocks(chunk, p, knownLeaders)
+local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeaders) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local leaders = knownLeaders or computeLeaders(p)
 	local blocks, blockAt, blockOf = {}, {}, {}
 	local cur = nil
@@ -626,7 +626,7 @@ local function buildBlocks(chunk, p, knownLeaders)
 	-- appends a value right after the values inside it (post-order), so those are the elements just before it whose
 	-- orderParent is removed too. Only a choice of values to write out: the next attempt re-checks every order list of
 	-- the block as before.
-	local function findOrderViolations(list)
+	local findOrderViolations = findOrderViolationsShared if not findOrderViolations then function findOrderViolations(list)
 		local out = {}
 		for _ = 1, #list do
 			local v, vo, x = findOrderViolation(list)
@@ -655,7 +655,7 @@ local function buildBlocks(chunk, p, knownLeaders)
 			list = rest
 		end
 		return out
-	end
+	end findOrderViolationsShared = findOrderViolations end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local function liftBlock(b, noInline, strictOrder, from, barrier, batch)
 		CUR_BLOCK = b -- v16k fix_k (AK)
 		local L = Lifter.new(chunk, p, "main")

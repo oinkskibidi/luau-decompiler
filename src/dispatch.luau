@@ -267,7 +267,7 @@ end
 -- (fix_p's dispatch printer decides that on the final IR, after this pass): then no move is limited by the local budget.
 -- AB14: the helpers are local to this function (no new chunk-level locals: the decompiler's main chunk is near Luau's
 -- 200-local limit)
-local function moveDispatchCtors(p, split, canSpill)
+local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local function moveDispatchCtors(p, split, canSpill) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	if p.dispatchCtorsMoved or not p.nextTemp then
 		return
 	end
@@ -275,7 +275,7 @@ local function moveDispatchCtors(p, split, canSpill)
 	-- v16k fix_62127 (NEW1): review R1's scratch insertion `rN = {[kk] = true}` for key kk (a constant or a move temporary)
 	-- at pc, or nil when kk cannot raise or was already checked where it was evaluated (a later move of the same
 	-- constructor copies the checked temporary into a new one: keyChecked travels with it)
-	local function ctorKeyProbe(p, kk, pc)
+	local ctorKeyProbe = ctorKeyProbeShared if not ctorKeyProbe then function ctorKeyProbe(p, kk, pc)
 		if not ctorKeyMayRaise(kk) or kk.keyChecked then
 			return nil
 		end
@@ -286,7 +286,7 @@ local function moveDispatchCtors(p, split, canSpill)
 		p.ctorProbeReg = p.ctorProbeReg or p.nextTemp()
 		return { t = "assign", targets = { Reg(p.ctorProbeReg) },
 			values = { { t = "table", items = { { k = kk, v = K(true, "boolean") } } } }, pc = pc }
-	end
+	end ctorKeyProbeShared = ctorKeyProbe end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_62127 (bug AB): does statement x fill the cut constructor in register R? An index store into R, or a
 	-- SETLIST emulated as a call (call.setlistMulti: the multret `(function(t, ...) table.move(...) end)(R, ...)` or
 	-- `table.move({...}, 1, n, i, R)`) -- the same test rejoinCtors uses to take it into the constructor. Before, only
@@ -325,7 +325,7 @@ local function moveDispatchCtors(p, split, canSpill)
 	end
 	-- v16k fix_62127 (review R6): the registers Printer:dispatchBody declares as locals (its `used` set: registers in the
 	-- blocks' statements / conditions / loop headers, numeric / generic for registers, captures), counted the same way
-	local function dispatchUsedCount(p)
+	local dispatchUsedCount = dispatchUsedCountShared if not dispatchUsedCount then function dispatchUsedCount(p)
 		local used, seen = {}, {}
 		local function collect(x)
 			if type(x) ~= "table" or seen[x] then
@@ -374,14 +374,14 @@ local function moveDispatchCtors(p, split, canSpill)
 			n += 1
 		end
 		return n
-	end
+	end dispatchUsedCountShared = dispatchUsedCount end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_62127 (restack on AB14): dispatchRefOpen is local to moveDispatchCtors (no new chunk-level locals)
 	-- v16k fix_62127 (NEW5): may a closure that captured register R by reference be open at the creation (pc cpc, block
 	-- cb) of a constructor in R? A capture before cpc: open until a later CLOSEUPVALS a <= R (pc order, as before). A
 	-- capture at or after cpc: only if cb can be reached from it (a loop) without passing a CLOSEUPVALS a <= R. Before,
 	-- every later capture counted, so a cut constructor whose register is reused later by a by-reference captured local
 	-- kept its stores out of the move and stayed split (fuzz_r1 78854 forced: #t 0 instead of 5).
-	local function dispatchRefOpen(p, R, cpc, cb)
+	local dispatchRefOpen = dispatchRefOpenShared if not dispatchRefOpen then function dispatchRefOpen(p, R, cpc, cb)
 		local function closes(ii)
 			return ii.op == OP.CLOSEUPVALS and ii.a <= R
 		end
@@ -444,7 +444,7 @@ local function moveDispatchCtors(p, split, canSpill)
 			end
 		end
 		return open
-	end
+	end dispatchRefOpenShared = dispatchRefOpen end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_62127 (review R6, AB11): the temporaries split (= splitDispatchCtors) makes in one statement list (all blocks if list
 	-- is nil). AB12 (speed): the pass treats each statement on its own (its temporaries are fresh registers that only that
 	-- statement's rewrite reads, its scratch insertions are deduplicated only on those), so the count of a list is the sum
@@ -1136,7 +1136,7 @@ local function dispatchCtorArgs(self, x, fctx, isBoxRead, runsCode)
 	return { t = "call", fn = { t = "raw", code = "function(" .. table.concat(params, ", ") .. ") return "
 		.. self:expr(tbl, fctx, 0) .. " end" }, args = args }
 end
-function Printer:dispatchBody(p, fctx)
+local runsCodeShared function Printer:dispatchBody(p, fctx) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_close: here a close becomes a new box, so the blocks print from the lift that evaluated every value
 	-- computed before a CLOSEUPVALS ahead of it (buildBlocks; ledger AW)
 	if not p.dispatchLiftUsed then
@@ -1549,9 +1549,9 @@ function Printer:dispatchBody(p, fctx)
 		return { t = "call", fn = { t = "raw", code = "function(" .. table.concat(params, ", ") .. ") " .. body(refs) .. " end" },
 			args = args, multret = multret }
 	end
-	local function runsCode(x)
+	local runsCode = runsCodeShared if not runsCode then function runsCode(x)
 		return summarize(x).side
-	end
+	end runsCodeShared = runsCode end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local fixExpr, fixStmt
 	function fixExpr(e)
 		if type(e) ~= "table" then

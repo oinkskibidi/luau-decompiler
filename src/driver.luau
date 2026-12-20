@@ -39,13 +39,13 @@ local function isConstKey(e)
 end
 -- rebuild constructors that were cut by control flow (see fix_ctor_rejoin.py)
 -- v16k read2: only a measured printed-local overflow disables a constructor rewrite (M/R2).
-local function rejoinCtors(list, nextTemp, p)
+local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_62127 (restack on AB14): rejoinItemTemps is local to rejoinCtors (no new chunk-level locals)
 	-- v16k fix_62127 (AQ): temporaries for one constructor item / store that rejoinCtors moves past an intermediate
 	-- statement, in the bytecode's order: a register key (no seq / copied) is read by the SETTABLE after the value, a
 	-- computed key before it; a key that may raise (nil / NaN) is then inserted into a scratch table right there, so the
 	-- intermediate statement does not run before its error (review R1 / R2 rule of the state-machine path)
-	local function rejoinItemTemps(k, v, temp, pc, out)
+	local rejoinItemTemps = rejoinItemTempsShared if not rejoinItemTemps then function rejoinItemTemps(k, v, temp, pc, out)
 		if k and k.t == "reg" and not k.seq and not k.copied then
 			v = temp(v, pc)
 			k = temp(k, pc)
@@ -61,7 +61,7 @@ local function rejoinCtors(list, nextTemp, p)
 				values = { K(true, "boolean") }, pc = pc })
 		end
 		return k, v
-	end
+	end rejoinItemTempsShared = rejoinItemTemps end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k fix_62127 (restack on AB14): setlistArrayCount is local to rejoinCtors (no new chunk-level locals)
 	-- v16k fix_62127 (AS): array slots a SETLIST emulation adds to the constructor's declared array size (NEWTABLE aux):
 	-- Luau counts a trailing multret call there but not a trailing `...` (`{1, 2, g()}` aux 3, `{1, 2, ...}` aux 2)

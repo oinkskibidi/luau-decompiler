@@ -87,3 +87,43 @@ cache change. Do not rerun the splitter over live `src/`. `check.py` takes
 the unsplit path, bundle path and a check: `globals`, `bindings`, `load`,
 `codegen` or `outputs`. `bindings` needs the map. See
 [testing](TESTING.md#modular-build-and-identity-checks-root) for the switch proof.
+
+### Callback sharing
+
+Luau can share callbacks that capture immutable chunk locals. Moving those
+locals inside wrappers can change `DUPCLOSURE` to `NEWCLOSURE`. The separate
+`closure_fix.py` patch lazily stores ten callbacks in module locals without
+moving lines. It checks each captured binding is an unwritten chunk local
+in the patched flat build. Do not turn a cached callback into one capturing
+per-call state. The cache preserves reuse, **not literal opcode identity**:
+the first call can still execute `NEWCLOSURE`.
+
+```sh
+ref=builds/LuauDecompiler_v16k55.luau
+new=builds/LuauDecompiler_v17_wip.luau
+python bundle/check.py "$ref" "$new" codegen --closure-fix
+```
+
+This migration-only check prints direct deltas, reconstructs the proven
+patch and nested split from the reference, requires the exact resulting
+bytes, then compares codegen with the patched flat file. Plain `codegen`
+against unpatched K55 rejects the cache instructions by design. The
+comparison excludes the main chunk, normalizes upvalue indices and reports
+capture-kind differences separately. At both g0 and g1:
+
+| Reference vs cached bundle | O0 identical | O1 identical | O2 identical |
+| --- | ---: | ---: | ---: |
+| K55 | 505/513 | 505/513 | 497/513 |
+| K55 with the cache patch only | 514/514 | 508/514 | 507/514 |
+
+The eight edited functions are `fmtString`, `lateCopyHazard`, `diKey2Of`,
+`deinline`, `buildBlocks`, `rejoinCtors`, `moveDispatchCtors` and
+`dispatchBody`. The extra functions are 15 wrappers and the `fmtString`
+cache initializer. At O2, `fmtConst`, `interp`, `expr` and the anonymous
+function at line 17579 no longer inline `fmtString`; `walk`, `fixExpr` and
+`fixStmt` call the cached helpers rather than inlining them. `liftBlock`
+forwards a variable result count from `findOrderViolations` instead of a
+statically inferred single result. With the same caches on both sides,
+the remaining differences are first-use closure creation in the anonymous
+initializer, `lateCopyHazard`, `diKey2Of`, `deinline`, `moveDispatchCtors`,
+`dispatchBody` and, at O2, `fmtString`. None of these comparisons measures CPU.

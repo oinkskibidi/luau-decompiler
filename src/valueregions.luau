@@ -120,7 +120,7 @@ end
 -- the local itself, in an operand that Luau reads from the local's register only when the instruction runs (after
 -- the other operands; see LATE_OPS): if another operand can run code, that code could change the variable first.
 -- Such regions stay statements, where the copy is ordered (regress RD008)
-local function lateCopyHazard(p, tree)
+local runsShared local function lateCopyHazard(p, tree) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	-- v16k perf_c1: no by-reference capture in p -> no operand is a copy -> false (the walk below has no effects)
 	if next(refCapAll(p)) == nil then
 		return false
@@ -128,9 +128,9 @@ local function lateCopyHazard(p, tree)
 	local function copy(x)
 		return type(x) == "table" and x.t == "regref" and x.copied and refCapAll(p)[x.r] == true
 	end
-	local function runs(x)
+	local runs = runsShared if not runs then function runs(x)
 		return summarize(x).side
-	end
+	end runsShared = runs end -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local seen = {}
 	local function walk(e)
 		if type(e) ~= "table" or e.t == "closure" or seen[e] then
