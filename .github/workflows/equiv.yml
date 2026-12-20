@@ -2,6 +2,10 @@ name: Output equivalence
 on:
   workflow_dispatch:
     inputs:
+      triage:
+        description: Run behaviour triage instead (uses only new and tests, both repository paths)
+        type: boolean
+        default: false
       ref:
         description: Reference build (PATH or REF:PATH)
         type: string
@@ -49,7 +53,42 @@ env:
   SHARDS: ${{ inputs.shards }}
 
 jobs:
+  triage:
+    if: inputs.triage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run differential oracle
+        shell: bash
+        env:
+          K: ${{ matrix.shard }}
+        run: |
+          if [[ "$TESTS" == tests/all.luau ]]; then
+            python tests/suite_files.py > tests/all.luau
+          fi
+          python -u tests/triage_cases.py "./$NEW" "./$TESTS" "$K/2" | tee "triage-$K.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: triage-${{ matrix.shard }}
+          path: triage-${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
   plan:
+    if: ${{ !inputs.triage }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
