@@ -15,9 +15,10 @@ on:
         type: string
         default: ''
       generator:
-        description: Generator (fuzz_r1, fuzz_r2, fuzz_r3b or fuzz_r3a2; leave empty for a suite case)
-        type: string
-        default: ''
+        description: Source of the test case
+        type: choice
+        options: [suite, fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4]
+        default: suite
       seed:
         description: Numeric seed for the generator
         type: string
@@ -66,6 +67,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           KIND: ${{ inputs.kind }}
         run: |
+          if [[ "$GENERATOR" == suite ]]; then GENERATOR=''; fi
           python tests/reduce_ci.py --build "$BUILD" --case-file "$CASE_FILE" --case-name "$CASE_NAME" \
             --generator "$GENERATOR" --seed "$SEED" --config "$CONFIG" --mode "$MODE" --kind "$KIND"
           {
