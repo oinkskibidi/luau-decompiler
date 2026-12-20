@@ -49,11 +49,9 @@ local z, t = 0, {}
 t.n = g(t)
 for k in pairs(t) do print(z, k) end
 --== DG_TWO_SLOTS
--- Two predicted record slots. An alias inserts an array key first, changing
--- when the table rehashes if the records are preallocated.
+-- The compiler counts both indices even when the first store does not run.
+-- Index 2 alone stays in the hash part unless two array slots were reserved.
 local z, t = 0, {}
-local a = t
-a[1] = true
-t.c = true
-t.on = true
-for k in pairs(t) do print(z, k) end
+if ... then t[1] = true end
+t[2] = true
+print(z, #t)
