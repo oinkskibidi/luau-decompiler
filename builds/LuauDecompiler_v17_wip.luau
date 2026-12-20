@@ -9150,18 +9150,39 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 	end
 	-- repeat-until whose condition exits forward and falls into the back jump
+	-- v16k fix_gij: ... or into the scope close in front of it: when the body's locals are captured, Luau closes them
+	-- before the back jump (`CLOSEUPVALS; JUMPBACK`) and again at the exit; that block is the until-condition's "false"
+	-- target (read1's readability survey #2a, SV07: such loops printed as `while true do .. if c then break end end`)
 	local lb = p.blockOf[L]
-	if lb.start == L then
-		local prev = self:blockEndingAt(L)
-		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == L then
+	local Lb = L
+	if lb.start < L then
+		local onlyClose = true
+		for q = lb.start, L - 1 do
+			local qi = p.code[q]
+			if qi and qi.op ~= OP.CLOSEUPVALS then
+				onlyClose = false
+			end
+		end
+		for _, st in lb.stmts do
+			if st.t ~= "close" then
+				onlyClose = false
+			end
+		end
+		if onlyClose then
+			Lb = lb.start
+		end
+	end
+	if lb.start == Lb then
+		local prev = self:blockEndingAt(Lb)
+		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == Lb then
 			local cs = prev
 			local t0 = jumpTarget(prev.term)
-			if t0 == L or t0 == exit or (t0 >= cs.start and t0 < L) then
+			if t0 == Lb or t0 == exit or (t0 >= cs.start and t0 < Lb) then
 				while #cs.stmts == 0 do
 					local pp = self:blockEndingAt(cs.start)
 					if pp and pp.start >= h.start and pp.cond and (pp ~= h or #pp.stmts > 0) then
 						local t1, t2 = jumpTarget(pp.term), pp.term.pc + pp.term.size
-						if (t1 == L or t1 == exit or (t1 >= cs.start and t1 < L)) and (t2 == L or t2 == exit or (t2 >= cs.start and t2 < L)) then
+						if (t1 == Lb or t1 == exit or (t1 >= cs.start and t1 < Lb)) and (t2 == Lb or t2 == exit or (t2 >= cs.start and t2 < Lb)) then
 							cs = pp
 						else
 							break
@@ -9170,11 +9191,11 @@ function Structurer:loop(out, h, L, e, ctx)
 						break
 					end
 				end
-				cs = self:untilStart(h, cs, L)
+				cs = self:untilStart(h, cs, Lb)
 				local nodes = {}
 				local hasExit = false
 				for _, bb in p.blocks do
-					if bb.start >= cs.start and bb.start < L then
+					if bb.start >= cs.start and bb.start < Lb then
 						table.insert(nodes, bb)
 						if bb.term and jumpTarget(bb.term) == exit then
 							hasExit = true
@@ -9184,7 +9205,7 @@ function Structurer:loop(out, h, L, e, ctx)
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
 				local bypass = false
 				for _, bb in p.blocks do
-					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
+					if bb.start >= h.start and bb.start < cs.start and bb.term and (jumpTarget(bb.term) == L or jumpTarget(bb.term) == Lb) then
 						bypass = true
 					end
 				end

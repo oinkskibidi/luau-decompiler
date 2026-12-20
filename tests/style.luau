@@ -1718,3 +1718,123 @@ if 5 <= M.N(9) then
 end
 local b = 3 < M.N(2)
 print(a, b)
+
+--== RD2A_01_SV07_repeat_with_captured_locals
+-- read1 survey #2a (SV07): a repeat whose body locals are captured printed as `while true do .. if c then break end end`
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until g >= 2 or u > 7
+--@ absent: while true do
+local F = {}
+local g = 0
+repeat
+	g += 1
+	local u = g * 3
+	F[#F + 1] = function()
+		return u
+	end
+	local c = #F
+	F[#F + 1] = function()
+		c += 1
+		return c
+	end
+until g >= 2 or u > 7
+print(#F, F[1](), F[2](), F[3](), F[4]())
+
+--== RD2A_02_repeat_captured_simple_until
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until n >= 3
+--@ absent: while true do
+local F = {}
+local function build()
+	local n = 0
+	repeat
+		n += 1
+		local k = n * 10
+		F[#F + 1] = function()
+			return k
+		end
+	until n >= 3
+	return n
+end
+print(build(), F[1](), F[2](), F[3]())
+
+--== RD2A_03_repeat_captured_with_break
+-- O1/O2 only: at O0 the loop's exit is a bare CLOSEUPVALS falling into the return and the closed `break` jumps past it,
+-- so Structurer:loop's v13e continuation (tails) prints `while true` first (pre-existing, v4n too; not addressed here)
+--@ configs: O1g2 O2g2
+--@ present: until i >= 4
+--@ absent: while true do
+local F = {}
+local function run(stop)
+	local i = 0
+	repeat
+		i += 1
+		local v = i + 100
+		F[#F + 1] = function()
+			v += 1
+			return v
+		end
+		if i == stop then
+			break
+		end
+	until i >= 4
+	return i
+end
+print(run(2), run(9), #F, F[1](), F[1](), F[#F]())
+
+--== RD2A_04_repeat_captured_until_reads_captured
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until total > 20 or s > 8
+--@ absent: while true do
+local F = {}
+local total = 0
+repeat
+	local s = total + 3
+	F[#F + 1] = function()
+		s *= 2
+		return s
+	end
+	total += s
+until total > 20 or s > 8
+print(total, F[1](), F[#F]())
+
+--== RD2A_05_nested_repeat_captured
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until b >= 2
+--@ present: until a >= 2
+--@ absent: while true do
+local F = {}
+local a = 0
+repeat
+	a += 1
+	local b = 0
+	repeat
+		b += 1
+		local p = a * 10 + b
+		F[#F + 1] = function()
+			return p
+		end
+	until b >= 2
+until a >= 2
+print(#F, F[1](), F[2](), F[3](), F[4]())
+
+--== RD2A_06_while_true_break_with_capture_stays_while
+-- control: a while-true loop ending in `if c then break end` with a captured local keeps its shape at O0 (its break
+-- closes the capture itself: `CLOSEUPVALS; JUMP exit`); at O1/O2 it is bytecode-identical to `repeat .. until n >= 3`
+-- (AMBIG), where printing the repeat is fine
+--@ configs: O0g2
+--@ present: while true do
+--@ absent: repeat
+local F = {}
+local n = 0
+while true do
+	n += 1
+	local q = n
+	F[#F + 1] = function()
+		return q
+	end
+	if n >= 3 then
+		break
+	end
+end
+print(n, F[1](), F[3]())
