@@ -314,6 +314,8 @@ Run **Profile decompiler** (`profile.yml`) with `base` and `candidate`
 (default v16j verified and v17_wip). It also runs on PRs changing the profiler
 or its workflow. One job uses the same corpus builder and defaults as the
 speed gate. Check the corpus hash in the summary or `profile` artifact.
+Each pass counts failed decompiles and reports the first failing chunk instead
+of ranking an incomplete sample. A new run on the same ref cancels the previous one.
 
 Six interleaved rounds compare the candidate with the mean of two base VMs.
 Rows rank median paired changes as a percentage of the entire base profile,
