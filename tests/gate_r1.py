@@ -1,11 +1,14 @@
-"""gate_r1.py BUILD TAG [--fuzz1 S0:N] [--fuzz2 S0:N] [--fuzz3b S0:N] [--fuzz3a2 S0:N] [--chunk N] [--jobs N] [--no-robust] [--fb]
+"""gate_r1.py BUILD TAG [--fuzz1 S0:N] [--fuzz2 S0:N] [--fuzz3b S0:N] [--fuzz3a2 S0:N] [--fuzz4 S0:N] [--chunk N] [--jobs N] [--no-robust] [--fb]
 Full correctness gate, parts run in parallel (correctness only -- never benchmark while this runs):
   suite   harness_r3 BUILD all.luau normal forced roblox       (all.luau rebuilt from hand_r1+hand_r2+regress)
   seeds   seeds_r1 BUILD <38 historical fuzz_r1 seeds> --modes normal,forced
   fuzz1   fuzz_r1 BUILD in chunks, modes normal forced roblox
   fuzz2   fuzz_r2 BUILD in chunks, modes normal forced roblox
+  fuzz4   fuzz_r4 BUILD in chunks, modes normal forced roblox (opt-in)
   robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
   style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
+  style_forced  style_dispatch BUILD style_forced.luau (forced mode)
+  modules  modules/harness_ck harness BUILD modules/regress_modules.luau normal forced roblox
   stress  stress_r1 BUILD --modes normal,roblox (programs near Luau's local / nesting limits)
   fbcount fallback count over all.luau (no new fallbacks) [+ the fuzz1 range with --fb] (normal mode)
   --known FILE  allow exact failure keys with bug references (see docs/TESTING.md)
@@ -220,7 +223,8 @@ else:
     by_name = {result[0]: result for result in results}
     results = [by_name.get(name, (name, 1, 0, "FAIL missing worker result")) for name in parts]
 summary = [f"# gate_r1 build={os.path.basename(build)} sha256={build_sha} "
-           f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} robust={not no_robust} python={sys.version.split()[0]}"]
+           f"tag={tag} cases={ncases} fuzz1={f1} fuzz2={f2} fuzz3b={f3b} fuzz3a2={f3a2} "
+           f"fuzz4={args.fuzz4} robust={not no_robust} python={sys.version.split()[0]}"]
 ok = True
 badtests = []
 xfail = set()

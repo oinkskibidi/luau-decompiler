@@ -47172,7 +47172,7 @@ print(1 / a.y, 1 / b.y, a.z, b.z, b.x ~= b.x)
 -- unchanged at the lead's request; k6: same-level 9/18 per mode for the pair (vector O1g0-O2g2, builtin O2g0-O2g2).
 -- VARIANT of a known ledger letter (AV = gen_r5c NEW1), NOT a new root cause -- for fix_f's AV acceptance set
 -- (the ledger's AV note: "verify against Luau's own folding").
--- Found: gen_r5c hand probe /tmp/probes/probes4.luau P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
+-- Found: gen_r5c hand probe P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
 -- Fails: k6 2aaf7690 normal, forced, roblox O2g0-O2g2 (O0/O1 do not fold builtin calls); mismatch.
 -- Luau's O2 builtin folding turns math.log(-1) and math.acos(2) into the POSITIVE NaN 7ff8000000000000; the
 -- decompiler prints the folded constant as `0/0`, which evaluates to the negative NaN fff8000000000000.
@@ -83550,3 +83550,42 @@ local named = debug.info(t[1], "n") == "control"
 for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
 	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
 end
+
+--== DJ_named_local_and_anonymous_control
+-- Dispatch assigned anonymous closures to registers, losing the original
+-- function name at g1/g2. An anonymous initializer must stay anonymous.
+local function hello()
+	return debug.info(1, "n")
+end
+local f = function() return 3 end
+print(debug.info(hello, "n"), hello(), debug.info(f, "n"), f())
+
+--== DJ_recursive_value_capture
+-- The wrapper must name the function it returns, including recursive calls.
+local function fact(n)
+	if n <= 1 then return 1 end
+	return n * fact(n - 1)
+end
+print(debug.info(fact, "n"), fact(5))
+
+--== DJ_reassigned_self
+-- A reference capture must still see a later assignment, not the named local.
+local function step(n)
+	if n == 0 then return 1 end
+	return step(n - 1)
+end
+local saved = step
+print(debug.info(saved, "n"), saved(1))
+step = function() return 2 end
+print(saved(1), debug.info(step, "n"))
+
+--== DJ_capture_parameter_collision
+-- A generated wrapper parameter called cap1 would hide the captured value.
+local function make(k)
+	local function cap1(x)
+		return k + x
+	end
+	return cap1
+end
+local add = make(3)
+print(debug.info(add, "n"), add(4))
