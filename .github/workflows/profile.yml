@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -32,7 +34,49 @@ jobs:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
+          PYTHONPATH=tests python -u - <<'PY' | tee profile.txt
+          import os, subprocess, time, math
+          from pathlib import Path
+          from prof_r3 import profile, Runner
+          from stress_r1 import many_closures
+          from harness_r3 import compile_src
+          stable = Path(os.environ['BASE']).read_text()
+          path = os.environ['CANDIDATE']
+          before = subprocess.check_output(['git','show','fcd05c3:'+path]).decode()
+          after = Path(path).read_text()
+          bc = compile_src(many_closures(512), 2, 0)
+          assert bc[0]
+          for wrapped in (False, True):
+              profile([stable, stable, before], [bc], 3, wrapped)
+              if before != after:
+                  profile([before, before, after], [bc], 3, wrapped)
+          if before == after:
+              raise SystemExit
+          for o, g in [(2,0),(1,2)]:
+              times = []
+              for n in [256,512,1024]:
+                  bc = compile_src(many_closures(n),o,g)
+                  assert bc[0]
+                  runners = [Runner(s.encode(), [bc]) for s in [stable,before,after]]
+                  calls = [r.vm.load_chunk('local chunks = ... local t = DEC.decompile(chunks[1], {header=false}) return t, DEC.lastErrorCount') for r in runners]
+                  samples = [[],[],[]]
+                  outputs = [None]*3
+                  for k in range(3):
+                      for j in range(3):
+                          i = (j+k)%3
+                          r = runners[i]
+                          r.vm.load_chunk('collectgarbage("collect")')()
+                          t = time.process_time()
+                          text, errors = calls[i](r.chunks)
+                          samples[i].append(time.process_time()-t)
+                          assert not errors and text.as_bytes()
+                          assert not k or outputs[i] == text.as_bytes()
+                          outputs[i] = text.as_bytes()
+                  assert outputs[1] == outputs[2]
+                  times.append(list(map(min,samples)))
+                  print('CPU',o,g,n,times[-1],'same as stable',outputs[0]==outputs[1])
+              print('exponents', [math.log2(y/x)/2 for x,y in zip(times[0],times[-1])])
+          PY
           {
             echo '```text'
             cat profile.txt
