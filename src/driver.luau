@@ -127,6 +127,13 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 					and not mentionsReg(x.values[1], R) then
 					table.insert(stores, m)
 					lastStore = m
+					-- Without SETLIST every further store adds a hash item. For a
+					-- zero-array target the first matching prefix wins; if there
+					-- are positional items already, no prefix can match at all.
+					if not hasSetlist and #stores == 1 and tbl.ntAux == 0
+						and encodedHashSize(#tbl.items + 1) >= tbl.ntB then
+						break
+					end
 					if x.setlist then
 						namedAt = nil
 					end

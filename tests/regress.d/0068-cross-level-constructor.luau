@@ -18,3 +18,16 @@ local function capture(...)
 	print(t[1], t[2], u[1], u[2])
 end
 capture("one", "two")
+--== R19_VARIABLE_KEY_OPEN_LIST
+-- The open positional tail reserves zero fixed slots. SETLIST disables
+-- overwrite tracking, but the computed key still matters for stripped O0.
+local function dump(k, ...)
+	local t = {[k] = "key", ...}
+	local m = {}
+	m.c = "w"
+	m.on = "w"
+	m.name = "name"
+	print(t[k], t[1], t[2])
+	for key in m do print(key) end
+end
+dump("field", "one", "two")

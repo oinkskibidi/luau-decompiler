@@ -923,9 +923,10 @@ local function markConstructors(p, leaders)
 			-- hash entries seen so far (NEWTABLE only): a store from a local register belongs to the constructor
 			-- only while the declared hash size still needs more entries
 			local hashSeen = 0
-			local function needHash()
-				return i.op == OP.NEWTABLE and encHash(hashSeen) < i.b
-			end
+			-- Invert encHash once: B=0 admits only zero, B=1 only one, then each
+			-- bucket starts just above half its capacity.
+			local hashMax = i.op == OP.NEWTABLE and i.b > 0 and 2 ^ (i.b - 1) or 0
+			local hashMin = hashMax > 0 and math.floor(hashMax / 2) + 1 or 0
 			-- v10: a keyed store is a constructor entry only if the constructor's declared shape still has room for
 			-- it (NEWTABLE: encoded hash size; DUPTABLE: key present in the template). Otherwise folding it would
 			-- change the table's allocation and thus #t for tables with holes (regress_r1 R004).
@@ -954,6 +955,7 @@ local function markConstructors(p, leaders)
 			-- (only for constructors without positional items: with positional items the compiler sizes the array
 			-- part from them and [k] keys are hash entries; regress R018)
 			local hasPositional = false
+			local mayHaveNumericKey = false
 			do
 				local q = i.pc + i.size
 				while q < p.sizecode and not leaders[q] do
@@ -961,10 +963,15 @@ local function markConstructors(p, leaders)
 					if jj.op == OP.SETLIST and jj.a == r then
 						hasPositional = true
 						break
+					elseif (jj.op == OP.SETTABLE or jj.op == OP.SETTABLEN) and jj.b == r then
+						mayHaveNumericKey = true
 					end
 					q += jj.size
 				end
 			end
+			-- Only numeric keys can advance idxSeen or seqIdx. Decide before the
+			-- scan so records preceding the first numeric key are still tracked.
+			local trackOverwrite = i.op == OP.NEWTABLE and mayHaveNumericKey and not hasPositional
 			local function inArray(j)
 				return i.op == OP.NEWTABLE and not hasPositional and j.op == OP.SETTABLEN and (j.c + 1) <= (i.aux or 0)
 			end
@@ -980,7 +987,7 @@ local function markConstructors(p, leaders)
 				if DI_CHUNK and DI_CHUNK.buOff then
 					return false
 				end
-				if j.op ~= OP.SETTABLEKS or hasPositional or encHash(hashSeen) ~= i.b then
+				if j.op ~= OP.SETTABLEKS or hashSeen < hashMin or hashSeen > hashMax then
 					return false
 				end
 				local kk = p.k[j.aux]
@@ -1005,11 +1012,6 @@ local function markConstructors(p, leaders)
 				else
 					key, num = regConst[j.c], regNum[j.c]
 				end
-				-- At O0 even a computed key can become [1] after folding at O1+.
-				-- Keep ambiguous empty locals on the same endpoint as that constructor.
-				if not key and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
-					DI_CHUNK.dgVariableKey = true
-				end
 				if key ~= nil then
 					ctorKeys[key] = true
 					-- printed as a record `name = v` (a reserved word counts as one here: refusing a fold is always safe)
@@ -1028,14 +1030,14 @@ local function markConstructors(p, leaders)
 				end
 				if i.op == OP.NEWTABLE then
 					-- v16k fix_62127 (BU): flagged for the Lifter / rejoinCtors (recomputed whenever the scan reaches j)
-					j.ctorStop = surplusOverwrite(j) or nil
+					j.ctorStop = trackOverwrite and surplusOverwrite(j) or nil
 					if j.ctorStop then
 						if DI_CHUNK then
 							DI_CHUNK.buRefused = true -- v16k fix_62127 (BU2)
 						end
 						return false
 					end
-					return encHash(hashSeen + 1) <= i.b
+					return hashSeen < hashMax
 				end
 				if j.op == OP.SETTABLEKS then
 					local kk = p.k[j.aux]
@@ -1066,7 +1068,7 @@ local function markConstructors(p, leaders)
 				if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
 					local pid = op == OP.NEWCLOSURE and p.p[j.d] or (p.k[j.d] and p.k[j.d].proto)
 					closureName[j.a] = pid and DI_CHUNK and DI_CHUNK.protos[pid] and DI_CHUNK.protos[pid].debugname or nil
-				elseif op ~= OP.CAPTURE then
+				elseif op ~= OP.CAPTURE and op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						closureName[w] = nil
 					end
@@ -1092,7 +1094,7 @@ local function markConstructors(p, leaders)
 					local kk = p.k[j.aux]
 					regConst[j.a] = kk and kk.type == "string" and kk.value or nil
 					regNum[j.a] = kk and kk.type == "number" and kk.value or nil -- v16k fix_62127 (BU)
-				else
+				elseif op ~= OP.SETTABLEKS then
 					for _, w in writesOf(j) do
 						regConst[w] = nil
 						regNum[w] = nil -- v16k fix_62127 (BU)
@@ -1105,6 +1107,11 @@ local function markConstructors(p, leaders)
 					break
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN) and j.b == r and j.a > r then
 					j.ctor = true
+					-- A computed key can fold to [1] at O1+. Track it even when
+					-- an open SETLIST tail disables overwrite tracking.
+					if op == OP.SETTABLEN and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -1113,21 +1120,28 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETTABLE and j.b == r and j.a > r and j.c > r then
 					j.ctor = true
+					if not regConst[j.c] and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
 					end
 					hashSeen += 1
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN or op == OP.SETTABLE) and j.b == r and j.a ~= r
-					and (op ~= OP.SETTABLE or j.c ~= r) and (needHash() or tmplKeys ~= nil) then
+					and (op ~= OP.SETTABLE or j.c ~= r) and (hashSeen < hashMin or tmplKeys ~= nil) then
 					-- v11: SETTABLEN included ([n] = local; regress R009)
 					-- key / value read from a local below the table register
 					-- v16k read2: an unfilled DUPTABLE template key fits independently of value register (RD5).
 					j.ctor = true
+					if (op == OP.SETTABLEN or (op == OP.SETTABLE and not regConst[j.c]))
+						and i.op == OP.NEWTABLE and i.aux == 0 and DI_CHUNK then
+						DI_CHUNK.dgVariableKey = true
+					end
 					i.ctorEnd = j.pc
 					if named then
 						table.insert(named.marked, j)
@@ -1135,7 +1149,7 @@ local function markConstructors(p, leaders)
 					if not inArray(j) then
 						hashSeen += 1
 					end
-					noteItem(j) -- v16k fix_62127 (BU)
+					if trackOverwrite then noteItem(j) end
 				elseif op == OP.SETLIST and j.a == r and j.b > r then
 					j.ctor = true
 					i.ctorEnd = j.pc
@@ -7911,8 +7925,8 @@ do (function(...) --------------------------------------------------------------
 -- Blocks + per-block lifting
 ----------------------------------------------------------------------------------------------------
 -- debug locals grouped by register (original order kept within each register)
-local EMPTY_LIST = {}
-local EMPTY_LOCVAR_INDEX = { lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end }
+local EMPTY_LIST = table.freeze({})
+local EMPTY_LOCVAR_INDEX = table.freeze({ lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end })
 -- v16k perf: sorted = true returns the sorted index of register r instead: rec.lvs = r's debug locals ordered by
 -- (startpc, position in the original list), rec.orig[n] = that position, rec.maxEnd[n] = the largest endpc of
 -- lvs[1..n], rec.from(x) = the first n with lvs[n].startpc >= x (#lvs + 1 if none). Built once per register and
@@ -12305,7 +12319,11 @@ function Printer:expr(e, fctx, ctxPrec)
 			self.errors += 1
 			return obj .. "[" .. fmtString(e.method) .. "](--[[self]] " .. self:exprList(e.args, fctx) .. ")"
 		end
-		return self:prefix(e.fn, fctx) .. "(" .. self:exprList(e.args, fctx) .. ")"
+		local fn = self:prefix(e.fn, fctx)
+		if e.fastcall then
+			fn = self:runtimeBuiltin(e, fn, fctx)
+		end
+		return fn .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "vararg" then
 		return "..."
 	elseif t == "helper" then
@@ -12606,6 +12624,11 @@ function Printer:expr(e, fctx, ctxPrec)
 		local visibleLength = #flat
 		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
 			visibleLength -= #marker - 1
+		end
+		if self.runtimeCalls then
+			for marker in string.gmatch(flat, "\14%d+\15") do
+				visibleLength -= #marker - 1
+			end
 		end
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
@@ -14299,7 +14322,7 @@ end
 -- statements may not start with '(' (ambiguous with the previous line)
 local function guardLine(s)
 	local c = string.sub(s, 1, 1)
-	if c == "(" or c == "`" or c == '"' or c == "{" then
+	if c == "(" or c == "`" or c == '"' or c == "{" or c == "\14" then
 		return "do " .. s .. " end"
 	end
 	return s
@@ -16106,10 +16129,89 @@ do
 			var.fixfDirty = true
 		end
 	end
+	-- A FASTCALL survived folding in the input. Inlining or combining assignments can expose
+	-- constant arguments on the second compile, replacing a runtime lookup with a builtin result.
+	-- Grouping just the callee disables builtin recognition without using another local (DD, BV).
+	-- It also moves the lookup before the arguments: only group inert values, never another call,
+	-- a field read, or arithmetic that could invoke a metamethod.
+	function Printer:runtimeBuiltin(e, fn, fctx)
+		-- Only scalar builtins. Vector constants print as constructor calls themselves;
+		-- keep those on the existing vector typing/constructor path (S021_SY03).
+		local kind = FIXF_FOLD[fixfPath(e.fn, fctx)]
+		if not kind or kind == "V" or #e.args == 0 then
+			return fn
+		end
+		local c = FIXF_ALWAYS
+		for _, a in e.args do
+			if a.t == "reg" or a.t == "upval" then
+				local v = fixfVar(a, fctx)
+				-- A parameter alone isn't evidence of a constant in the printed program.
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM then
+					return fn
+				end
+				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
+			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+				return fn
+			end
+		end
+		if c == FIXF_ALWAYS then
+			return "(" .. fn .. ")"
+		end
+		-- A later assignment (including in another closure) rules out constant propagation.
+		local calls = self.runtimeCalls or {}
+		self.runtimeCalls = calls
+		table.insert(calls, c)
+		return "\14" .. #calls .. "\15" .. fn .. "\16"
+	end
 	-- v16k fix-f: after the whole chunk is printed: `: any` / `(k :: any)` where Luau would swap a printed `k + e` /
 	-- `k * e` whose e may be something else than a number at run time (see FIXF_BUILTIN); other markers vanish
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
+		-- An operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
+		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
+		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
+		-- limit; a cycle (impossible for printed initializers) answers "may fold"
+		local function constant(root)
+			local stack = { root }
+			while #stack > 0 do
+				local n = stack[#stack]
+				if n.fixfHv ~= nil then
+					table.remove(stack)
+				else
+					local value, pending
+					if n.w then
+						value = not n.w.fixfWritten
+					else
+						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
+						for _, d in n.all or n.any do
+							local dv = d.fixfHv
+							if dv == nil and (d == n or d.fixfOpen) then
+								dv = true
+							end
+							if dv == nil then
+								pending = pending or d
+							elseif dv ~= value then
+								value, pending = dv, nil
+								break
+							end
+						end
+					end
+					if pending then
+						n.fixfOpen = true
+						table.insert(stack, pending)
+					else
+						n.fixfHv, n.fixfOpen = value, nil
+						table.remove(stack)
+					end
+				end
+			end
+			return root.fixfHv
+		end
+		if self.runtimeCalls then
+			body = string.gsub(body, "\14(%d+)\15([^\16]+)\16", function(id, fn)
+				return constant(self.runtimeCalls[tonumber(id)]) and "(" .. fn .. ")" or fn
+			end)
+		end
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
 		end
@@ -16263,46 +16365,6 @@ do
 			end
 			v.fixfAny = true
 			return true
-		end
-		-- a left operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
-		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
-		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
-		-- limit; a cycle (impossible for printed initializers) answers "may fold"
-		local function constant(root)
-			local stack = { root }
-			while #stack > 0 do
-				local n = stack[#stack]
-				if n.fixfHv ~= nil then
-					table.remove(stack)
-				else
-					local value, pending
-					if n.w then
-						value = not n.w.fixfWritten
-					else
-						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
-						for _, d in n.all or n.any do
-							local dv = d.fixfHv
-							if dv == nil and (d == n or d.fixfOpen) then
-								dv = true
-							end
-							if dv == nil then
-								pending = pending or d
-							elseif dv ~= value then
-								value, pending = dv, nil
-								break
-							end
-						end
-					end
-					if pending then
-						n.fixfOpen = true
-						table.insert(stack, pending)
-					else
-						n.fixfHv, n.fixfOpen = value, nil
-						table.remove(stack)
-					end
-				end
-			end
-			return root.fixfHv
 		end
 		-- v16k fix-f BY: a site's guard depends on its RIGHT operand e only. Luau constant-folds through a type
 		-- assertion, so a guard never changes whether k folds; a folded k is a compile-time number and an unfolded k is
@@ -16484,6 +16546,13 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 					and not mentionsReg(x.values[1], R) then
 					table.insert(stores, m)
 					lastStore = m
+					-- Without SETLIST every further store adds a hash item. For a
+					-- zero-array target the first matching prefix wins; if there
+					-- are positional items already, no prefix can match at all.
+					if not hasSetlist and #stores == 1 and tbl.ntAux == 0
+						and encodedHashSize(#tbl.items + 1) >= tbl.ntB then
+						break
+					end
 					if x.setlist then
 						namedAt = nil
 					end
@@ -18834,6 +18903,11 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 						if kc and tg.obj.t == "reg" and tg.obj.r == R and not MENTIONS_REG(x.values[1], R)
 							and x.values[1].t ~= "closure" and not refOpen and st.pc then
 							table.insert(laterStores, k)
+						elseif x.t == "callstmt" and not refOpen and st.pc and x.call.setlistMulti
+							and not x.call.setlistMulti.multret and dispatchCtorFiller(x, R) then
+							-- A fixed SETLIST can cross another cut with the constructor. A multret
+							-- tail cannot: saving it in individual temporaries would truncate it.
+							table.insert(laterStores, k)
 						else
 							laterUse = true
 						end
@@ -18994,21 +19068,35 @@ local ctorKeyProbeShared, dispatchUsedCountShared, dispatchRefOpenShared local f
 								nr.ctorTemp = true -- v16k fix_62127 (review R6)
 								return nr
 							end
-							local ntg = table.clone(x.targets[1])
 							local ms = table.clone(x)
-							-- v16k fix_62127 (NEW1, review R2 rule): a register key is read by the SETTABLE after the value
-							if ctorKeyReadLate(ntg.key) then
-								ms.values = { tempAt(x.values[1]) }
-								ntg.key = tempAt(ntg.key)
+							if x.t == "callstmt" then
+								-- Snapshot at the original SETLIST, before later branches reuse its registers.
+								-- Keep the helper and rejoin's view of its values in sync if another cut remains.
+								local sm = x.call.setlistMulti
+								local vals, fields = {}, {}
+								for j, v in sm.vals do
+									vals[j] = tempAt(v)
+									fields[j] = { v = vals[j], positional = true }
+								end
+								ms.call = table.clone(x.call)
+								ms.call.args = table.clone(x.call.args)
+								ms.call.args[1] = { t = "table", items = fields }
+								ms.call.setlistMulti = { index = sm.index, vals = vals, target = sm.target }
 							else
-								ntg.key = tempAt(ntg.key)
-								ms.values = { tempAt(x.values[1]) }
-							end
-							ms.targets = { ntg }
-							-- v16k fix_62127 (NEW1): a dynamic key is checked where the store was
-							local probe = ctorKeyProbe(p, ntg.key, x.pc)
-							if probe then
-								table.insert(rs, probe)
+								local ntg = table.clone(x.targets[1])
+								-- A register key is read by SETTABLE after the value.
+								if ctorKeyReadLate(ntg.key) then
+									ms.values = { tempAt(x.values[1]) }
+									ntg.key = tempAt(ntg.key)
+								else
+									ntg.key = tempAt(ntg.key)
+									ms.values = { tempAt(x.values[1]) }
+								end
+								ms.targets = { ntg }
+								local probe = ctorKeyProbe(p, ntg.key, x.pc)
+								if probe then
+									table.insert(rs, probe)
+								end
 							end
 							table.insert(movedStores, 1, ms)
 							table.remove(list, k)
