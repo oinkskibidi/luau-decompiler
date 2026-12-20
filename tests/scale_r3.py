@@ -121,7 +121,7 @@ FAMILIES = {
     "cb": Family(cb, 250, 4000, 11),
     "db": Family(lambda n: folded(n, "if c then"), 250, 8000, 29),
     "de": Family(de, 125, 2000, 32),
-    "du": Family(lambda n: "print(#{function() end})", 2048, 32768, 48),
+    "du": Family(lambda n: "print(#{function() end})", 2048, 32768),
     "dn": Family(dn, 4, 32, 41),
     "dq": Family(lambda n: 'local s = "' + "ab" * (n // 2) + '"\nprint(#s, string.sub(s, 1, 3))', 4000, 64000, 44),
     "ds": Family(lambda n: folded(n, "do"), 250, 32000, 46),
