@@ -83538,6 +83538,19 @@ for m = 0, 7 do
 	print(m, n, table.concat(trace, ":"))
 end
 
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
+end
+
 --== DK_repeated_constructor_key
 -- O0 uses a register key. Extracting the second function into a renamed local loses its debug name.
 -- A plain local is the control throughout: stripped code and pre-DJ dispatch lack names even for that local.

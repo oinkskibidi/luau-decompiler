@@ -895,7 +895,7 @@ function Printer:selfAliases(e, p, fctx, out)
 			else
 				byVal = fctx.upByVal ~= nil and fctx.upByVal[c.i] == true
 			end
-			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1])
+			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1], true)
 			if fctx.dispatch or not byVal or not alias or alias == "self" then
 				return false
 			end
@@ -3208,7 +3208,7 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname)
+			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
 			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
 			-- only when the declaration cannot hide a binding still needed by the body or later code.
 			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
