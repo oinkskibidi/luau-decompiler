@@ -11515,18 +11515,32 @@ function Printer:functionBody(p, fctx)
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
-		local flat = {}
-		local function walk(list)
+		local flat, lastStore, uncertainStore = {}, {}, {}
+		local function walk(list, loop)
 			for _, st in list do
 				table.insert(flat, st)
+				if st.t == "assign" then
+					for _, target in st.targets do
+						if target.t == "index" and target.obj.r ~= nil then
+							local r = target.obj.r
+							lastStore[r] = #flat
+							-- A loop index may predict a range. The padding scan also
+							-- skips parallel assignments and non-register receivers.
+							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+								uncertainStore[r] = #flat
+							end
+						end
+					end
+				end
 				for _, k in { "thenB", "elseB", "body" } do
 					if type(st[k]) == "table" then
-						walk(st[k])
+						walk(st[k], loop or st.t == "fornum" or st.t == "forin")
 					end
 				end
 			end
 		end
 		walk(stmts)
+		local captured
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
@@ -11546,6 +11560,18 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local nk = 0
+				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+				-- TableShape also visits nested functions. A capture by value or
+				-- reference makes this register's local-only count inconclusive.
+				if unsized and not captured then
+					captured = {}
+					for _, i in p.origCode or p.code do
+						if i.op == OP.CAPTURE and i.a ~= 2 then
+							captured[i.b] = true
+						end
+					end
+				end
+				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -11555,6 +11581,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 					if stop then
+						-- A register write need not end the printed local's lifetime.
+						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
 					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -11574,6 +11602,11 @@ function Printer:functionBody(p, fctx)
 					na += 1
 				end
 				tv.predHash, tv.predArr = nk, na
+				if unsized then
+					-- One hash node has no collision chain. Even one array slot
+					-- changes the sizearray+1 rehash trigger for a write to t[2].
+					tv.dgBare = not incomplete and na == 0 and nk <= 1
+				end
 			end
 		end
 	end
@@ -13763,11 +13796,11 @@ function Printer:assign(s, fctx, out)
 		-- Group the RHS rather than rejoining unrelated locals or changing scope.
 		-- functionBody records prediction on the table, including setmetatable's
 		-- first argument. At O0 a shared debug start proves either local order.
-		local tbl = if v.t == "call" then v.args[1] else v
-		-- One slot has no collision chain: growing on the first insert gives
-		-- the same layout. With two slots direct insertion can differ from rehashing.
-		if tbl and not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0
-			and (tbl.predHash or 0) + (tbl.predArr or 0) > 1 then
+		local tbl = v
+		if v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable" and #v.args == 2 then
+			tbl = v.args[1]
+		end
+		if not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0 and not tbl.dgBare then
 			local p = fctx.p
 			local i = s.pc and p.code[s.pc]
 			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then

@@ -34,8 +34,6 @@ jobs:
           mkdir -p .scratch
           python build.py --out .scratch/rebuilt.luau
           cmp builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau
-      - name: Measure DG before the review fix
-        run: python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/regress.d/0034-dg-unsized-tables.luau normal forced roblox
       - name: Load rebuilt bundle in nine configurations and compare sample output with checked-in v17
         run: python bundle/check.py builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau load
       - name: Reject new global reads or writes
