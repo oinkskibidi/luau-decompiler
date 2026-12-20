@@ -6780,6 +6780,16 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.c ~= r and ui.useDefs then
+					-- v16k read1 (DK): -O0 stores a constructor record field with its key in a register (`LOADK k;
+					-- NEWCLOSURE r; SETTABLE r t k`): a key register defined only by that string constant names the
+					-- field like SETTABLEKS does (as a separate local the function was renamed on a collision: `new2`)
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					local kk = ki and ((ki.op == OP.LOADK and p.k[ki.d]) or (ki.op == OP.LOADKX and p.k[ki.aux]))
+					if kk and kk.type == "string" then
+						kname = kk.value
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals
@@ -9317,9 +9327,30 @@ end
 -- its upvalues (upNames, which also carry every capture of its nested closures) and, for calls the de-inliner
 -- restored, by the name of an enclosing closure variable (Printer:expr "outerlocal"); globals are printed by name.
 -- Used for `argN` parameters without a debug name (RD14: `local function inner(arg12)` inside `outer(arg1, arg2)`)
-function FuncCtx:canShadow(name)
-	if not isIdent(name) or AVOID[name] or self.printer.globals[name] or (self.counts[name] or 0) > 0 then
+-- DK2: for a function's exact debug name, reg is the register being redeclared. Contextual keywords are legal
+-- here. Earlier names must be replaced by this declaration or already hidden from lookup; reject unlisted aliases.
+function FuncCtx:canShadow(name, reg)
+	if not isIdent(name) or (AVOID[name] and not reg) or self.printer.globals[name] then
 		return false
+	end
+	local count = self.counts[name] or 0
+	if count > 0 then
+		if not reg then
+			return false
+		end
+		for _, sc in self.scopes do
+			for _, v in sc.list or EMPTY_LIST do
+				if v.name == name then
+					if v.r == nil or (v.r ~= reg and self:lookup(v.r) == v) then
+						return false
+					end
+					count -= 1
+				end
+			end
+		end
+		if count ~= 0 then
+			return false
+		end
 	end
 	for _, u in self.upNames do
 		if u == name then
@@ -10157,7 +10188,22 @@ function Printer:expr(e, fctx, ctxPrec)
 				x = x.parent
 			end
 		end
-		if v and table.find(c.scopes, v.scope) and not hidden then
+		-- v16k read1 (DK2): nor may the owner itself have declared the name again after v (Printer:assign keeps a named
+		-- function's debug name for a new local of the same register: FuncCtx:canShadow with reg)
+		local at = v and not hidden and table.find(c.scopes, v.scope)
+		if at and (c.counts[v.name] or 0) > 1 then
+			local after = false
+			for n = at, #c.scopes do
+				for _, w in c.scopes[n].list or EMPTY_LIST do
+					if w == v then
+						after = true
+					elseif w.name == v.name and (after or n > at) then
+						hidden = true
+					end
+				end
+			end
+		end
+		if at and not hidden then
 			v.lastUse = c.seq
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
 			return v.name
@@ -12906,7 +12952,12 @@ function Printer:assign(s, fctx, out)
 			end
 			local p = self.chunk.protos[v.proto]
 			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname)
-			name = fctx:uniqueName(name or "fn", name == nil)
+			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
+			-- only when the declaration cannot hide a binding still needed by the body or later code.
+			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
+				and fctx:isTaken(name) and fctx:canShadow(name, r)) then
+				name = fctx:uniqueName(name or "fn", name == nil)
+			end
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
 			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
@@ -15758,7 +15809,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 					end
 				end
 				if loops then
-					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table" } do
+					-- DK2: exact function names may otherwise shadow type / typeof in dispatch loop checks.
+					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table",
+						"type", "typeof" } do
 						printer.globals[n] = true
 					end
 					break

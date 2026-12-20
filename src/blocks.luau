@@ -423,6 +423,16 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.c ~= r and ui.useDefs then
+					-- v16k read1 (DK): -O0 stores a constructor record field with its key in a register (`LOADK k;
+					-- NEWCLOSURE r; SETTABLE r t k`): a key register defined only by that string constant names the
+					-- field like SETTABLEKS does (as a separate local the function was renamed on a collision: `new2`)
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					local kk = ki and ((ki.op == OP.LOADK and p.k[ki.d]) or (ki.op == OP.LOADKX and p.k[ki.aux]))
+					if kk and kk.type == "string" then
+						kname = kk.value
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals

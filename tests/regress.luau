@@ -17042,3 +17042,70 @@ local v7, v8 = m3((select('#', m3(v6))))
 local t56 = {[3] = -3, k2 = h2(3), nil, v7}
 log(#t56, t56.k1, t56[2])
 print(table.concat(Lg, '\n'))
+
+--== DK_repeated_constructor_key
+-- O0 uses a register key. Extracting the second function into a renamed local loses its debug name.
+-- A plain local is the control throughout: stripped code and pre-DJ dispatch lack names even for that local.
+local function control() end
+local A = {new = function() return debug.info(1, "n") end}
+local B = {new = function() return debug.info(1, "n") end}
+local unnamed = debug.info(control, "n") == ""
+print(unnamed or debug.info(A.new, "n") == "new", unnamed or debug.info(B.new, "n") == "new")
+print(unnamed or A.new() == "new", unnamed or B.new() == "new")
+
+--== DK_captured_key
+-- A parameter with the field's name must still supply the captured value.
+local function control() end
+local function mk(init)
+	return {init = function() return init end}
+end
+local o = mk(7)
+print(debug.info(control, "n") == "" or debug.info(o.init, "n") == "init", o.init())
+
+--== DK_live_key
+-- The outer local is still read after the constructor.
+local function control() end
+local new = 5
+local A = {new = function() return debug.info(1, "n") end}
+print(debug.info(control, "n") == "" or A.new() == "new", new)
+
+--== DK_unrolled_names
+-- Unrolling puts two definitions of f in one scope; the second must keep its name and its own capture.
+local function control() end
+local L = {}
+for i = 1, 2 do
+	local function f() return i end
+	L[i] = f
+end
+print(debug.info(control, "n") == "" or debug.info(L[2], "n") == "f", L[1](), L[2]())
+
+--== DK_factory_names
+-- Two inlined copies of a factory can reuse the same register for get.
+local function control() end
+local function make(k)
+	local function get() return k end
+	return get
+end
+local a, b = make(1), make(2)
+print(debug.info(control, "n") == "" or debug.info(b, "n") == "get", a(), b())
+
+--== DK_sibling_names
+-- Flattened sibling blocks must not turn the later cb into an anonymous function.
+local function control() end
+do
+	local function cb() return 1 end
+	A = cb
+end
+do
+	local function cb() return 2 end
+	B = cb
+end
+print(debug.info(control, "n") == "" or debug.info(B, "n") == "cb", A(), B())
+
+--== DK_contextual_names
+-- Contextual keywords are valid function names, not a reason to add a numeric suffix.
+local function control() end
+local function export(x) return x + 1 end
+local function typeof(x) return x + 2 end
+local t = {export, typeof}
+print(debug.info(control, "n") == "" or (debug.info(t[1], "n") == "export" and debug.info(t[2], "n") == "typeof"), t[1](1), t[2](1))
