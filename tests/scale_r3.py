@@ -16,7 +16,7 @@ from typing import Callable
 
 import pluau
 import stress_r1 as stress
-from harness_r3 import compile_src
+from harness_r3 import compile_src, load_cases
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bundle.luaubc import Chunk
@@ -54,14 +54,14 @@ def dv(n):
 
 
 def nested_captures(n):
-    # CY's folded initializer leaves the cell unnamed at loop entry. Each
-    # break reaches the same long tail without a write to the captured cell.
-    guards = "".join(f"if stops[{i}] then break end\n" for i in range(1, n + 1))
-    tail = "state.total += 1\n" * n
-    return ("local stops, state = ...\nlocal cell = {}\ncell.q = state.init()\n"
-            "print(next(cell))\nlocal readers = {}\nfor i = 1, 2 do\n"
-            "cell = {i}\nreaders[i] = function() return cell end\n"
-            + guards + "end\n" + tail + "return readers, state.total")
+    # Keep CY's folded initializer but remove its final store: each break
+    # must exhaust the same tail. Separate guards to avoid one long or-chain.
+    path = Path(__file__).parent / "regress.d/0026-capture-lifetime.luau"
+    [(_, source)] = load_cases(path, "CY_loop_capture_after_folded_initializer")
+    loop, suffix = source.split("\nend\nacc = {3, 2, 1}\n")
+    guards = "G.n += 1\nif G.stop then break end\n" * n
+    tail = "G.n += 1\n" * n
+    return loop + "\n" + guards + "end\n" + tail + suffix
 
 
 def inline(n, seed=0):
