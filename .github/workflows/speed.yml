@@ -41,6 +41,12 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Compare cross-level traces with the modsplit anchor
+        run: |
+          git fetch --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > modsplit.luau
+          PYTHONPATH=tests python -c 'from cross_power import compare; failed = compare("modsplit.luau"); assert all(any(name.startswith(prefix) for name, mode in failed) for prefix in ("R_CR_", "R_CS_", "R_CQ_"))'
+          python tests/cross_power.py builds/LuauDecompiler_v17_wip.luau
       - name: Time all builds in one process
         shell: bash
         env:
