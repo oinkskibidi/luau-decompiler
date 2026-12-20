@@ -33,11 +33,22 @@ jobs:
           mkdir -p .scratch
           python build.py --out .scratch/rebuilt.luau
           cmp builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau
-      - name: Check globals and load all nine configurations
+      - name: Load rebuilt bundle in all nine configurations
+        run: python bundle/check.py builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau load
+      - name: Reject new global reads or writes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BUILD: builds/LuauDecompiler_v17_wip.luau
         run: |
-          for check in globals load; do
-            python bundle/check.py builds/LuauDecompiler_v16k55.luau .scratch/rebuilt.luau "$check"
-          done
+          reference=builds/LuauDecompiler_v16k55.luau
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            if [[ -n "$(git ls-tree --name-only "$BASE_SHA" -- "$BUILD")" ]]; then
+              git show "$BASE_SHA:$BUILD" > .scratch/base.luau
+              reference=.scratch/base.luau
+            fi
+          fi
+          python bundle/check.py "$reference" .scratch/rebuilt.luau global-names
 
   lint:
     runs-on: ubuntu-24.04

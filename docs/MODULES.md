@@ -84,7 +84,7 @@ diff fix.diff --base BASE.luau` lists affected modules and functions.
 `python bundle/split.py builds/LuauDecompiler_v16k55.luau --label v16k55
 --src .scratch/raw` reproduces the raw split, before the separate callback
 cache change. Do not rerun the splitter over live `src/`. `check.py` takes
-the unsplit path, bundle path and a check: `globals`, `bindings`, `load`,
+the reference path, bundle path and a check: `globals`, `global-names`, `bindings`, `load`,
 `codegen` or `outputs`. `bindings` needs the map. See
 [testing](TESTING.md#modular-build-and-identity-checks-root) for the switch proof.
 

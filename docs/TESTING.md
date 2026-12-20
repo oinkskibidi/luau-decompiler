@@ -20,9 +20,11 @@ and `git apply modules.diff` before rebuilding. See [module rules](MODULES.md).
 `python bundle/tests/run_tests.py` exercises the bundler and review fixtures.
 `python bundle/check.py builds/LuauDecompiler_v16k55.luau builds/LuauDecompiler_v17_wip.luau outputs bundle/tests/review_tests.luau --modes normal,forced,roblox`
 runs the independent decompiler cases. The CI bundle job compares a clean
-rebuild byte for byte, reports module budgets, checks global accesses against
-K55 and loads the bundle in all nine configurations. This migration check
-is line-sensitive; revisit the reference when the development line switches.
+rebuild byte for byte, reports module budgets and checks all nine configurations
+against the source-loaded development build. `global-names` rejects new global
+reads or writes relative to the PR base or previous push (K55 if no base build
+is available). Moving code does not change this check. Use the stricter
+line-sensitive `globals` check only for a line-preserving split.
 
 For a switch proof or an optimization PR, dispatch **Output equivalence**
 (`equiv.yml`) on the candidate branch. `ref` and `new` are paths in that
