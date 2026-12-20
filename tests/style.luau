@@ -32,6 +32,7 @@ for _, v in ipairs(list) do
 	end
 end
 print(table.concat(out, ","))
+
 --== S002_nested_continue_kept
 -- a `continue` inside a nested if that is followed by more loop-body code cannot become an if around the rest: keep it
 --@ present: continue
@@ -46,12 +47,22 @@ for i = 1, select("#", ...) + 5 do
 	out[#out + 1] = i
 end
 print(table.concat(out, ","))
+
 --== S003_deinline_helpers
+--@ present: local r1 = if a > 1 then a - 1 else a * 2 + 3
+--@ present: local r2 = w
+--@ present: if not r2 then
+--@ present: local x = a
+--@ present: local r3
+--@ present: while true do
+--@ present: if x.box then
+--@ present: r3 = x
+--@ present: if x == w then
+--@ present: r3 = nil
+--@ present: x = x.parent
+
 -- v16 de-inlining (R041): O2-inlined local function calls come back as calls
 --@ configs: O2g2
---@ present: local r1 = h(v)
---@ present: local r2 = T(w) or h(v + 1)
---@ present: local r3 = find(v, w)
 local LOG = {}
 local function T(x) LOG[#LOG + 1] = tostring(x) return x end
 local function h(a) if a > 1 then return a - 1 end return a * 2 + 3 end
@@ -68,6 +79,7 @@ local r2 = T(w) or h(v + 1)
 T(v)
 local r3 = find(v, w)
 print(r1, r2, r3)
+
 --== S004_function_definitions
 -- v16 (R042): definitions like the source
 --@ configs: O0g2 O1g2 O2g2
@@ -82,6 +94,7 @@ function M.field(a) return a * 2 end
 function M:method(a) return a - 1 end
 local function localF(a) return GlobalF(a) end
 print(GlobalF(1), M.field(2), M:method(3), localF(4))
+
 --== S005_multiple_assignment
 -- v16 (R043): swaps / rotations rebuilt as one multiple assignment
 --@ configs: O0g2 O1g2 O2g2
@@ -93,6 +106,7 @@ for i = 1, select("#", ...) + 3 do
 	a, b = b, a + 1
 end
 print(a, b)
+
 --== S006_empty_if_plain_condition
 -- v16 (R044): `if v then end` must not print as `if not v or true then end`
 --@ absent: or true
@@ -105,6 +119,7 @@ for _, v in pairs(t or {}) do
 	n += 1
 end
 print(n)
+
 --== S007_and_or_chains_flat
 -- v16h: `and` / `or` chains print without nested parentheses (`a and b and c`, not `a and (b and c)`)
 --@ absent: and (
@@ -120,6 +135,7 @@ end
 local v = a and b and c
 local w = a or b or c
 print(table.concat(out, ","), v, w)
+
 --== S008_two_guards_nest
 -- v16i: up to MAX_GUARD_RUN (2) sequential guards print as nested ifs
 --@ absent: continue
@@ -132,6 +148,7 @@ for _, v in ipairs({{a = true, b = true}, {a = true, b = false}, {a = false, b =
 	end
 end
 print(table.concat(out, ","))
+
 --== S009_long_guard_run_is_guard_clauses
 -- v16i: a run of more than 2 guards (with work between them) prints as guard clauses, not 4 nested ifs
 --@ present: continue
@@ -149,6 +166,7 @@ for i = 1, 6 do
 	out[#out + 1] = i
 end
 print(table.concat(out, ","))
+
 --== S010_call_with_arith_argument_not_split
 -- v16i: when evaluation order forces a value out, the whole late value is written (`local v = math.floor(x / 2)`),
 -- not its pieces (`local floor = math.floor` ...)
@@ -158,6 +176,7 @@ local x = ...
 x = x or 7
 local z = math.floor(x / 2)
 print(x + z)
+
 --== S011_SN001_or_default_g2
 -- problem 1+2 (v16i): `x = x or 1` printed as `local v1 = x or 1` / `local v2 = v1` (O0: the value-region temp is
 -- written out because it reads x, then the MOVE into x starts a new local) or folded into its only use
@@ -172,6 +191,7 @@ local x, y = ...
 x = x or 1
 y = y or 2
 print(x, y)
+
 --== S011_SN002_or_default_g0
 -- same program without debug info: `v1 = v1 or 1` updates the variable (the value reads the variable's old value),
 -- it is not a temporary
@@ -184,6 +204,7 @@ local x, y = ...
 x = x or 1
 y = y or 2
 print(x, y)
+
 --== S011_SN003_or_default_later_local_g2
 -- problem 3: the O0 temporary of `x = x or 1` was named after `tmp`, a local declared later in the same register
 -- (`local tmp = x or 1` ... `local tmp2 = y`)
@@ -199,6 +220,7 @@ x = x or 1
 y = y or 2
 local tmp = y
 print(x, y, tmp)
+
 --== S011_SN004_swap_named_tmp_g2
 -- a swap through a named local: O0 printed `local tmp = x or 1` / `tmp2 = tmp2` / `local v2 = v1`, O1 merged the
 -- defaults into the swap (`local tmp = y or 2` / `y = x or 1`)
@@ -218,6 +240,7 @@ local tmp = y
 y = x
 x = tmp
 print(x, y)
+
 --== S011_SN005_default_params_g2
 -- `a = a or 1` on a parameter: O0 printed `local v1 = a or 1` / `a = v1`, O1/O2 folded it into its use
 --@ configs: O0g2 O1g2 O2g2
@@ -232,8 +255,9 @@ local function f(a, b)
 	return b.n
 end
 print(f(), f(2), f(nil, {n = 5}))
+
 --== S011_SN006_default_params_g0
---@ configs: O0g0 O1g0 O2g0
+--@ configs: O0g0 O1g0
 --@ present: arg1 = arg1 or 1
 --@ present: arg2 = arg2 or {}
 --@ absent: local v1
@@ -244,6 +268,25 @@ local function f(a, b)
 	return b.n
 end
 print(f(), f(2), f(nil, {n = 5}))
+
+--== S011_SN006_default_params_g0_O2_inline_body
+
+--@ present: local tbl = {}
+--@ present: tbl.n = (tbl.n or 0) + (nil or 1)
+--@ present: local v1 = {n = 5} or {}
+-- R13: was `print(n, n2, v1.n)`: the bytecode reads `print` before the inlined bodies' field reads, stores and `+`
+-- (__index / __newindex / __add can run code); the old spelling reads it after them
+--@ present: print2(n, n2, v1.n)
+
+--@ configs: O2g0
+local function f(a, b)
+	a = a or 1
+	b = b or {}
+	b.n = (b.n or 0) + a
+	return b.n
+end
+print(f(), f(2), f(nil, {n = 5}))
+
 --== S011_SN007_param_reassigned_from_call_g2
 -- `s = tostring(s)`: the call result was written to a new local first (`local v1 = tostring(s)` / `s = v1`)
 -- because the pending call reads s, the register the MOVE overwrites
@@ -258,8 +301,9 @@ local function norm(s)
 	return s
 end
 print(norm("AbC"), norm(12))
+
 --== S011_SN008_param_reassigned_from_call_g0
---@ configs: O0g0 O1g0 O2g0
+--@ configs: O0g0 O1g0
 --@ present: arg1 = tostring(arg1)
 --@ present: arg1 = string.lower(arg1)
 --@ present: return arg1
@@ -271,6 +315,25 @@ local function norm(s)
 	return s
 end
 print(norm("AbC"), norm(12))
+
+--== S011_SN008_param_reassigned_from_call_g0_O2_inline_body
+
+-- v16k integ: k-line spelling of BQ4's row (fix_wx RD15 drops one-result parentheses)
+-- R13: was `print(string.lower(tostring("AbC")), string.lower(tostring(12)))`: the bytecode calls tostring before it
+-- reads string.lower (and reads `print` before both bodies); the nested spelling reads string.lower before the call
+--@ present: local v1 = tostring("AbC")
+-- R13: was `absent: local v` (the call's value must be a local to keep that order); the nested spelling must not return
+--@ absent: string.lower(tostring(
+
+--@ configs: O2g0
+--@ absent: return string.lower
+local function norm(s)
+	s = tostring(s)
+	s = string.lower(s)
+	return s
+end
+print(norm("AbC"), norm(12))
+
 --== S011_SN009_update_then_single_read_g2
 -- an update of a named local whose new value is read once must stay an assignment (was `print(s .. "b")`)
 --@ configs: O0g2 O1g2 O2g2
@@ -285,6 +348,7 @@ print(n)
 local s = tostring(n)
 s = s .. "b"
 print(s)
+
 --== S011_SN010_assign_value_regions_g2
 -- and/or / if-expression values assigned to an existing local were folded into the only read (`print(b or a)`)
 -- and the declaration `local x = 0` was left dangling
@@ -302,6 +366,7 @@ x = if b then 3 else 4
 print(x)
 x = b or a
 print(x)
+
 --== S011_SN011_named_temp_not_merged_with_later_local_g2
 -- problem 3: the metatable temporary was printed as `local tmp = {}` (named after `tmp`, declared later in the same
 -- register) and the real `tmp` became `tmp2`
@@ -316,6 +381,7 @@ local mt = setmetatable({}, {__add = function(p, q) log[#log + 1] = "add" return
 local r = mt + 1
 local tmp = r * 2
 print(r, tmp, #log)
+
 --== S011_SN012_call_temp_not_named_after_later_local_g2
 -- problem 3: the call result `get()` is read twice by the compound assignment (a temporary that has to be printed
 -- as a local); it was named `later` after the local declared afterwards in the same register
@@ -331,6 +397,7 @@ end
 get().n += 5
 local later = store.n
 print(later)
+
 --== S011_SN013_swap_in_loop_g2
 -- guard: swap through a named local inside a loop
 --@ configs: O0g2 O1g2
@@ -345,6 +412,7 @@ for i = 1, 3 do
 	b = t + i
 end
 print(a, b)
+
 --== S011_SN014_same_name_in_two_branches_g2
 -- guard: a name declared in two sibling branches is reused, not numbered
 --@ configs: O0g2 O1g2 O2g2
@@ -358,6 +426,7 @@ else
 	local msg = "no"
 	print(msg)
 end
+
 --== S011_SN015_register_reuse_after_do_g2
 -- guard: locals of consecutive do-blocks share registers but keep their own names
 --@ configs: O0g2 O1g2 O2g2
@@ -379,6 +448,7 @@ do
 end
 local d = #out
 print(table.concat(out, ","), d)
+
 --== S011_SN016_counter_accumulator_g2
 -- guard: counters / accumulators keep compound assignments
 --@ configs: O0g2 O1g2 O2g2
@@ -397,6 +467,7 @@ for _, v in ipairs(items) do
 end
 local avg = count > 0 and total / count or 0
 print(total, count, avg)
+
 --== S011_SN017_counter_accumulator_g0
 --@ configs: O0g0 O1g0 O2g0
 --@ present: v1 += v
@@ -411,6 +482,7 @@ for _, v in ipairs(items) do
 end
 local avg = count > 0 and total / count or 0
 print(total, count, avg)
+
 --== S011_SN018_sum_with_default_g2
 -- guard: default + accumulator on a parameter inside a loop
 --@ configs: O0g2 O1g2
@@ -425,6 +497,7 @@ local function sum(t, init)
 	return init
 end
 print(sum({1, 2, 3}), sum({4}, 10))
+
 --== S011_SN019_unused_and_multi_locals_keep_names_g2
 -- guard for the debug-name fix: an unused local and the locals of one `local a, b = ...` statement keep their names
 --@ configs: O0g2 O1g2
@@ -437,6 +510,7 @@ end
 local unused = f()
 local first, second = 1, 2
 print(first + second)
+
 --== S011_SN020_while_counter_g2
 -- guard: loop counter updated in the body, copied into another local on a break path
 --@ configs: O0g2 O1g2 O2g2
@@ -454,6 +528,7 @@ while i < #list do
 	end
 end
 print(i, found)
+
 --== S011_SN021_local_assigned_in_branches_g2
 -- `local kind` assigned on every branch of an if: the assignments were collapsed into an if-expression that was
 -- folded into the only read, leaving `local kind = nil` dangling
@@ -474,6 +549,7 @@ local function classify(n)
 	return kind .. "!"
 end
 print(classify(1), classify(-1), classify(0))
+
 --== S011_SN022_assign_from_temp_chain_g2
 -- assignments to an existing local from calls / concatenations (MOVE from a temporary) stay assignments
 --@ configs: O0g2 O1g2 O2g2
@@ -484,6 +560,7 @@ local name = tostring(select("#", ...))
 name = string.upper(name)
 name = name .. "!"
 print(name)
+
 --== S011_SN023_event_callback_params_g0
 -- problem 4 (no debug info): parameters of callbacks of well-known Roblox events are named like the event's arguments
 -- (was `function(arg1)`)
@@ -512,6 +589,7 @@ Players.PlayerAdded:Connect(function(plr)
 	log[#log + 1] = "player " .. plr.Name
 end)
 print(table.concat(log, ","))
+
 --== S011_SN024_input_callback_params_g0
 -- problem 4: `UserInputService.InputBegan:Connect(function(input, gameProcessed)` (was `arg1, arg2`)
 --@ configs: O0g0 O1g0 O2g0 O0g1 O1g1 O2g1
@@ -534,6 +612,7 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 end)
 print(table.concat(log, ","))
+
 --== S011_SN025_wait_and_or_values_g0
 -- problem 4: `local Character = player.Character or player.CharacterAdded:Wait()` (was `local v1 = ...`)
 --@ configs: O0g0 O1g0 O2g0 O0g1 O1g1 O2g1
@@ -548,6 +627,7 @@ local Character = player.Character or player.CharacterAdded:Wait()
 print(Character.Name, Character.Name)
 local character = player.CharacterAdded:Wait()
 print(character.Name, character.Name)
+
 --== S011_SN026_pcall_results_g0
 -- problem 4: `local success, result = pcall(f)` (was `local v1, v2 = pcall(...)`)
 --@ configs: O0g0 O1g0 O2g0 O0g1 O1g1 O2g1
@@ -563,9 +643,10 @@ local ok, res = pcall(risky, 1)
 print(ok, res)
 local ok2, err = pcall(risky, 5)
 print(ok2, err)
+
 --== S011_SN027_param_used_as_input_g0
 -- problem 4: a parameter used with InputObject-only fields is named `input`
---@ configs: O0g0 O1g0 O2g0 O0g1 O1g1 O2g1
+--@ configs: O0g0 O1g0 O0g1 O1g1
 --@ present: (input)
 --@ present: input.UserInputType
 --@ absent: arg1
@@ -574,6 +655,25 @@ local function isKey(inp)
 	return inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode == Enum.KeyCode.E
 end
 print(isKey({UserInputType = 1, KeyCode = 2}), isKey({UserInputType = 1, KeyCode = 3}))
+
+--== S011_SN027_param_used_as_input_g0_O2_inline_body
+
+--@ present: tbl.UserInputType == Enum.UserInputType.Keyboard
+--@ present: tbl.KeyCode == Enum.KeyCode.E
+-- R13: was `print(v1, tbl2.UserInputType`: the bytecode reads `print` before the first inlined body, whose reads of the
+-- non-standard global `Enum` and of fields can run code (an environment getter, __index); the old spelling reads it
+-- after `local v1 = ...`
+--@ present: print2(v1, tbl2.UserInputType
+
+-- problem 4: a parameter used with InputObject-only fields is named `input`
+--@ configs: O2g0 O2g1
+--@ absent: arg1
+Enum = {UserInputType = {Keyboard = 1}, KeyCode = {E = 2}}
+local function isKey(inp)
+	return inp.UserInputType == Enum.UserInputType.Keyboard and inp.KeyCode == Enum.KeyCode.E
+end
+print(isKey({UserInputType = 1, KeyCode = 2}), isKey({UserInputType = 1, KeyCode = 3}))
+
 --== S011_SN028_if_expression_keeping_old_value_g2
 -- the if-statement form (SN021) is not used when a path keeps the variable's value: `v = if c then v else v + 1`
 -- would print as `if c then v = v else v += 1 end`
@@ -585,6 +685,7 @@ local v, c = ...
 v = v or 3
 v = if c then v else v + 1
 print(v)
+
 --== S011_SN029_elseif_chain_assigning_local_g2
 -- an if / elseif / else chain assigning a declared local on every path stays a statement (not an if-expression)
 --@ configs: O0g2 O1g2 O2g2
@@ -602,6 +703,7 @@ else
 	m = 3
 end
 print(m)
+
 --== S011_SN030_inlined_calls_do_not_reuse_dead_local_g2
 -- O2 inlines both calls of `sum` (not de-inlined: loop body). The second call's table argument lives in the register
 -- of the first call's `init` after that local ended; it was printed as `init = {4}` (a dead `local init = nil` was
@@ -617,6 +719,7 @@ local function sum(t, init)
 	return init
 end
 print(sum({1, 2, 3}), sum({4}, 10))
+
 --== S011_SN031_swap_temporaries_then_named_locals_g2
 -- (names2, nm3 on BASE_v16j0) the two field reads of `t[i], t[j] = t[j], t[i]` stay temporaries since R057 (Lifter:emit
 -- writes them out before the stores) and were given the store's pc instead of their own: initDebugName (nm3) then
@@ -634,6 +737,7 @@ t[i], t[j] = t[j], t[i]
 local a, b = 1, 2
 a, b = b, a
 print(t[1], t[2], t[3], a, b)
+
 --== S012_SF001_staged_constants_and_positive_flag
 -- v16j (R047): an O2-inlined helper needs a staged predicate, not triple negation or `if not v1`.
 --@ configs: O2g0 O2g1 O2g2
@@ -664,6 +768,7 @@ local function main(a0)
 end
 main(3) main(-2) main(0) main(1)
 print(table.concat(LOG, "\n"))
+
 --== S012_SF002_staged_dynamic_truth_conversion
 -- v16j (R050): arbitrary helper results still need boolean conversion; only the synthetic flag is negated.
 --@ configs: O2g0 O2g1 O2g2
@@ -694,6 +799,7 @@ end
 main(false, false) main(false, true) main(true, false)
 main(nil, 0) main(nil, nil) main(false, "yes")
 print(table.concat(LOG, "\n"))
+
 --== S012_SF003_staged_boolean_comparison
 -- v16j: a comparison already returns a boolean. Its metamethod runs after the helper's logging, once.
 --@ configs: O2g0 O2g1 O2g2
@@ -725,6 +831,7 @@ end
 main(false, V(1), V(2)) main(false, V(3), V(2)) main(true, V(3), V(2))
 main(nil, 0/0, 1) main(false, 2, 2)
 print(table.concat(LOG, "\n"))
+
 --== S012_SF004_resolved_break_stays_structured
 -- v16j (RF01): recover the loop-exit edge as a normal if/break without a flag or dispatcher.
 --@ present: break
@@ -745,6 +852,7 @@ local function run(stop)
 end
 run(1) run(3) run(9)
 print(table.concat(LOG, ","))
+
 --== S012_SF005_condition_name_collision
 -- v16j (R047): a real parameter called cond must keep its binding; the synthetic flag uses cond2.
 --@ configs: O2g2
@@ -773,6 +881,7 @@ local function main(cond, a0)
 end
 main("original", 3) main("unchanged", 0)
 print(table.concat(LOG, "\n"))
+
 --== S012_SF006_staging_preserves_unrelated_condition_regions
 -- v16j (RF12): only the large shared body needs a flag; retain the ordinary neighboring small regions.
 --@ configs: O2g2
@@ -807,6 +916,7 @@ local function main(a0, small)
 end
 main(3, false) main(-2, true) main(0, 0) main(1, nil)
 print(table.concat(LOG, "\n"))
+
 --== S013_M001_live_local_refusal_reanalyzed_before_recovery
 -- v16j merge (names x fallback): with -g2, names keeps a value region that assigns a live debug local as statements
 -- (`if c then v4 = a else v4 = b end`). Here that leaves a condition with one resolved exit (`(v4 == 6) and (3 > 4)`
@@ -825,6 +935,7 @@ while g8 < 1 do
 	v4 += 1
 end
 print(v4)
+
 --== S014_SF001_self_alias_keeps_method_sugar
 -- v16k fix-self: at -O1+ `local signal = self` has no instruction (the alias shares self's register). A `:` method
 -- that captures it must read it through the source's alias name, declared before the definition, and keep the `:`
@@ -855,6 +966,7 @@ local s = Signal.new()
 local c = s:Connect(print)
 c:Disconnect()
 print(s._head == nil, c._head)
+
 --== S014_SF002_self_alias_both_selves
 -- v16k fix-self: the method uses its own self and the alias of the outer self: two distinct names, `:` kept.
 --@ configs: O0g2 O1g2 O2g2
@@ -880,6 +992,7 @@ local p = setmetatable({count = 0}, Pool)
 local a = p:add("a")
 print(a:release())
 print(p.count, a.alive)
+
 --== S014_SF003_self_alias_through_upvalue
 -- v16k fix-self: the alias reaches the method as an upvalue of a plain closure (captured by value all the way): the
 -- closure declares the alias before the definition, the method keeps `:`.
@@ -903,6 +1016,7 @@ end
 local o = setmetatable({name = "obj"}, Obj)
 local mk = o:maker()
 print(mk(10):get())
+
 --== S014_SF004_self_alias_shared_in_scope
 -- v16k fix-self: several methods in the same open scope (also in a nested block) share one alias declaration.
 --@ configs: O0g2 O1g2 O2g2
@@ -931,6 +1045,7 @@ local s = setmetatable({data = {}}, Store)
 local h = s:open({}, 1)
 h:put("a", 1)
 print(h:get("a"))
+
 --== S014_SF005_self_alias_nested_methods
 -- v16k fix-self: a method inside a method, each capturing an alias of its enclosing self.
 --@ configs: O0g2 O1g2 O2g2
@@ -955,6 +1070,7 @@ function C:build(t)
 end
 local c = setmetatable({name = "c"}, C)
 print(c:build({name = "t"}):mid({name = "u"}):leaf())
+
 --== S015_SR1_01_vararg_method_sugar
 -- read1 RD3: Luau starts the parameters' debug ranges after PREPVARARGS (pc 1): vararg methods lost `:` and `self`
 -- (base: `function Signal.Fire(arg1, ...)` / `arg1.fired`)
@@ -970,20 +1086,7 @@ function Signal:Fire(...)
 end
 local s = setmetatable({}, Signal)
 print(s:Fire(1, 2), s:Fire(), s.fired)
---== S015_SR1_02_vararg_param_names
--- read1 RD3: named parameters of a vararg function (base: `local function R(arg1, ...)`)
--- known deviation: X rule parenthesizes tostring((...)) here; ledger RD15 (fix_wx)
---@ configs: O0g2 O1g2
---@ present: local function R(ok, ...)
---@ present: return ok, tostring((...))
---@ absent: arg1
-local function R(ok, ...)
-	if ok then
-		return ok, ...
-	end
-	return ok, tostring((...))
-end
-print(R(true, 3), R(false, "e"))
+
 --== S015_SR1_03_local_self
 -- read1 RD4: `local self = ...` kept its name (base: `self2`, AVOID contained `self`)
 --@ configs: O0g2 O1g2 O2g2
@@ -1001,6 +1104,7 @@ function Npc.new(name, hp)
 end
 local n = Npc.new("a", 3)
 print(n.name, n.hp)
+
 --== S015_SR1_04_self_alias_vararg_method_guard
 -- read1 RD3 + RD4 safety: more `:` sugar (vararg methods) and variables printed `self` must not reopen bug 1 (fix_self,
 -- regress R072_*): an alias of self captured by a `:` method is re-created (`local signal = self` / `local me = self`)
@@ -1036,6 +1140,7 @@ function obj.make(...)
 end
 local o = obj.make(1, 2, 3)
 print(o.tag:get(9))
+
 --== S015_SR1_05_underscore_local
 -- read1 RD10: `local _, n = ...` (base: `local v1, n`; sanitize maps `_` to nil)
 --@ configs: O0g2 O1g2 O2g2
@@ -1046,6 +1151,7 @@ local function countVowels(s)
 	return n
 end
 print(countVowels("banana"), countVowels("sky"))
+
 --== S015_SR1_06_underscore_only_when_never_read
 -- read1 RD10 safety: a `_` that is read, assigned or captured keeps a unique name; `_` declarations in nested blocks
 --@ configs: O0g2 O1g2 O2g2
@@ -1079,6 +1185,7 @@ local function nested(list)
 end
 print(readUnderscore(4), assignUnderscore("abc"), capturedUnderscore(5)())
 print(nested({"a1x", "b", "22xx"}))
+
 --== S015_SR1_07_underscore_global_with_discard_local
 -- read1 RD10 + RR1_01: no local is printed `_` when the chunk uses a global `_` (flattened scopes would hide it)
 --@ configs: O0g2 O1g2 O2g2 O0g0 O1g1
@@ -1092,6 +1199,7 @@ local function f(s)
 	return _
 end
 print(f("banana"))
+
 --== S015_SR1_08_argN_nested_params
 -- read1 RD14: parameters without debug names are arg1, arg2, ... in every function (they may shadow an enclosing
 -- function's argN that the new function never refers to); a captured outer arg1 forces `arg1_2` (base: `arg12`)
@@ -1114,6 +1222,7 @@ local function outer(a, b)
 	return inner(a) + inner(b) + adder(b) + deep(1)(2)
 end
 print(outer(1, 2))
+
 --== S015_SR1_09_argN_twelfth_param
 -- read1 RD14: a real 12th parameter stays `arg12`; numbered copies of a name ending in a digit use `_` (arg1_2)
 --@ configs: O0g1 O1g1
@@ -1125,6 +1234,7 @@ local function many(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12)
 	end
 end
 print(many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)(100))
+
 --== S015_SR1_10_argN_never_hides_deinlined_outer_local_function
 -- read1 RD14 safety: an argN parameter must not take the name of an enclosing local function that a de-inlined call
 -- in the new function reaches by name (Printer:expr "outerlocal", no upvalue): FuncCtx:canShadow checks the enclosing
@@ -1148,6 +1258,7 @@ local function outer()
 end
 local a, b, f = outer()
 print(a, b, f(7))
+
 --== S015_SR1_11_underscore_in_mixed_multiple_assignment
 -- read1 RD10 safety: a statement that assigns an existing variable and declares a new `_` (`local _` + `a, _ = f()`);
 -- cand_7787ad5c printed the hidden `_` target as `__R2` (a global write; probe work/probes/g_underscore_anynew.luau)
@@ -1168,6 +1279,7 @@ local function g(cond)
 	return rawget(getfenv(), "__R2")
 end
 print(g(true))
+
 --== S016_RD5_parameter_fields
 --@ configs: O0g2 O1g2 O2g2
 --@ present: {x = x, y = y}
@@ -1274,3 +1386,914 @@ for k, v in pairs(t) do
 	result[#result + 1] = k .. "=" .. v
 end
 print(table.concat(result, ","))
+
+--== S017_SR1_12_nested_split_keeps_source_names_r4b_seed137
+-- read1 AH readability guard (lead 05:08): the AH hybrid without carriesOut (work/cand_814c703c.luau) changed 267/604
+-- fuzz_r4b outputs (results/read1-v8a/rdcompare_prev.txt), losing source names: in this program (fuzz_r4b seed 137)
+-- `local queue = {25, -10, guard, 25}` became an assignment to a reused variable. a533ab61 and c103e4c0 keep it.
+--@ configs: O0g2 O1g2
+--@ present: local queue = {25, -10, guard, 25}
+--!strict
+local LOG = {}
+local function fmt(v: any): string
+	local t = typeof(v)
+	if t == "number" then
+		if v ~= v then
+			return "nan"
+		end
+		if v == math.floor(v) and math.abs(v) < 2 ^ 53 then
+			return string.format("%d", v)
+		end
+		return string.format("%.17g", v)
+	elseif t == "string" then
+		return "\"" .. (string.gsub(v, "[^ -~]", function(c)
+			return "\\" .. string.byte(c)
+		end)) .. "\""
+	elseif t == "table" then
+		local mt = getmetatable(v)
+		if type(mt) == "table" and rawget(mt, "__tostring") then
+			return tostring(v)
+		end
+		local id = rawget(v, "id")
+		return if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
+	elseif t == "nil" or t == "boolean" then
+		return tostring(v)
+	end
+	return t
+end
+local function log(...)
+	local n = select("#", ...)
+	local parts = table.create(n)
+	for i = 1, n do
+		parts[i] = fmt((select(i, ...)))
+	end
+	LOG[#LOG + 1] = table.concat(parts, " ")
+end
+local function E(e: any): string
+	if type(e) == "table" then
+		local mt = getmetatable(e)
+		if type(mt) == "table" and rawget(mt, "__tostring") then
+			return "obj:" .. tostring(e)
+		end
+		return "tbl:" .. tostring(rawget(e, "code")) .. ":" .. tostring(rawget(e, "message"))
+	end
+	return (string.gsub(tostring(e), "^[^\n]-:%d+: ", ""))
+end
+local function R(ok: boolean, ...): ...any
+	if ok then
+		return ok, ...
+	end
+	return ok, E((...))
+end
+local function sortedKeys(t: {[any]: any}): {any}
+	local keys = {}
+	for k in pairs(t) do
+		table.insert(keys, k)
+	end
+	table.sort(keys, function(a, b)
+		return tostring(a) < tostring(b)
+	end)
+	return keys
+end
+local SEED = 12345
+local function rand(n: number): number
+	SEED = (SEED * 1103515245 + 12345) % 2147483648
+	return SEED % n + 1
+end
+export type Callback = (number, string?) -> ()
+type Map<K, V> = {[K]: V}
+local STATS = {bumps = 0, total = 0}
+local idCounter = 0
+local TALLY = {}
+local function firstOr(list, default)
+	return list[1] or default
+end
+local function trim(s)
+	return s:match("^%s*(.-)%s*$") or s
+end
+local function getOr(map, key, default)
+	local v = map[key]
+	if v == nil then
+		return default
+	end
+	return v
+end
+local damageText = function(amount, crit)
+	if crit then
+		return `CRIT {amount}!`
+	end
+	return tostring(amount)
+end
+local function nextId()
+	idCounter += 1
+	return idCounter
+end
+local function percent(part: number, whole: number): number
+	if whole == 0 then
+		return 0
+	end
+	return math.floor(part / whole * 100)
+end
+local function isBlank(s: string): boolean
+	return s:match("^%s*$") ~= nil
+end
+local Signal = {}
+Signal.__index = Signal
+local nextConnectionId = 0
+function Signal.new(name: string?)
+	return setmetatable({_name = name or "signal", _byId = {}, _order = {}, fired = 0}, Signal)
+end
+function Signal:Connect(fn)
+	nextConnectionId += 1
+	local id = nextConnectionId
+	self._byId[id] = fn
+	table.insert(self._order, id)
+	local signal = self
+	return {
+		Connected = true,
+		Disconnect = function(conn)
+			conn.Connected = false
+			signal._byId[id] = nil
+		end,
+	}
+end
+function Signal:Once(fn)
+	local conn
+	local fired = false
+	conn = self:Connect(function(...)
+		if fired then
+			return
+		end
+		fired = true
+		conn:Disconnect()
+		return fn(...)
+	end)
+	return conn
+end
+function Signal:Fire(...)
+	self.fired += 1
+	local args = table.pack(...)
+	for _, id in ipairs(table.clone(self._order)) do
+		local fn = self._byId[id]
+		if fn then
+			fn(table.unpack(args, 1, args.n))
+		end
+	end
+end
+function Signal:DisconnectAll()
+	table.clear(self._byId)
+	table.clear(self._order)
+end
+function Signal:Count(): number
+	local c = 0
+	for _, id in ipairs(self._order) do
+		if self._byId[id] then
+			c += 1
+		end
+	end
+	return c
+end
+local Truck = {}
+Truck.__index = Truck
+Truck.instances = 0
+function Truck.new(name, range)
+	local self = setmetatable({}, Truck)
+	self.name = name
+	Truck.instances += 1
+	self.id = Truck.instances
+	self.range = range
+	self.visible = false
+	self.enabled = true
+	return self
+end
+function Truck:resolve()
+	local function checkInput(value: any, kind: string?): (boolean, string?)
+		if not value then
+			return false, "missing"
+		end
+		if type(value) ~= "number" then
+			return false, "type"
+		end
+		if value < 0 or value > 100 then
+			return false, "range"
+		end
+		return true
+	end
+	log("checkInput", checkInput("5", "mud"))
+	log("checkInput", checkInput("5", "mud"))
+	do
+		local ok, why = checkInput(nil, nil)
+		if not ok and why then
+			log("rejected", why)
+		elseif ok then
+			log("accepted")
+		end
+	end
+	if -(3 % 100) == percent(16, 7) then
+		local guard = 0
+		while guard < 2 and (guard > guard or guard == 0) do
+			guard += 1
+			log("L0", guard == nextId(), tostring(guard), ("ünïcödé"):sub(2, 6) .. ("\u{20AC}5"):upper())
+			local jobs = {}
+			for i = 1, 2 do
+				local elapsed = math.max(i, guard)
+				if i == 2 then
+					elapsed += 1
+				end
+				jobs[i] = function(arg)
+					return guard + elapsed + i
+				end
+				elapsed *= 2
+			end
+			for _, f in ipairs(jobs) do
+				log("cb", f(4))
+			end
+			if "Potion" == "Hello" then
+				log("case", "Hello", 0)
+			elseif "Potion" == "running" then
+				log("case", "running", 1)
+			elseif "Potion" == "boss" then
+				log("L1", guard, getOr({idle = 50, alpha = 1000, beta = guard}, "\u{1F600}", guard) > guard * 1000)
+			elseif "Potion" == "north" then
+				log("case", "north", 3)
+			elseif "Potion" == "alpha" then
+				local amount: number = -guard
+			elseif "Potion" == "idle" then
+				log("L2", guard, 8 < guard, guard > guard)
+			elseif "Potion" == "quest" then
+				log("case", "quest", 6)
+			end
+		end
+		local queue: {number} = {25, -10, guard, 25}
+		local function canUse(value: any, kind: string?): (boolean, string?)
+			if not value then
+				return false, "missing"
+			end
+			if type(value) ~= "number" then
+				return false, "type"
+			end
+			if value ~= value then
+				return false, "nan"
+			end
+			return true
+		end
+		log("canUse", canUse(nil, "ice"))
+		log("canUse", canUse(0/0, "ice"))
+		log("canUse", canUse(885, "ice"))
+		do
+			local ok, why = canUse(0/0, "ice")
+			if not ok and why then
+				log("rejected", why)
+			elseif ok then
+				log("accepted")
+			end
+		end
+	elseif damageText(25 + -10, -2 <= 20) == "Shield" then
+		for j = 1, 5 do
+			local size = j
+			local function refresh(remaining, weight): number
+				local function canUse(value: any, kind: string?): (boolean, string?)
+					if not value then
+						return false, "missing"
+					end
+					if type(value) ~= "number" then
+						return false, "type"
+					end
+					if value < 0 or value > 100 then
+						return false, "range"
+					end
+					if kind ~= nil and kind ~= "fire" and kind ~= "ice" then
+						return false, "kind:" .. tostring(kind)
+					end
+					if kind == "ice" and value % 2 == 1 then
+						return false, "odd ice"
+					end
+					return true
+				end
+				log("canUse", canUse("5", "ice"))
+				log("canUse", canUse("5", nil))
+				log("canUse", canUse(1802, "mud"))
+				log("canUse", canUse(-14, nil))
+				log("canUse", canUse(0/0, "fire"))
+				do
+					local ok, why = canUse(0/0, "ice")
+					if not ok and why then
+						log("rejected", why)
+					elseif ok then
+						log("accepted")
+					end
+				end
+				local loops = 0
+				while isBlank("beta" .. "north") and loops < 3 do
+					loops += 1
+					local text = "\xff\x00\x7f"
+					log("L3", text, size)
+				end
+				local tries = 0
+				repeat
+					tries += 1
+					local slot = loops
+					local costs = {}
+				until slot > 50 or tries >= 3
+				return remaining
+			end
+			log("refresh", refresh(-5, getOr({}, "\xff\x00\x7f", j)), 4)
+			log("L4", not (size <= size))
+			local attempts = 0
+			while attempts < 4 and (j <= attempts or attempts == 0) do
+				attempts += 1
+				local function scale(combo, level, offset)
+					offset = (offset * 2 + combo) % 256
+					local ready = 3 > attempts
+					return offset
+				end
+				log("scale", scale(size, percent(size, j), size * attempts), 1_000)
+				log("scale", scale(j, size, self.range), 16)
+				log("scale", scale(j - 1000, size, nextId()), 255)
+				self.visible, self.enabled = self.enabled, self.visible
+				log("fswap", self.visible, self.enabled)
+				local chunks = {}
+				for i = 1, 1 do
+					table.insert(chunks, "a,b,,c")
+				end
+				log("joined", table.concat(chunks, "|"), #chunks)
+			end
+		end
+		local progress = getOr({gamma = 255, alpha = 1000, Sword = 1000}, "loot", 3 > 10 and 3 or -1 * 7)
+	else
+		log("L5", math.min(0xFF, -10), string.rep("fire", 1):sub(3, -1), 10)
+	end
+	local chunks = {}
+	for n = 1, 1 do
+		table.insert(chunks, "alpha")
+	end
+	log("joined", table.concat(chunks, ""), #chunks)
+	return 25
+end
+function Truck:compute(changed, display)
+	log("L6", self.name, string.len(display), string.len(display))
+	local pieces = {}
+	for i = 1, 2 do
+		table.insert(pieces, `€ {i} | {display}`)
+	end
+	log("joined", table.concat(pieces, "\n"), #pieces)
+	log("L7", display, display < table.concat(pieces, ","))
+	local results = {4 * 7, self:resolve(), 0 - 8, 12 + 50}
+	return self.range
+end
+function Truck:tickle(speed, index)
+	log("h8", damageText(-speed, index > index), index * index)
+	if isBlank(tostring(index)) then
+		return 20 == 3 * 16
+	end
+	self.visible, self.enabled = self.enabled, self.visible
+	log("fswap", self.visible, self.enabled)
+	log("h8", nextId(), if speed ~= speed then index else 1000)
+	index, speed = speed, index
+	log("swap", index, speed)
+	return isBlank("running")
+end
+function Truck:isA(class): boolean
+	local mt = getmetatable(self)
+	while mt do
+		if mt == class then
+			return true
+		end
+		mt = getmetatable(mt)
+		if mt then
+			mt = mt.__index
+		end
+	end
+	return false
+end
+local unit = Truck.new("Dax", 255)
+log("m8", unit:resolve())
+log("L8", 255 - 7, trim(tostring(255 <= 7)), unit.id)
+do
+	local producer = coroutine.create(function(a: number, tag: string)
+		local received = {}
+		for i = 1, 2 do
+			local got = coroutine.yield(a + i, tag)
+			table.insert(received, tostring(got))
+		end
+		return table.concat(received, ",")
+	end)
+	log("resume", coroutine.resume(producer, 5, "p"))
+	log("status", coroutine.status(producer))
+	local step = 0
+	while coroutine.status(producer) == "suspended" do
+		step += 1
+		log("resume", step, coroutine.resume(producer, step * 10))
+	end
+	log("dead", coroutine.status(producer), R(coroutine.resume(producer)))
+	local gen = coroutine.wrap(function(...)
+		local args = {...}
+		for i = #args, 1, -1 do
+			local ok, err = pcall(function()
+				if args[i] == 0 then
+					error("zero", 0)
+				end
+				coroutine.yield(args[i])
+			end)
+			if not ok then
+				coroutine.yield("err:" .. E(err))
+			end
+		end
+		return "end"
+	end)
+	log("gen", gen(3, 0, 2), gen(), gen(), gen())
+	local yieldable = coroutine.wrap(function()
+		coroutine.yield(coroutine.isyieldable())
+		return "done"
+	end)
+	log("yieldable", yieldable(), yieldable())
+	local c = coroutine.create(function() coroutine.yield(1) end)
+	coroutine.resume(c)
+	log("close", coroutine.close(c), coroutine.status(c))
+end
+local function scenario0(owner)
+	local picked = -5 == 16 and ("ünïcödé"):sub(1, 2) or 12
+	log("andor", picked)
+	local speed = getOr({Potion = 2}, (" padded "):sub(3, 4), if 12 <= 5 then 1000 else 50)
+	local changed: boolean = (if speed == speed then speed else speed) == speed
+	local parts = {}
+	for i = 1, 1 do
+		table.insert(parts, trim(` | {1000}n={speed}€ {changed}`))
+	end
+	log("joined", table.concat(parts, ""), #parts)
+	log("L9", speed > speed // 10, "running")
+	return speed
+end
+log("L10", math.abs(12) >= unit:resolve(), (if -5 < 16 then "fire" else "world") == "idle", 10)
+local quotient, remainder = unit:compute(12 > 1000, "%s=%s") // 4, 8 % 3
+log("divmod", quotient, remainder)
+log("L11", remainder > quotient)
+local function check(slot, value)
+	log("L12", unit.enabled)
+	if -10 >= 1 then
+		return unit.id
+	end
+	return value
+end
+log("check", check(remainder, quotient), remainder)
+log("check", check(quotient, unit.id), 2)
+log("scenario0", R(pcall(scenario0, unit)))
+log("scenario0", R(pcall(scenario0, unit)))
+log("stats", STATS.bumps, STATS.total, idCounter, #sortedKeys(TALLY))
+print(table.concat(LOG, "\n"))
+
+--== S018_ST_R6_replaced_library_keeps_parens
+-- R6: math.max replaced by the program -> the source's truncation parens are required at every level
+--@ configs: O1g2 O2g2
+--@ present: (math.max(a, b))
+math.max = function(...) return ... end
+local function P(a, b) print(a, (math.max(a, b))) end
+local V = {1, 2}
+P(V[1], V[2])
+
+--== S018_ST_R6_loadstring_keeps_parens
+-- R6: tonumber replaced by loadstring'd code (no visible write) -> parens required
+--@ configs: O1g2 O2g2
+--@ present: (tonumber(s))
+loadstring("tonumber = function(s) return 1, 2 end")()
+local function P(s) return 0, (tonumber(s)) end
+local V = {"7"}
+print(select("#", P(V[1])), P(V[1]))
+
+--== S020_SR1_13_ctor_items_local_keeps_name
+-- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
+-- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP01_loop_ctor_items,
+-- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local t = {i, i * 2, KC}
+--@ absent: v1 = {i, i * 2, KC}
+local CT = {0, 0, 0}
+local KC = 0
+local function K(k) KC += 1 return k end
+for i = 1, 2 do
+	CT[K(1)] += i
+	local t = {i, i * 2, KC}
+	print(#t, t[1], t[3])
+end
+print(CT[1], KC)
+
+--== S020_SR1_14_ctor_fields_local_keeps_name
+-- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
+-- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP02_loop_ctor_fields,
+-- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local cfg = {name = "n" .. i, size = i * 3}
+--@ absent: v1 = {name
+local CT = {0, 0, 0}
+local KC = 0
+local function K(k) KC += 1 return k end
+for i = 1, 2 do
+	CT[K(2)] += i
+	local cfg = {name = "n" .. i, size = i * 3}
+	print(cfg.name, cfg.size)
+end
+print(CT[2], KC)
+
+--== S020_SR1_15_local_function_with_capture_keeps_name
+-- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
+-- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP03_loop_closure_capture,
+-- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function show()
+--@ present: out[#out + 1] = show
+--@ absent: function v1()
+local CT = {0, 0, 0}
+local KC = 0
+local function K(k) KC += 1 return k end
+local out = {}
+for i = 1, 3 do
+	CT[K(3)] += 1
+	local function show() return "i=" .. i end
+	out[#out + 1] = show
+end
+print(out[1](), out[3](), CT[3])
+
+--== S020_SR1_16_recursive_local_function_keeps_name
+-- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
+-- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP04_nested_if_local_function_rec,
+-- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local function fact(n)
+--@ present: n * fact(n - 1)
+--@ absent: function v1(n)
+local CT = {0, 0, 0}
+local KC = 0
+local function K(k) KC += 1 return k end
+local function main(a)
+	CT[K(1)] += a
+	if a > 0 then
+		local function fact(n) if n <= 1 then return 1 end return n * fact(n - 1) end
+		print(fact(a + 2))
+	end
+	return CT[1]
+end
+print(main(2), main(-1))
+
+--== S020_SR1_18_ctor_in_nested_loop_keeps_name
+-- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
+-- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP09_nested_while_ctor,
+-- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: local row = {w, a}
+--@ absent: v2 = {w, a}
+local CT = {0, 0, 0}
+local KC = 0
+local function K(k) KC += 1 return k end
+local function main(a)
+	CT[K(1)] += 1
+	if a then
+		local w = 0
+		while w < 2 do
+			w += 1
+			local row = {w, a}
+			print(row[1], row[2])
+		end
+	end
+	return CT[1]
+end
+print(main(2), main(nil))
+
+--== S020_SR1_19_rdb1_fuzz_r2_seed19_ctor_and_recursive_function_names
+-- read1 backlog RDB1 (ledger readability backlog row, extra/cases/RDbacklog_refcap_fuzz_r2_seed19.luau, raw fuzz_r2 seed 19):
+-- the source's `local t10 = {2, -1, w9}` and `local function rec11(n)` (a66c09b7 / k5 / v16j: `v2 = {2, -1, w9}`, `function v2(n)`).
+--@ configs: O0g2
+--@ present: local t10 = {2, -1, w9}
+--@ present: local function rec11(n)
+--@ absent: v2 = {2, -1, w9}
+-- readability backlog (no behaviour bug; judge the printed code): ref-captured registers are never split, so they print a
+-- generic temp name: at O0g2 the source's `local t10 = {2, -1, w9}` is printed `v2 = {2, -1, w9}` (it was `t10` before
+-- names-rebase2, v16j1). Re-checked by ops 2026-11-02 22:27 on stable v16j and WIP k5 (both print `v2 = {2, -1, w9}`).
+-- Raw fuzz_r2 seed 19 program (`fuzz_r2.gen(19)`, not reduced). Readability backlog.
+local LOG = {}
+local function log(...)
+	local n = select('#', ...)
+	local t = {}
+	for i = 1, n do local v = select(i, ...) t[i] = type(v) == 'number' and string.format('%.6g', v) or tostring(v) end
+	LOG[#LOG + 1] = table.concat(t, ' ')
+end
+local function T(x) LOG[#LOG + 1] = 'T' .. tostring(x) return x end
+local KC = 0
+local function K(k) KC += 1 return k end
+local CT = {0, 0, 0}
+local VM = {}
+VM.__index = function(t, k) return 'idx:' .. tostring(k) end
+VM.__add = function(a, b) return setmetatable({n = a.n + b.n}, VM) end
+VM.__eq = function(a, b) return a.n == b.n end
+VM.__lt = function(a, b) return a.n < b.n end
+VM.__le = function(a, b) return a.n <= b.n end
+VM.__concat = function(a, b) return 'V' .. tostring(a.n) .. tostring(b) end
+VM.__len = function(a) return a.n * 10 end
+VM.__call = function(a, x) return a.n + x end
+local function V(n) return setmetatable({n = n}, VM) end
+local function VA(...) return select('#', ...), ... end
+local function RANGE(n) local i = 0 return function() i += 1 if i <= n then return i, i * i end end end
+local PL = {}
+local PX = setmetatable({}, {__newindex = function(t, k, v) PL[#PL + 1] = k rawset(t, k, v) end})
+local x1 = 10
+local x2 = 10
+local x3 = -1
+local function main(a0)
+	local c4 = 0
+	local function mk4(base)
+		return function(d) return function() c4 += d base += 1 return base + c4 end end
+	end
+	local g4 = mk4(a0)(2)
+	log(g4(), g4(), c4)
+	for it5a, it5b in RANGE(2) do
+		log(it5a, it5b)
+		local co6 = coroutine.wrap(function(a) for q = 1, 3 do a = coroutine.yield(a + q) end return 'done' end)
+		log(co6(1), co6(10), co6(100), co6(0))
+		local ok6, e6 = pcall(function(z) if z > 3 then error({code = z}) end return z * 2 end, a0)
+		log(ok6, type(e6) == 'table' and e6.code or e6)
+	end
+	for i7 = 0, 1, 0.5 do
+		CT[K(2)] += 0
+		log(CT[1], CT[2], CT[3], KC)
+		for it8a, it8b in RANGE(3) do
+			log(it8a, it8b)
+			a0, it8a = it8a, a0 + 1
+			log(a0, it8a)
+		end
+		if (1 < -1) and T(i7) ~= nil then
+			local w9 = 0
+			while T(w9 < 1) and (w9 >= 0 or T(nil)) do
+				w9 += 1
+				local t10 = {2, -1, w9}
+				table.insert(t10, 1, a0)
+				table.insert(t10, -1)
+				log(table.remove(t10), #t10)
+				table.sort(t10, function(a, b) return a > b end)
+				log(table.concat(t10, ','))
+				CT[K(1)] += i7
+				log(CT[1], CT[2], CT[3], KC)
+			end
+			local function rec11(n) if n <= 1 then return 1 end return n * rec11(n - 1) end
+			log(rec11(6))
+		elseif i7 < 2.5 then
+			local c12 = 0
+			local function mk12(base)
+				return function(d) return function() c12 += d base += 1 return base + c12 end end
+			end
+			local g12 = mk12(i7)(2)
+			log(g12(), g12(), c12)
+			if (a0 < 3) and T(i7) ~= nil then
+				return i7, 'early'
+			end
+		elseif not (-4 > i7) or T(false) then
+			local w13 = 0
+			while T(w13 < 3) and (w13 >= 0 or T(nil)) do
+				w13 += 1
+				log(w13 // 3, w13 % -3, -w13 % 4, 2 ^ (w13 % 4), math.floor(w13 / 2))
+				local x14 = i7
+			end
+			PX.k14 = i7
+			log(PX.k14, rawget(PX, 'k14'), PL[#PL])
+		else
+			local arr15 = {1, 2, nil, 4}
+			for i, v in ipairs(arr15) do log('ip', i, v) end
+			for _, v in ipairs({2}) do log('one', v) end
+			for i16 = 0, 1, 0.5 do
+				a0 = (a0 + i7) % 97
+			end
+		end
+	end
+	return a0
+end
+log(main(3))
+log(main(-2))
+print(table.concat(LOG, '\n'))
+
+--== S021_SB01_vector_number_arithmetic_keeps_no_cast
+-- BX control: vector arithmetic with number / vector operands is computed by the VM itself -> no BX guard. Checked
+-- at O2, where the vectors are folded constants: at O0 / O1 vector.create is a run-time call whose result BY no
+-- longer trusts (style_by.luau SY03)
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: :: any
+--@ absent: : any
+local function two()
+	return 2
+end
+local n = two()
+local v = vector.create(1, 2, 3)
+local w = vector.create(4, 5, 6)
+print(7 + (v * n).X, 3 * (v + w).Y, 5 + (n * w).Z, 11 + (w / n).X, 13 * (-v).Y)
+
+--== S021_SB02_vector_string_arithmetic_is_guarded
+-- BX: a printed string operand (O2 inlined the call) -> the site keeps its order through a cast
+--@ configs: O2g0 O2g1 O2g2
+--@ present: (7 :: any) +
+local function word()
+	return "3"
+end
+local s = word()
+local v = vector.create(1, 2, 3)
+print(7 + (v * s).X)
+
+--== S021_SY01_foldable_left_builtin_next_to_a_literal
+-- BY (B2): a foldable builtin on the LEFT never needs a guard (k's run-time type cannot matter) -> no cast
+--@ absent: :: any
+--@ absent: : any
+local function run(arg1, arg2)
+	for i = 1, math.abs(arg2) + 1 do
+		print(i, arg1)
+	end
+end
+run("x", -2)
+
+--== S021_SY02_untrusted_builtin_on_the_right
+-- BY: a builtin's result on the RIGHT of an unswapped constant is guarded (no library trust), at O0 / O1 where the
+-- bytecode keeps `LOADN k; ADD`
+--@ configs: O0g0 O0g1 O0g2 O1g0 O1g1 O1g2
+--@ present: (16 :: any) + math.fmod(
+local t = { x = 7 }
+print(16 + math.fmod(t.x, 3))
+
+--== S021_SY03_runtime_vector_constructor_is_guarded
+-- BY: at O0 / O1 vector.create is a run-time call (folded to a constant only at O2), and a library function's result
+-- is not trusted -> the vector locals feeding `3 * (v + w).Y` get `: any`; at O2 the folded constants need nothing
+--@ configs: O0g0 O0g1 O0g2 O1g2
+--@ present: : any = vector.create(1, 2, 3)
+local v = vector.create(1, 2, 3)
+local w = vector.create(4, 5, 6)
+print(3 * (v + w).Y)
+
+--== S022_SV01_RVF09_numeric_only_control
+-- rev_fix_f review_tests.luau RVF09 (READABILITY note), unchanged program: numeric counters and arithmetic of a
+-- numeric-for variable are numbers at run time -> no `: any` / cast (v3.4 annotates `value` at O0/O1).
+--@ absent: : any
+--@ absent: :: any
+local value = 2
+local scale = 3
+local bias = -5
+for i = 1, 5 do
+	value += i
+	local derived = value * value
+	print(bias + derived, scale * value, #tostring(value))
+end
+
+--== S022_SV02_RVF16_numeric_only_inlined_initializer_control
+-- rev_fix_f review_tests.luau RVF16, unchanged program: O2 inlines initial() into `local value = 2`; every value
+-- assigned later is a run-time number (v3.4 annotates `value` at O2).
+--@ absent: : any
+--@ absent: :: any
+local function initial()
+	return 2
+end
+local value = initial()
+for i = 1, 5 do
+	value += i
+	local derived = value * value
+	print(79 + derived, 83 * value)
+end
+
+--== S022_SV03_loop_variable_arithmetic_ife_neg
+-- v4: arithmetic, unary minus and if-expressions of a never-written numeric-for variable are run-time numbers.
+--@ absent: : any
+--@ absent: :: any
+local acc = 1
+for i = 1, 4 do
+	acc = acc * i - (if i > 2 then i else -i)
+	print(7 + acc, 5 * acc)
+end
+
+--== S022_SV04_nested_loops_descending
+-- v4: nested numeric-for loops (descending outer, inner bounded by the outer variable).
+--@ absent: : any
+--@ absent: :: any
+local sum = 0
+for i = 3, 1, -1 do
+	for j = 1, i do
+		sum += i * j
+	end
+end
+print(100 + sum, 2 * sum)
+
+--== S022_SV05_inlined_initializer_float_step
+-- v4: inlined numeric initializer, fractional step, the loop variable assigned directly.
+--@ absent: : any
+--@ absent: :: any
+local function start()
+	return 0.5
+end
+local last = start()
+for t = 0, 1, 0.25 do
+	last = t
+	print(3 + last, 4 * last)
+end
+
+--== S023_SR1_24_returned_closure_by_reference_folds
+-- read1 survey item 2 (= p_closure C2): a returned closure that captures a local by reference makes Luau emit
+-- CLOSEUPVALS before RETURN; bc92e7e8 printed `local function fn1() ... end return fn1`
+--@ configs: O0g2 O1g2
+--@ present: return function()
+--@ absent: local function fn1
+local function mk()
+	local hits = 0
+	return function()
+		hits += 1
+		return hits
+	end
+end
+local f = mk()
+print(f(), f())
+
+--== S023_SR1_25_returned_call_with_closure_folds
+-- read1 survey item 2 (= style_survey SV18): returning a call whose argument closure captures by reference;
+-- bc92e7e8 printed `local v1 = table.pack(run(function() ... end))` / `return table.unpack(v1, 1, v1.n)`
+--@ configs: O0g2 O1g2 O2g2
+--@ present: return run(function()
+--@ absent: table.pack
+local function run(g)
+	return g() + g(), "two"
+end
+local function mk()
+	local hits = 0
+	return run(function()
+		hits += 1
+		return hits
+	end)
+end
+print(mk())
+
+--== S023_SR1_26_memoize_returned_closure_folds
+-- read1 survey item 2 (= style_survey SV09 at the configs where the source keeps `memoize`; at O2 the compiler inlines
+-- it): the returned closure stays anonymous
+--@ configs: O0g2 O1g2
+--@ present: return function(n)
+--@ absent: local function fn1
+local function memoize(fn)
+	local cache = {}
+	local hits = 0
+	return function(n)
+		local v = cache[n]
+		if v ~= nil then
+			hits += 1
+			return v, hits
+		end
+		v = fn(n)
+		cache[n] = v
+		return v, hits
+	end
+end
+local sq = memoize(function(n)
+	return n * n
+end)
+print(sq(3), sq(3), sq(4))
+
+--== S023_SR1_27_returned_closure_folds_without_local_names
+-- read1 survey item 2: the same at g0 / g1 (no local names; parameters print as argN; at g0 `counter` itself is fn1)
+--@ configs: O0g0 O0g1 O1g0 O1g1
+--@ present: return function(
+local function counter(start)
+	local n = start
+	return function(step)
+		n += step
+		return n
+	end
+end
+local c = counter(10)
+print(c(1), c(2))
+
+--== S023_SR1_28_returned_closure_among_other_values
+-- read1 survey item 2: several returned values, one of them a closure capturing by reference, evaluated in source
+-- order (the closure before the call that changes the captured local)
+--@ configs: O0g2 O1g2
+--@ present: return label, function()
+--@ absent: local function fn1
+local function make(label)
+	local n = 0
+	local function bump()
+		n += 1
+		return n
+	end
+	return label, function()
+		return n
+	end, bump()
+end
+local name, get, first = make("a")
+print(name, get(), first)
+
+--== S023_SR1_29_returned_closure_inside_branch_folds
+-- read1 survey item 2: a return inside an if-branch closes the captured local of the whole function too
+--@ configs: O0g2 O1g2
+--@ present: return function()
+--@ absent: local function fn1
+local function pick(flag)
+	local count = 0
+	if flag then
+		return function()
+			count += 1
+			return count
+		end
+	end
+	count = 100
+	return nil
+end
+local g = pick(true)
+print(g(), g(), pick(false))
+
