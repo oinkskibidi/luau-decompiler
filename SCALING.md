@@ -2946,3 +2946,284 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | nested_tables | O2g0 | 24 | 2.863 | 1.631 | 3.466 | 1.917 |
 
 </details>
+
+## [Run 50681477372 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50681477372/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4bb2eda7dd14e91143707b970ac5946bc7e1c3c2` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `4bb2eda7dd14e91143707b970ac5946bc7e1c3c2` (sha256 `5297388ac1e2`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured | O1g2 | 192 | 1.304 | 1.533 | 2.043 | 1.111 | 1.111 | same | FAIL slope, time, class |
+| many_captured | O2g0 | 192 | 1.195 | 1.437 | 1.885 | 1.121 | 1.121 | same | FAIL slope, time, class |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.893 | 2.014 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.032 | 2.353 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.354 | 2.636 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.590 | 3.176 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.896 | 2.057 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.057 | 2.308 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.080 | 2.492 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.519 | 2.944 | 2.376 | 2.376 |
+
+</details>
+
+## [Run 50682330521 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682330521/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `09a8285319d78e123d8c9f2a68a03880abaf143e` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `09a8285319d78e123d8c9f2a68a03880abaf143e` (sha256 `53817c41a782`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| db #29 | O1g2 | 2000 | 2.035 | 1.005 | 0.037 | 0.981 | 0.991 | DIFF | XPASS  |
+| db #29 | O2g0 | 2000 | 2.042 | 1.030 | 0.035 | 0.984 | 0.990 | DIFF | XPASS  |
+| dn #41 | O1g2 | 32 | 1.003 | 1.026 | 1.117 | 1.268 | 1.268 | same | FAIL time |
+| dn #41 | O2g0 | 32 | 0.954 | 3.808 | 45.327 | 0.911 | 4.689 | DIFF | FAIL slope, time, bytes-slope, class, bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| db | O1g2 | 500 | 3.592 | 1.943 | 1.936 | 1.969 |
+| db | O1g2 | 1000 | 3.798 | 1.976 | 1.964 | 1.982 |
+| db | O1g2 | 2000 | 4.423 | 2.039 | 1.983 | 1.992 |
+| db | O2g0 | 500 | 3.601 | 1.868 | 1.948 | 1.967 |
+| db | O2g0 | 1000 | 3.808 | 2.012 | 1.971 | 1.981 |
+| db | O2g0 | 2000 | 4.456 | 2.073 | 1.986 | 1.992 |
+| dn | O1g2 | 8 | 1.675 | 1.685 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.899 | 1.895 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.116 | 2.189 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.116 | 2.493 | 2.812 | 4.016 |
+| dn | O2g0 | 16 | 1.894 | 4.540 | 1.700 | 9.483 |
+| dn | O2g0 | 32 | 1.983 | 43.232 | 2.078 | 70.185 |
+
+</details>
+
+## [Run 50682227887 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682227887/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4bb5fcbc5efcfa0b5150b20f8f77014091755fbf` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `4bb5fcbc5efcfa0b5150b20f8f77014091755fbf` (sha256 `877ea395b1e5`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| db #29 | O1g2 | 2000 | 2.050 | 1.065 | 0.045 | 0.981 | 0.991 | DIFF | XPASS  |
+| db #29 | O2g0 | 2000 | 2.029 | 1.081 | 0.043 | 0.984 | 0.990 | DIFF | XPASS  |
+| dn #41 | O1g2 | 32 | 1.033 | 1.057 | 1.111 | 1.268 | 1.268 | same | FAIL time |
+| dn #41 | O2g0 | 32 | 0.981 | 3.874 | 46.882 | 0.911 | 4.689 | DIFF | FAIL slope, time, bytes-slope, class, bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| db | O1g2 | 500 | 3.618 | 1.941 | 1.936 | 1.969 |
+| db | O1g2 | 1000 | 3.790 | 2.116 | 1.964 | 1.982 |
+| db | O1g2 | 2000 | 4.525 | 2.069 | 1.983 | 1.992 |
+| db | O2g0 | 500 | 3.704 | 2.055 | 1.948 | 1.967 |
+| db | O2g0 | 1000 | 3.721 | 2.073 | 1.971 | 1.981 |
+| db | O2g0 | 2000 | 4.479 | 2.160 | 1.986 | 1.992 |
+| dn | O1g2 | 8 | 1.706 | 1.662 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.940 | 1.933 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.158 | 2.240 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.104 | 2.464 | 2.812 | 4.016 |
+| dn | O2g0 | 16 | 1.906 | 4.668 | 1.700 | 9.483 |
+| dn | O2g0 | 32 | 2.044 | 46.080 | 2.078 | 70.185 |
+
+</details>
+
+## [Run 50682769636 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682769636/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `1d6fa6025de5b692b1ca2b551a793bdd98cfc6f5` (sha256 `9f81ae725d84`)
+- Candidate: `9e2cfb25853ce0a1b024966dd2b50cb721e9dcbf:builds/LuauDecompiler_v17_wip.luau` @ `9e2cfb25853ce0a1b024966dd2b50cb721e9dcbf` (sha256 `9cb4aab64023`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.294 | 1.293 | 1.113 | 1.111 | 1.111 | same | FAIL time |
+| many_captured #168 | O2g0 | 192 | 1.233 | 1.129 | 0.844 | 1.121 | 1.121 | same | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.860 | 1.870 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.035 | 2.004 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.300 | 2.333 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.615 | 2.574 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.820 | 1.792 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.006 | 1.933 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.227 | 2.163 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.482 | 2.213 | 2.376 | 2.376 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `1d6fa6025de5b692b1ca2b551a793bdd98cfc6f5` (sha256 `9f81ae725d84`)
+- Candidate: `bdc8b3144eeb26210b08b73eb65e0ea8a645ba40:builds/LuauDecompiler_v17_wip.luau` @ `bdc8b3144eeb26210b08b73eb65e0ea8a645ba40` (sha256 `0625c6698a8a`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.294 | 1.486 | 1.958 | 1.111 | 1.111 | same | FAIL slope, time, class |
+| many_captured #168 | O2g0 | 192 | 1.233 | 1.446 | 1.838 | 1.121 | 1.121 | same | FAIL slope, time, class |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.860 | 1.977 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.035 | 2.337 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.300 | 2.595 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.615 | 3.024 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.820 | 1.955 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.006 | 2.286 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.227 | 2.507 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.482 | 2.960 | 2.376 | 2.376 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `1d6fa6025de5b692b1ca2b551a793bdd98cfc6f5` (sha256 `9f81ae725d84`)
+- Candidate: `d40863e703935dbc114aa27f822d9b8e18c4ecfc:builds/LuauDecompiler_v17_wip.luau` @ `d40863e703935dbc114aa27f822d9b8e18c4ecfc` (sha256 `abd3ab32b843`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.294 | 1.487 | 1.941 | 1.111 | 1.111 | same | FAIL slope, time, class |
+| many_captured #168 | O2g0 | 192 | 1.233 | 1.440 | 1.839 | 1.121 | 1.121 | same | FAIL slope, time, class |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.860 | 1.993 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.035 | 2.318 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.300 | 2.617 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.615 | 3.001 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.820 | 1.966 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.006 | 2.313 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.227 | 2.492 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.482 | 2.954 | 2.376 | 2.376 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `1d6fa6025de5b692b1ca2b551a793bdd98cfc6f5` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `1d6fa6025de5b692b1ca2b551a793bdd98cfc6f5` (sha256 `5297388ac1e2`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.294 | 1.485 | 1.946 | 1.111 | 1.111 | same | FAIL slope, time, class |
+| many_captured #168 | O2g0 | 192 | 1.233 | 1.443 | 1.837 | 1.121 | 1.121 | same | FAIL slope, time, class |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 1.860 | 1.984 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.035 | 2.341 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.300 | 2.583 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 2.615 | 3.034 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.820 | 1.967 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.006 | 2.303 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.227 | 2.488 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 2.482 | 2.970 | 2.376 | 2.376 |
+
+</details>
+
+## [Run 50683154008 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50683154008/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `2732ec824c6010c7f4b2a1202357cf012ee03361` (sha256 `9f81ae725d84`)
+- Candidate: `2732ec824c6010c7f4b2a1202357cf012ee03361:builds/LuauDecompiler_v17_wip.luau` @ `2732ec824c6010c7f4b2a1202357cf012ee03361` (sha256 `a37d3a0761c9`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dn #41 | O1g2 | 32 | 1.036 | 1.037 | 1.075 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 0.947 | 3.822 | 44.421 | 0.911 | 4.689 | DIFF | FAIL slope, time, bytes-slope, class, bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dn | O1g2 | 8 | 1.722 | 1.712 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.978 | 1.940 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.124 | 2.171 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.190 | 2.595 | 2.812 | 4.016 |
+| dn | O2g0 | 16 | 1.977 | 4.303 | 1.700 | 9.483 |
+| dn | O2g0 | 32 | 1.881 | 46.470 | 2.078 | 70.185 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `2732ec824c6010c7f4b2a1202357cf012ee03361` (sha256 `9f81ae725d84`)
+- Candidate: `4bb5fcbc5efcfa0b5150b20f8f77014091755fbf:builds/LuauDecompiler_v17_wip.luau` @ `4bb5fcbc5efcfa0b5150b20f8f77014091755fbf` (sha256 `877ea395b1e5`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dn #41 | O1g2 | 32 | 1.036 | 1.054 | 1.083 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 0.947 | 3.817 | 44.393 | 0.911 | 4.689 | DIFF | FAIL slope, time, bytes-slope, class, bytes |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dn | O1g2 | 8 | 1.722 | 1.677 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.978 | 1.939 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.124 | 2.224 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.190 | 2.539 | 2.812 | 4.016 |
+| dn | O2g0 | 16 | 1.977 | 4.290 | 1.700 | 9.483 |
+| dn | O2g0 | 32 | 1.881 | 46.323 | 2.078 | 70.185 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `2732ec824c6010c7f4b2a1202357cf012ee03361` (sha256 `9f81ae725d84`)
+- Candidate: `main:builds/LuauDecompiler_v17_wip.luau` @ `c81f75beca448a0a9d3466c899f485ac9d5be068` (sha256 `4593ee080b76`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dn #41 | O1g2 | 32 | 1.036 | 1.062 | 1.080 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 0.947 | 1.066 | 0.687 | 0.911 | 1.087 | DIFF | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dn | O1g2 | 8 | 1.722 | 1.671 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.978 | 1.986 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.124 | 2.194 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.190 | 2.366 | 2.812 | 3.618 |
+| dn | O2g0 | 16 | 1.977 | 2.114 | 1.700 | 1.976 |
+| dn | O2g0 | 32 | 1.881 | 2.074 | 2.078 | 2.284 |
+
+</details>
+
+## [Run 50683780888 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50683780888/attempts/1)
+
+- Base: `09278633a18671e1d64303a9f8d6d8cc047b9090:builds/LuauDecompiler_v17_wip.luau` @ `09278633a18671e1d64303a9f8d6d8cc047b9090` (sha256 `5297388ac1e2`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `2d2261fd27312696e9feec677e265bdf2f70c82c` (sha256 `d1b96aa5372e`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| many_captured #168 | O1g2 | 192 | 1.521 | 1.300 | 0.560 | 1.111 | 1.111 | same | XPASS  |
+| many_captured #168 | O2g0 | 192 | 1.472 | 1.137 | 0.450 | 1.121 | 1.121 | same | XPASS  |
+| nested_captures | O1g2 | 1024 | 1.052 | 1.063 | 1.001 | 0.975 | 0.975 | same | PASS  |
+| nested_captures | O2g0 | 1024 | 1.108 | 1.057 | 0.968 | 0.978 | 0.978 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| many_captured | O1g2 | 24 | 2.023 | 1.894 | 1.961 | 1.961 |
+| many_captured | O1g2 | 48 | 2.374 | 2.054 | 1.980 | 1.980 |
+| many_captured | O1g2 | 96 | 2.651 | 2.270 | 1.990 | 1.990 |
+| many_captured | O1g2 | 192 | 3.106 | 2.670 | 2.346 | 2.346 |
+| many_captured | O2g0 | 24 | 1.981 | 1.807 | 1.962 | 1.962 |
+| many_captured | O2g0 | 48 | 2.351 | 1.980 | 1.980 | 1.980 |
+| many_captured | O2g0 | 96 | 2.550 | 2.122 | 1.990 | 1.990 |
+| many_captured | O2g0 | 192 | 3.020 | 2.278 | 2.376 | 2.376 |
+| nested_captures | O1g2 | 128 | 1.815 | 1.767 | 1.841 | 1.841 |
+| nested_captures | O1g2 | 256 | 1.896 | 1.927 | 1.914 | 1.914 |
+| nested_captures | O1g2 | 512 | 1.997 | 2.116 | 1.955 | 1.955 |
+| nested_captures | O1g2 | 1024 | 2.151 | 2.062 | 1.977 | 1.977 |
+| nested_captures | O2g0 | 128 | 1.854 | 1.882 | 1.858 | 1.858 |
+| nested_captures | O2g0 | 256 | 1.993 | 2.044 | 1.923 | 1.923 |
+| nested_captures | O2g0 | 512 | 2.177 | 2.066 | 1.960 | 1.960 |
+| nested_captures | O2g0 | 1024 | 2.134 | 2.095 | 1.980 | 1.980 |
+
+</details>
