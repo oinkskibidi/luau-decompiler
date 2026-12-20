@@ -1,0 +1,54 @@
+CPUGATE {"cpu_model": "AMD EPYC 7763 64-Core Processor", "cpu_count": 4, "python": "3.12.16", "pluau": "0.1.2"}
+CPUGATE chunks=536 corpus_sha256=a5063022a18b4dba2e0fdd843641b6e84dc4c780133d5febb57bf332c89fcc5a rounds=45 aa=True frozen=tests/frozen/v16j3_suite fuzz=40
+CPUGATE base .scratch/build-0.luau sha256=d4e79995244e2f8aae97671ae4c7cd3587ef65cf4cd2e66ad87b9bc7aa7bf297
+CPUGATE copy .scratch/build-0.luau sha256=d4e79995244e2f8aae97671ae4c7cd3587ef65cf4cd2e66ad87b9bc7aa7bf297
+CPUGATE candidate1 .scratch/build-1.luau sha256=968025adc164f8d828ab72374cf535d1ad3716f86d43e344a3bb4b093293e4f6
+CPUGATE candidate2 .scratch/build-2.luau sha256=64f6ad830022e4c58a1d8a2e1bb4084363282695257ed1994380e4eda0e8844a
+CPUGATE candidate3 .scratch/build-3.luau sha256=39edde0a642ae5dcc93df325a861f1648e6d153797962c31f22ccaaf3b5b3392
+CPUGATE candidate4 .scratch/build-4.luau sha256=b4fe81f2e3938602b3a62939b6d23cd84d2960929b420e1ea9d612b7cca023df
+CPUGATE candidate5 .scratch/build-5.luau sha256=b529baada0c13fe11b046934c75616dc71ffbffa8550d02d43d8b7cbab593fa6
+CPUGATE candidate6 .scratch/build-6.luau sha256=38206a475708fb9ea6bd35f9cee879eed6d7d11f5d111bb9b50c5b5a70d1fbc0
+CPUGATE candidate7 .scratch/build-7.luau sha256=92cf4a3d8d035f911084c8bece6c3b898acfae9c1752044a60eb4097e3a218de
+CPUGATE candidate8 .scratch/build-8.luau sha256=767d9b90f13b23cc6577c1548a882c422f4d09085a746f9089c8e13427e62a04
+CPUGATE candidate9 .scratch/build-9.luau sha256=20c9d685a5d88e69e0bc64f9fa67df5c44c7eea9556afc3df63a82d46d52be82
+CPUGATE candidate10 .scratch/build-10.luau sha256=3a85d2a4283e9c0becc43a1fd77f3c4da8e71166986faf13f7c07c3e44f115a0
+CPUGATE candidate11 .scratch/build-11.luau sha256=aaafb44720ce4a9f8fb64eab973f8e441c9e827659f14fc821f47164cab64f1b
+CPUGATE candidate12 .scratch/build-12.luau sha256=b102b4e4a74d1d4ee08ace8401ab6e1c360f0b2cdd2d09d6e635b1cbda99bf3b
+CPUGATE candidate13 .scratch/build-13.luau sha256=a8f25f2df020144d5627fde28f74a45e803c7b2eba8844a82c208bd097c9355e
+CPUGATE candidate14 .scratch/build-14.luau sha256=fa63f8deae5f226b9a958635c80bbe5cceef6cb98461f9432d2a6b0b90f43de6
+CPUGATE candidate15 .scratch/build-15.luau sha256=1aeb5e78e8c0067abf2d828fb980a544ca273c9a49f88fff5427e0d3c61017a5
+CPUGATE candidate16 .scratch/build-16.luau sha256=0b92ff29de40ed477a6925d2a51df4ea1a350093ada1bd544520162970f2898e
+CPUGATE candidate17 .scratch/build-17.luau sha256=e07408bbc5296ea269a9453671dd6b61a4472b83d374aad3a16356d4dd703314
+CPUGATE candidate18 .scratch/build-18.luau sha256=c38082702dea07652822046489ac8c6fe141142fac123dde82a0ef4784d3656e
+CPUGATE candidate19 .scratch/build-19.luau sha256=7ad2e40d155a9aaef26d310b86963b8231c0ca69179cc18d42e37d7f6b58e67c
+CPUGATE candidate20 .scratch/build-20.luau sha256=b2b3b74fb8d0222f1f19402e8a1c70a5012446be46afbc314c87289670414faf
+CPUGATE candidate21 .scratch/build-21.luau sha256=9582750e04dfc49bf01cb18a7697ef057551fef3987eacdae998c68d35c04e0a
+CPUGATE candidate22 .scratch/build-22.luau sha256=5ffb0f46ae229c06c0e901c56c6df7dc7d671c5e836c28b76b25e56859a41b6d
+CPUGATE candidate23 .scratch/build-23.luau sha256=dc441f326ad3cb7810ff0a4a01a67bd06332f1df00ab88916b07af5406e81ad0
+CPUGATE load_before=(0.173828125, 0.10205078125, 0.03173828125) load_after=(1.25732421875, 1.1357421875, 1.10107421875)
+CPUGATE comparison                   median      95% bootstrap CI       interpretation
+CPUGATE copy/base                      1.0029   [0.9988, 1.0073]       A/A valid
+CPUGATE candidate1/sqrt(base*copy)     0.9724   [0.9698, 0.9786]       no measurable regression
+CPUGATE candidate2/sqrt(base*copy)     0.9711   [0.9697, 0.9773]       no measurable regression
+CPUGATE candidate3/sqrt(base*copy)     1.0851   [1.0797, 1.0968]       measurable regression
+CPUGATE candidate4/sqrt(base*copy)     1.0986   [1.0940, 1.1063]       measurable regression
+CPUGATE candidate5/sqrt(base*copy)     1.1029   [1.0948, 1.1086]       measurable regression
+CPUGATE candidate6/sqrt(base*copy)     1.0987   [1.0888, 1.1035]       measurable regression
+CPUGATE candidate7/sqrt(base*copy)     1.0938   [1.0896, 1.1025]       measurable regression
+CPUGATE candidate8/sqrt(base*copy)     1.0983   [1.0918, 1.1027]       measurable regression
+CPUGATE candidate9/sqrt(base*copy)     1.0991   [1.0943, 1.1077]       measurable regression
+CPUGATE candidate10/sqrt(base*copy)    1.0938   [1.0904, 1.1000]       measurable regression
+CPUGATE candidate11/sqrt(base*copy)    0.9822   [0.9797, 0.9922]       no measurable regression
+CPUGATE candidate12/sqrt(base*copy)    0.9966   [0.9880, 1.0036]       no measurable regression
+CPUGATE candidate13/sqrt(base*copy)    0.9909   [0.9855, 0.9936]       no measurable regression
+CPUGATE candidate14/sqrt(base*copy)    0.9902   [0.9793, 0.9996]       no measurable regression
+CPUGATE candidate15/sqrt(base*copy)    0.9909   [0.9865, 1.0026]       no measurable regression
+CPUGATE candidate16/sqrt(base*copy)    0.9937   [0.9864, 1.0052]       no measurable regression
+CPUGATE candidate17/sqrt(base*copy)    1.9626   [1.9380, 1.9839]       measurable regression
+CPUGATE candidate18/sqrt(base*copy)    0.9968   [0.9925, 1.0067]       no measurable regression
+CPUGATE candidate19/sqrt(base*copy)    0.9809   [0.9782, 0.9872]       no measurable regression
+CPUGATE candidate20/sqrt(base*copy)    0.9909   [0.9849, 0.9947]       no measurable regression
+CPUGATE candidate21/sqrt(base*copy)    0.9854   [0.9815, 0.9917]       no measurable regression
+CPUGATE candidate22/sqrt(base*copy)    0.9798   [0.9739, 0.9857]       no measurable regression
+CPUGATE candidate23/sqrt(base*copy)    0.9849   [0.9810, 0.9872]       no measurable regression
+# COMPLETE
