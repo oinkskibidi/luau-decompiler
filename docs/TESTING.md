@@ -347,7 +347,8 @@ the last size (target 2–4 seconds, stopping before a projected overshoot or
 at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
 The five inline seeds are separate series. Each runner uses a separate VM
-in one process, alternating builds for three rounds and retaining the minimum
+in one process, warming each build once per size, then alternating builds
+for three rounds and retaining the minimum
 CPU time with collection outside the timer. Never compare times across jobs.
 
 In the summary and `scaling` artifact, **p** is half the base-2 logarithm of
@@ -355,10 +356,13 @@ the last value divided by the value two doublings earlier (1 linear, 2
 quadratic); **q** is candidate/base CPU at the largest size. Expand the
 ratios for each doubling. JSON includes samples, byte counts and digests.
 `DIFF` reports nonidentical final output, not a correctness verdict.
-An exponent increase above 0.15 or q above 1.10 is a regression. Linear
+CPU p increasing by more than 0.15 with q above 1.05, or q above 1.10
+alone, is a regression. The 1.05 guard limits noise on fast inputs.
+When final output differs, a bytes p increase above 0.15 also fails,
+even on known exceptions. Linear
 families also require CPU and output-byte exponents at most 1.3. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #49, #64 and #95–#102). They do not excuse new relative
+#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. Do not promote with a relative regression.

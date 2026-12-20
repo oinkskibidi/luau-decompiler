@@ -11,16 +11,17 @@ from scale_r3 import FAMILIES, backward_chain, Chunk, verdict
 
 class WorkflowTools(unittest.TestCase):
     def test_scaling_verdict(self):
-        def check(times, sizes=(1, 2, 4), name="straight"):
-            points = [{"builds": [{"cpu": base, "bytes": base}, {"cpu": cpu, "bytes": size}]}
-                      for base, cpu, size in zip((1, 2, 4), times, sizes)]
+        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
+            points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
+                      for base, cpu, size, ref in zip((1, 2, 4), times, sizes, base_sizes)]
             return verdict(points, 1, FAMILIES[name])[:2]
 
         self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
         self.assertEqual(check((1.2, 2.4, 4.8)), ("FAIL", ["time"]))
-        self.assertEqual(check((0.75, 2, 4)), ("FAIL", ["slope"]))
-        self.assertEqual(check((1, 2, 4), (1, 4, 16)), ("FAIL", ["bytes"]))
-        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn"), ("XFAIL", ["bytes"]))
+        self.assertEqual(check((0.75, 2, 4)), ("PASS", []))
+        self.assertEqual(check((0.75, 2, 4.3)), ("FAIL", ["slope"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn"), ("FAIL", ["bytes-slope", "bytes"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
 

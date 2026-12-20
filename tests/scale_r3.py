@@ -1,4 +1,6 @@
 """Compare doubling series on the same runner. See docs/TESTING.md, Scaling."""
+from __future__ import annotations
+
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -127,7 +129,7 @@ FAMILIES = {
     "ds": Family(lambda n: folded(n, "do"), 250, 32000, 46),
     "dv": Family(dv, 32, 512, 49),
     "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 32768),
-    "locals": Family(stress.do_blocks, 128, 4096),
+    "locals": Family(stress.do_blocks, 128, 4096, 108),
     "nested_if": Family(stress.source_nesting_locals, 12, 192, 102),
     "elseif": Family(stress.elseif_chain, 50, 800, 96),
     "logic": Family(stress.and_chain, 32, 512, 99),
@@ -191,14 +193,13 @@ class Runner:
 def measure(runners, bc):
     order = list(range(len(runners)))
     samples = [[] for _ in runners]
-    outputs = [None] * len(runners)
-    for k in range(3):
+    outputs = [runner.run(bc)[1] for runner in runners]  # Warm-up, excluded from minima.
+    for _ in range(3):
         for i in order:
             cpu, output = runners[i].run(bc)
             samples[i].append(cpu)
-            if k and outputs[i] != output:
+            if outputs[i] != output:
                 raise ValueError("Unstable decompiler output")
-            outputs[i] = output
         order = order[1:] + order[:1]
     return [{"cpu": min(times), "samples": times, "bytes": len(text), "equal": text == outputs[0],
              "sha256": hashlib.sha256(text).hexdigest()} for times, text in zip(samples, outputs)]
@@ -235,20 +236,23 @@ def verdict(points, index, family, identical=False):
     last = points[-1]["builds"]
     ratio = last[index]["cpu"] / last[0]["cpu"]
     base, candidate = (exponent(i, "cpu") for i in (0, index))
-    output = exponent(index, "bytes")
+    base_output, output = (exponent(i, "bytes") for i in (0, index))
     failures = []
-    if not identical and candidate - base > 0.15:
+    if not identical and ratio > 1.05 and candidate - base > 0.15:
         failures.append("slope")
     if not identical and ratio > 1.10:
         failures.append("time")
+    if not last[index]["equal"] and output - base_output > 0.15:
+        failures.append("bytes-slope")
+    relative = bool(failures)
     if candidate > LIMIT[family.expected]:
         failures.append("class")
     if output > LIMIT["linear"]:
         failures.append("bytes")
     status = "FAIL" if failures else "PASS"
-    if family.issue and not ("time" in failures or "slope" in failures):
+    if family.issue and not relative:
         status = "X" + status
-    return status, failures, base, candidate, exponent(0, "bytes"), output, ratio
+    return status, failures, base, candidate, base_output, output, ratio
 
 
 def report(files):
