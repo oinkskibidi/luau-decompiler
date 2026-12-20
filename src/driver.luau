@@ -1885,6 +1885,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		end
 		if p.failed then
 			printer.globals.error = true
+			printer.fixfNeeded = true -- disassembly comments can contain raw marker bytes
 		end
 		for _, k in p.k or EMPTY_LIST do
 			if vroot and k.type == "vector" then

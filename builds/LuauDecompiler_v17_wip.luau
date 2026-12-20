@@ -3627,10 +3627,18 @@ function Lifter:lift1(i)
 		end
 		self:emit({ t = "return", values = values, pc = i.pc })
 	elseif ARITH[op] then
+		-- These two arithmetic branches are the only origins of printed +/* nodes. Record even
+		-- speculative lifts: fix-f can only be skipped if every prototype is free of both.
+		if op == OP.ADD or op == OP.MUL then
+			self.chunk.fixfNeeded = true
+		end
 		local l = self:get(B)
 		local r = self:get(C, op == OP.AND or op == OP.OR)
 		self:set(i, A, Bin(ARITH[op], l, r))
 	elseif ARITHK[op] then
+		if op == OP.ADDK or op == OP.MULK then
+			self.chunk.fixfNeeded = true
+		end
 		self:set(i, A, Bin(ARITHK[op], self:get(B), constExpr(p, C)))
 	elseif op == OP.SUBRK then
 		self:set(i, A, Bin("-", constExpr(p, B), self:get(C)))
@@ -10412,6 +10420,7 @@ function Printer.new(chunk, options)
 	-- v16k fix_wx: share fix_f's trust ledger; resolve result boundaries after all functions have printed.
 	-- v16k fix-f: fixfVars = declarations with a typed initializer (index = marker id), fixfSites = `k + e` / `k * e`
 	return setmetatable({ chunk = chunk, options = options, globals = {}, errors = 0,
+		fixfNeeded = chunk.fixfNeeded or string.find(options.vectorCtor or "", "\1", 1, true) ~= nil,
 		fixfLibUnsafe = {}, singleResultSites = {}, fixfVars = {}, fixfSites = {} }, Printer)
 end
 
@@ -11429,7 +11438,8 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	-- `math.abs(p)`, `if p then 17 else 19` fold in the inlined body (regress RVF30-RVF32). Such a parameter may be a
 	-- constant of any kind; cost model, depth limit and call sites are not mirrored (unknown = may fold: at most a
 	-- needless annotation)
-	local fixfInline = not p.isvararg and not selfMethod and (header == nil or string.sub(header, 1, 15) == "local function ")
+	local fixfInline = self.fixfNeeded and not p.isvararg and not selfMethod
+		and (header == nil or string.sub(header, 1, 15) == "local function ")
 	for r = 0, p.numparams - 1 do
 		local name
 		if r == 0 and selfMethod then
@@ -11704,7 +11714,11 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	local prefix = string.rep("\t", fctx.indent) .. "local " .. text .. " = "
 	local k = #out
 	-- v16k fix-f (k-line port): F's declaration markers ("\1id\2" after a name, Printer:fixfMark) are no source text
-	if string.sub((string.gsub(out[k] or "", "\1%d+\2", "")), 1, #prefix) ~= prefix then
+	local line = out[k] or ""
+	if self.fixfNeeded then
+		line = string.gsub(line, "\1%d+\2", "")
+	end
+	if string.sub(line, 1, #prefix) ~= prefix then
 		return
 	end
 	local rec = { out = out, line = k, tabs = fctx.indent, names = text, list = names, n = #vars }
@@ -13086,10 +13100,13 @@ function Printer:stmt(s, fctx, out, isLast)
 		-- written) and binds the loop variable as a number constant in every copy of the body: `math.abs(i)`,
 		-- `if i == 2 then 10 else 20` fold there. Iteration count and cost are not mirrored (unknown = may fold)
 		local fixf = Printer.fixf
-		local fixfUnroll = fixf.always -- review R6: the condition under which all three fold into numbers
-		for _, b in { s.start, s.limit, s.step } do
-			local c = fixf.number(fixf.fold(b, fctx))
-			fixfUnroll = c and fixfUnroll and fixf.all(fixfUnroll, c)
+		local fixfUnroll
+		if self.fixfNeeded then
+			fixfUnroll = fixf.always -- review R6: the condition under which all three fold into numbers
+			for _, b in { s.start, s.limit, s.step } do
+				local c = fixf.number(fixf.fold(b, fctx))
+				fixfUnroll = c and fixfUnroll and fixf.all(fixfUnroll, c)
+			end
 		end
 		-- v12: per-iteration scope reset happens before the loop variable exists (regress R012)
 		self:freshLoopRegs(s.body, fctx, nil, s.s, s.m)
@@ -13629,11 +13646,11 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local str = self:expr(v, fctx, 0)
-		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
+		local fx = self.fixfNeeded and self:fixfInit(v, fctx) -- typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		self:line(out, fctx, "local " .. name .. (fx and self:fixfMark(declared, fx) or "") .. " = " .. str)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -13718,15 +13735,20 @@ function Printer:assign(s, fctx, out)
 		local multi = #targets > 1 and #values == 1 and multiNames(values[1]) or nil
 		local vars = {}
 		-- v16k fix-f: Luau types the n-th local by the n-th value (a call only its first local); before they exist
-		local fxs = {}
-		for n in targets do
-			fxs[n] = self:fixfInit(values[n], fctx)
+		local fxs
+		if self.fixfNeeded then
+			fxs = {}
+			for n in targets do
+				fxs[n] = self:fixfInit(values[n], fctx)
+			end
 		end
 		for n, tg in targets do
 			names[n] = self:newLocalName(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil, multi and multi[n])
 			vars[n] = fctx:declare(tg.r, names[n])
 			noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
-			names[n] ..= self:fixfMark(vars[n], fxs[n])
+			if fxs and fxs[n] then
+				names[n] ..= self:fixfMark(vars[n], fxs[n])
+			end
 		end
 		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr)
 		self:noteHoistable(fctx, out, vars, values) -- v16k fix_scopes D1: may move before a wrap (case R)
@@ -14030,34 +14052,6 @@ do
 	local function fixfNumber(r)
 		return fixfAny(r.N, r["*"])
 	end
-	-- Fold maps are read-only once returned. Only the conditions they contain are resolved later.
-	local FIXF_NONE = {}
-	local FIXF_NUM = { N = FIXF_ALWAYS }
-	local FIXF_LITERAL = {
-		number = FIXF_NUM, integer = FIXF_NUM, string = { S = FIXF_ALWAYS },
-		vector = { V = FIXF_ALWAYS }, ["nil"] = { L = FIXF_ALWAYS },
-	}
-	local FIXF_TRUE, FIXF_FALSE = { T = FIXF_ALWAYS }, { F = FIXF_ALWAYS }
-	local function literalFolds(e)
-		if e.kind == "boolean" then
-			return e.v and FIXF_TRUE or FIXF_FALSE
-		end
-		return FIXF_LITERAL[e.kind] or FIXF_NONE
-	end
-	local function localFolds(v)
-		if not v or not v.fixfFolds then
-			return FIXF_NONE
-		end
-		if not v.fixfUse then
-			-- All uses of this binding require the same never-written condition, including captured uses.
-			local w, use = { w = v }, {}
-			for k, c in v.fixfFolds do
-				use[k] = fixfAll(w, c)
-			end
-			v.fixfUse = use
-		end
-		return v.fixfUse
-	end
 	-- v16k fix-f: the constants Luau -O2 may fold printed expression e into (Compiler/ConstantFolding.cpp analyze, with
 	-- builtin folding), as a table kind -> condition (review R6): kinds "N" number, "S" string, "V" vector, "B" boolean,
 	-- "T" true, "F" false, "L" nil, "*" a constant of some kind; the condition (see FIXF_ALWAYS) names the locals that
@@ -14069,14 +14063,35 @@ do
 	-- of inlined calls and the variable of an unrolled numeric `for` (fixfFolds set by Printer:closure / the `fornum`
 	-- statement; review R5)
 	local function fixfFold(e, fctx)
+		local r = {}
 		local t = e.t
 		if t == "k" then
-			return literalFolds(e)
+			local kind = e.kind
+			if kind == "number" or kind == "integer" then
+				r.N = FIXF_ALWAYS
+			elseif kind == "string" then
+				r.S = FIXF_ALWAYS
+			elseif kind == "vector" then
+				r.V = FIXF_ALWAYS
+			elseif kind == "boolean" then
+				r[e.v and "T" or "F"] = FIXF_ALWAYS
+			elseif kind == "nil" then
+				r.L = FIXF_ALWAYS
+			end
 		elseif t == "reg" or t == "upval" then
-			return localFolds(fixfVar(e, fctx))
-		end
-		local r = {}
-		if t == "un" then
+			local v = fixfVar(e, fctx)
+			if v and v.fixfFolds then
+				-- the local's alternatives, each also requiring the local itself to be never written (nodes shared by
+				-- every use)
+				v.fixfW = v.fixfW or { w = v }
+				v.fixfUse = v.fixfUse or {}
+				for k, c in v.fixfFolds do
+					local u = v.fixfUse[k] or fixfAll(v.fixfW, c)
+					v.fixfUse[k] = u
+					r[k] = u
+				end
+			end
+		elseif t == "un" then
 			for k, c in fixfFold(e.e, fctx) do
 				if e.op == "not" then
 					local tr = FIXF_TRUTHY[k]
@@ -14335,34 +14350,8 @@ do
 		if not v then
 			return nil
 		end
-		local t = v.t
-		if t == "k" then
-			local folds = literalFolds(v)
-			if folds == FIXF_NONE then
-				return nil
-			end
-			local exact = fixfExact(v, fctx)
-			return { tree = fixfTree(v, fctx), folds = folds, exact = exact, nan = exact ~= exact }
-		elseif t == "reg" or t == "upval" then
-			local src = fixfVar(v, fctx)
-			if not src then
-				return nil
-			end
-			local tree = (src.fixfTree or src.fixfLoop) and { v = src }
-			local folds = src.fixfFolds and localFolds(src)
-			if not (tree or src.fixfAlias or folds) then
-				return nil
-			end
-			-- fixfMark already recorded the NaN result; an inlinable parameter has no such proof.
-			return { tree = tree, alias = src.fixfAlias, folds = folds, exact = folds and src.fixfExact,
-				nan = folds ~= nil and src.fixfNaN ~= false }
-		elseif t == "table" or t == "closure" or t == "vararg" then
-			return nil
-		elseif t == "global" then
-			return FIXF_BUILTIN[v.name] and { alias = v.name, nan = false } or nil
-		end
 		local tree = fixfTree(v, fctx)
-		local path = t == "index" and fixfPath(v, fctx)
+		local path = fixfPath(v, fctx)
 		if not (path and FIXF_BUILTIN[path]) then
 			path = nil
 		end
@@ -16532,6 +16521,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		end
 		if p.failed then
 			printer.globals.error = true
+			printer.fixfNeeded = true -- disassembly comments can contain raw marker bytes
 		end
 		for _, k in p.k or EMPTY_LIST do
 			if vroot and k.type == "vector" then

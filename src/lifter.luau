@@ -1144,10 +1144,18 @@ function Lifter:lift1(i)
 		end
 		self:emit({ t = "return", values = values, pc = i.pc })
 	elseif ARITH[op] then
+		-- These two arithmetic branches are the only origins of printed +/* nodes. Record even
+		-- speculative lifts: fix-f can only be skipped if every prototype is free of both.
+		if op == OP.ADD or op == OP.MUL then
+			self.chunk.fixfNeeded = true
+		end
 		local l = self:get(B)
 		local r = self:get(C, op == OP.AND or op == OP.OR)
 		self:set(i, A, Bin(ARITH[op], l, r))
 	elseif ARITHK[op] then
+		if op == OP.ADDK or op == OP.MULK then
+			self.chunk.fixfNeeded = true
+		end
 		self:set(i, A, Bin(ARITHK[op], self:get(B), constExpr(p, C)))
 	elseif op == OP.SUBRK then
 		self:set(i, A, Bin("-", constExpr(p, B), self:get(C)))
