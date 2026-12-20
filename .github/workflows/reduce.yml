@@ -56,30 +56,14 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Minimize and verify the failure
-        env:
-          BUILD: ${{ inputs.build }}
-          CASE_FILE: ${{ inputs.case_file }}
-          CASE_NAME: ${{ inputs.case_name }}
-          GENERATOR: ${{ inputs.generator }}
-          SEED: ${{ inputs.seed }}
-          CONFIG: ${{ inputs.config }}
-          MODE: ${{ inputs.mode }}
-          KIND: ${{ inputs.kind }}
-        run: |
-          if [[ "$GENERATOR" == suite ]]; then GENERATOR=''; fi
-          python tests/reduce_ci.py --build "$BUILD" --case-file "$CASE_FILE" --case-name "$CASE_NAME" \
-            --generator "$GENERATOR" --seed "$SEED" --config "$CONFIG" --mode "$MODE" --kind "$KIND"
-          {
-            echo '### Reduced case'
-            echo '```luau'
-            cat reduced.luau
-            echo
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Reduce and measure the mixed declaration
+        run: python -u tests/dp74.py | tee diagnostic.log
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: reduced-case
-          path: reduced.luau
+          path: |
+            diagnostic.log
+            probes/
           if-no-files-found: error
           overwrite: true
