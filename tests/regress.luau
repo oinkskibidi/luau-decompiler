@@ -27427,3 +27427,243 @@ local function f(x, y, c, z)
 end
 local nan = 0 / 0
 print(f(nan, 1, false, 2), f(nan, 1, true, 2), f(1, 2, false, 2), f(1, 2, false, 0), f(2, 1, nil, 5), f(2, 1, "s", 5))
+
+--== R4A_NEW23_named_handler_registered_through_O2_inlined_helper_g2
+-- DL2: preserve closure names without changing which locals are captured.
+
+-- hunt_r4a instance #10 (probe12/names_n2b.luau N2r1; origin fuzz_r4w seed 41 O2g2). DEBUG-NAME family. At O2 Luau inlines
+-- register(); the handler closure's register then carries the inlined parameter's debug-local name `fn` (g2 only), and
+-- Printer:assign names the new local from fctx:initDebugName(r, pc) = "fn" instead of the prototype's debug name: v16j
+-- printed `local function fn` (debug name "fn"), k53+ `local fn = function` (debug name "", namedDef("fn") false).
+-- expected: onClick onClick     actual k61: ` ` (O2g2), v16j: `fn fn`. O0-O2 g0-g1 and O0/O1 g2 pass.
+-- VERIFIED: normal O2g2 mismatch on v16j, k61u (probe12/names_n2b.luau); names_min.luau N2 (show(tag, f)) on v16j, WIP
+-- k16, k28, k61, k61u (normal + roblox O2g2; forced O0-O2 g1-g2). Pre-existing.
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function onClick()
+	return debug.info(1, "n")
+end
+register("click", onClick)
+print(debug.info(handlers.click, "n"), handlers.click())
+
+--== R4A_NEW23b_closure_passed_to_inlined_helper_param_used_later
+
+-- hunt_r4a instance #10: NEW23 with the closure also called directly afterwards. expected `f1 f1 / 1`, actual k61
+-- `f1  / 1` (O2g2), v16j `f1 f / 1`.
+local function show(tag, f)
+	print(tag, debug.info(f, "n"))
+end
+local function f1()
+	return 1
+end
+show("f1", f1)
+print(f1())
+
+--== DL_MULTIPLE_HANDLERS
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function onClick()
+	return debug.info(1, "n")
+end
+local function onHover()
+	return debug.info(1, "n")
+end
+local function onClose()
+	return debug.info(1, "n")
+end
+register("click", onClick)
+register("hover", onHover)
+register("close", onClose)
+for _, key in {"click", "hover", "close"} do
+	print(debug.info(handlers[key], "n"), handlers[key]())
+end
+print(debug.info(onClick, "n"), debug.info(onHover, "n"), debug.info(onClose, "n"))
+
+--== DL_METHOD_BRIDGE
+local registry = {handlers = {}}
+function registry:register(key, fn)
+	self.handlers[key] = fn
+end
+local function bridge(object, name, callback)
+	object:register(name, callback)
+end
+local function onMove()
+	return debug.info(1, "n")
+end
+bridge(registry, "move", onMove)
+print(debug.info(registry.handlers.move, "n"), registry.handlers.move())
+
+--== DL_NESTED_INLINING
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function middle(key, callback)
+	register(key, callback)
+end
+local function outer(tag, handler)
+	middle(tag, handler)
+end
+local function onChange()
+	return debug.info(1, "n")
+end
+outer("change", onChange)
+print(debug.info(handlers.change, "n"), handlers.change())
+
+--== DL_ANONYMOUS_CONTROL
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local handler = function()
+	return debug.info(1, "n")
+end
+register("anonymous", handler)
+print(debug.info(handlers.anonymous, "n"), handlers.anonymous())
+
+--== DL_RECURSIVE_HANDLER
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function onTick(n)
+	if n > 0 then
+		return onTick(n - 1)
+	end
+	return debug.info(1, "n")
+end
+register("tick", onTick)
+print(debug.info(handlers.tick, "n"), handlers.tick(2))
+
+--== DLR01_selfref_trigger_inlined_level_identity
+-- DL x O2 re-inlining (priority hypothesis): self-recursive handler passed to an O2-inlined helper; O2 inlines `f(1)` one level, its recursive call stays real; frames observed by identity only
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function f(n)
+	if n > 0 then
+		return f(n - 1)
+	end
+	return debug.info(1, "f")
+end
+register("f", f)
+local r0 = f(0)
+local r1 = f(1)
+print(r0 == f, r1 == f, handlers.f(1) == f)
+
+--== DLR03_selfref_trigger_called_from_closure
+-- DL x O2 re-inlining: the one-level inlining happens inside another function (upvalue call site)
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function f(n)
+	if n > 0 then
+		return f(n - 1)
+	end
+	return debug.info(1, "f")
+end
+register("f", f)
+local function d(k)
+	local r = f(k)
+	return r == f
+end
+print(d(0), d(1), d(2))
+
+--== DLR04_selfref_trigger_arity_frames
+-- DL x O2 re-inlining: frames observed through debug.info(1, "a") (arity / vararg) only, no names, no identity
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function f(n)
+	if n > 0 then
+		return f(n - 1)
+	end
+	local a, va = debug.info(1, "a")
+	return a * 10 + (va and 1 or 0)
+end
+register("f", f)
+local x0 = f(0)
+local x1 = f(1)
+print(x0, x1, handlers.f(1))
+
+--== DLR20_selfref_trigger_inlined_level_in_function
+-- DL x O2 re-inlining inside a nested function: the self-recursive local function lives in the function, the inlined helper registers it
+local function outer(k)
+	local handlers = {}
+	local function register(name, fn)
+		handlers[name] = fn
+	end
+	local function walk(n)
+		if n > 0 then
+			return walk(n - 1)
+		end
+		return debug.info(1, "f")
+	end
+	register("w", walk)
+	local w0 = walk(0)
+	local w1 = walk(k)
+	return w0 == walk, w1 == walk, handlers.w(1) == walk
+end
+print(outer(1))
+print(outer(2))
+
+--== DLR22_boundary_unique_rename_restored_call
+-- uniqueName boundary with a non-recursive self-referencing function whose inlined call the de-inliner restores
+local f = { "outer" }
+local LOG = {}
+local function show(tag, f)
+	LOG[#LOG + 1] = tag .. ":" .. tostring(debug.info(f, "n"))
+end
+local function f2(n)
+	return debug.info(1, "f") == f2
+end
+show("x", f2)
+local r2 = f2(1)
+print(f[1], r2, table.concat(LOG, " "))
+
+--== DLP01_global_collision_resolves_original_name
+fn = "global"
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function fn2()
+	return debug.info(1, "f") == fn2
+end
+register("f", fn2)
+local direct = fn2()
+print(direct, handlers.f(), fn)
+
+--== DLP02_local_collision_resolves_original_name
+local fn = { value = tonumber("7") }
+local handlers = {}
+local function register(name, fn)
+	handlers[name] = fn
+end
+local function fn2()
+	return debug.info(1, "f") == fn2
+end
+register("f", fn2)
+fn.value += 1
+local direct = fn2()
+print(direct, handlers.f(), fn.value)
+
+--== DLP03_digit_collision_resolves_original_name
+fn2 = "global"
+local handlers = {}
+local function register(name, fn2)
+	handlers[name] = fn2
+end
+local function fn2_2()
+	return debug.info(1, "f") == fn2_2
+end
+register("f", fn2_2)
+local direct = fn2_2()
+print(direct, handlers.f(), fn2)

@@ -9880,6 +9880,20 @@ function FuncCtx:uniqueName(base, numbered)
 	return base .. sep .. n
 end
 
+-- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
+function FuncCtx:closureName(base, numbered, bindPc)
+	local name = self:uniqueName(base, numbered)
+	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
+	if name == "self" and bindPc then
+		local n = 2
+		while self:isTaken("self" .. n) do
+			n += 1
+		end
+		name = "self" .. n
+	end
+	return name
+end
+
 function FuncCtx:pushScope(newFunction)
 	local previous = self.localRoot
 	if newFunction then
@@ -13771,18 +13785,16 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname)
-			name = fctx:uniqueName(name or "fn", name == nil)
-			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
-			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
-			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
-			if name == "self" and v.bindPc then
-				local n = 2
-				while fctx:isTaken("self" .. n) do
-					n += 1
-				end
-				name = "self" .. n
+			-- v16k fix_p (DL): an inlined parameter's debug local must not rename the original function.
+			local debugName = fctx:initDebugName(r, s.pc)
+			local name = sanitize(p.debugname) or debugName
+			-- v16k fix_p (DL R23): keep the old written binding when renaming would enable O2 inlining.
+			-- Compare its final name: uniqueness or the receiver rule can already recover the proto name.
+			local protect = selfRef and debugName ~= nil and debugName ~= name
+			if protect then
+				protect = not self:namedDef(p, fctx:closureName(debugName, false, v.bindPc))
 			end
+			name = fctx:closureName(name or "fn", name == nil, v.bindPc)
 			-- v16: `local function f` for every closure stored in a new local (same behaviour as
 			-- `local f = function` unless the body refers to f, and the name is unique so it cannot)
 			if not oldRef then
@@ -13795,7 +13807,12 @@ function Printer:assign(s, fctx, out)
 				-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 				-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
 				if self:namedDef(p, name) then
-					self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					if protect then
+						self:line(out, fctx, "local " .. name)
+						self:line(out, fctx, self:closure(v, fctx, "function " .. name))
+					else
+						self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					end
 				elseif selfRef then
 					self:line(out, fctx, "local " .. name)
 					self:line(out, fctx, self:closure(v, fctx, name .. " = function"))

@@ -112,6 +112,20 @@ function FuncCtx:uniqueName(base, numbered)
 	return base .. sep .. n
 end
 
+-- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
+function FuncCtx:closureName(base, numbered, bindPc)
+	local name = self:uniqueName(base, numbered)
+	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
+	if name == "self" and bindPc then
+		local n = 2
+		while self:isTaken("self" .. n) do
+			n += 1
+		end
+		name = "self" .. n
+	end
+	return name
+end
+
 function FuncCtx:pushScope(newFunction)
 	local previous = self.localRoot
 	if newFunction then
