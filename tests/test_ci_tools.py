@@ -7,10 +7,36 @@ import fuzz_r4
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import oracle, reduce_case, source_for
+from scale_r3 import FAMILIES, backward_chain, Chunk, verdict
 from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_scaling_verdict(self):
+        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
+            points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
+                      for base, cpu, size, ref in zip((1, 2, 4), times, sizes, base_sizes)]
+            return verdict(points, 1, FAMILIES[name])[:2]
+
+        self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
+        self.assertEqual(check((1.2, 2.4, 4.8)), ("FAIL", ["time"]))
+        self.assertEqual(check((0.75, 2, 4)), ("PASS", []))
+        self.assertEqual(check((0.75, 2, 4.3)), ("FAIL", ["slope"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn"), ("FAIL", ["bytes-slope", "bytes"]))
+        self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
+        self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
+        self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
+
+    def test_scaling_backward_children(self):
+        for config in ((2, 0), (1, 2)):
+            seed = H.compile_src(FAMILIES["du"].source(128), *config)
+            chunk = Chunk(backward_chain(seed, 128))
+            self.assertEqual(chunk.main, 129)
+            self.assertEqual([p.children for p in chunk.protos], [[]] + [[i] for i in range(129)])
+            for kind, value in chunk.protos[-1].k:
+                if kind == "closure":
+                    self.assertEqual(value, 128)
+
     def test_suite_assembly(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
