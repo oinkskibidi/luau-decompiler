@@ -9,7 +9,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 163 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 162 | Open/signed ledger reproducers; not a passing gate |
 | `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
@@ -18,6 +18,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `regress.d/0027-ledger-long-loops.luau` | 6 | Gated generic-for jump trampoline reproducers (CZ) |
 | `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
 | `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
+| `regress.d/0152-cr-cross-level-power.luau` | 2 | Cross-level power base constness (CR, #152) |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
 The counts above track the imported sections. Six of the original 222 ledger

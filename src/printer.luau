@@ -2799,6 +2799,31 @@ function Printer.captureNeedsHoist(p, s, r, pc)
 	end) ~= false
 end
 
+-- A straight-line suffix ending in CLOSEUPVALS cannot carry the closed
+-- registers out of the construct. Share that negative proof across captures.
+local function captureCloses(p, start, limit)
+	local closed = {}
+	local threshold, nextInsn
+	for k = Printer.insnsFrom(p.insns, limit) - 1, start, -1 do
+		local i = p.insns[k]
+		if i.dead or p.code[i.pc] ~= i then
+			threshold, nextInsn = nil, nil
+			continue
+		end
+		if threshold and (p.blockOf[i.pc] ~= p.blockOf[nextInsn.pc] or #i.succ ~= 1
+			or i.succ[1] ~= nextInsn.pc or i.pc + i.size ~= nextInsn.pc) then
+			threshold = nil
+		end
+		if i.op == OP.CLOSEUPVALS then
+			threshold = math.min(threshold or i.a, i.a)
+		elseif threshold and (i.op == OP.CAPTURE or i.capRefs) then
+			closed[i.pc] = threshold
+		end
+		nextInsn = i
+	end
+	return closed
+end
+
 -- CY: a folded initializer can leave a captured register without a printed local.
 -- A later write through the same cell need not have any ordinary def-use edge
 -- across the construct, so hoistInfo alone cannot keep the closure and write together.
@@ -2821,6 +2846,7 @@ function Printer.captureHoists(s, fctx)
 	end
 	if not next(first) then return s.hoist end
 	local hoist = s.hoist
+	local queried, closed
 	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
 		local i = p.insns[k]
 		if i.pc >= s.m then break end
@@ -2831,7 +2857,14 @@ function Printer.captureHoists(s, fctx)
 			end
 		end
 		for _, r in refCapsOf(i) or EMPTY_LIST do
-			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
+			if first[r] == nil then continue end
+			-- Keep the single-capture path allocation-free.
+			if queried and not closed then
+				closed = captureCloses(p, k, s.m)
+			end
+			queried = true
+			if closed and closed[i.pc] and closed[i.pc] <= r then continue end
+			if Printer.captureNeedsHoist(p, s, r, i.pc) then
 				if hoist == s.hoist then
 					hoist = table.clone(s.hoist or EMPTY_LIST)
 				end

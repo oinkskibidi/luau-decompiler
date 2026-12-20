@@ -7,7 +7,8 @@ from harness_r3 import CONFIGS, Decompiler, code_offsets, load_cases, roblox_enc
 
 
 def compare(build):
-    cases = load_cases("tests/regress.d/0021-power-saved-reads.luau")
+    cases = (load_cases("tests/regress.d/0021-power-saved-reads.luau")
+             + load_cases("tests/regress.d/0152-cr-cross-level-power.luau"))
     assert cases
     tables = load_cases("tests/regress.d/0034-dg-unsized-tables.luau")
     cases.extend(case for case in tables if case[0].startswith(("DG_CG1C_MV_", "DG_R19_")))
