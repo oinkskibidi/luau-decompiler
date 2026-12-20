@@ -2,16 +2,40 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 import fuzz_r4
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import oracle, reduce_case, source_for
-from scale_r3 import FAMILIES, backward_chain, Chunk, verdict
+from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_scaling_final_rounds(self):
+        for screen, initial in ((True, 0.5), (False, 2), (False, 1.5)):
+            with self.subTest(screen=screen, initial=initial):
+                order = []
+
+                def runner(index):
+                    times = iter([0, 0.25, 0.25, 0.25, 0, 0.5, 0.5, 0.5, 0] +
+                                 [initial] * 3 + [1] * 5 + [0.375 + index / 8])
+
+                    def run(bc):
+                        order.append(index)
+                        return next(times), b"output"
+
+                    return Mock(run=run)
+
+                points = series("straight", 2, 0, [runner(0), runner(1)], screen)["points"]
+                self.assertEqual([p["n"] for p in points], [256, 512, 1024])
+                short = [0, 1, 0, 1, 1, 0, 0, 1]
+                self.assertEqual(order, short * 3 + [1, 0, 0, 1] * 3)
+                for i, build in enumerate(points[-1]["builds"]):
+                    self.assertEqual(build["samples"], [initial] * 3 + [1] * 5 + [0.375 + i / 8])
+                    self.assertEqual(build["cpu_ratio"], (0.75, 1)[i])
+
     def test_scaling_verdict(self):
         def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
             points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
