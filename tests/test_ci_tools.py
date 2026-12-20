@@ -1,5 +1,6 @@
 """Small hosted checks for the manual workflow helpers."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import fuzz_r4
@@ -7,6 +8,7 @@ import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import oracle, reduce_case, source_for
 from scale_r3 import FAMILIES, backward_chain, Chunk, verdict
+from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
@@ -34,6 +36,26 @@ class WorkflowTools(unittest.TestCase):
             for kind, value in chunk.protos[-1].k:
                 if kind == "closure":
                     self.assertEqual(value, 128)
+
+    def test_suite_assembly(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = ("hand_r1.luau", "hand_r2.luau", "regress.luau")
+            for name in files:
+                (root / name).write_bytes((Path(__file__).parent / name).read_bytes())
+            legacy = b"".join((root / name).read_bytes() for name in files)
+            self.assertEqual(suite_text(root).encode(), legacy)
+            extra = root / "regress.d"
+            extra.mkdir()
+            self.assertEqual(suite_text(root).encode(), legacy)
+            (extra / "002.luau").write_text("--== second_extra\nreturn 2\n")
+            (extra / "001.luau").write_text("--== first_extra\nreturn 1")
+            suffix = "--== first_extra\nreturn 1\n--== second_extra\nreturn 2\n"
+            self.assertEqual(suite_text(root), legacy.decode() + suffix)
+            self.assertEqual(suite_text(root, regress_only=True), (root / files[-1]).read_text() + suffix)
+            (extra / "003.luau").write_text("--== basic_arith  \nreturn 3\n")
+            with self.assertRaisesRegex(ValueError, "basic_arith.*hand_r1.*003"):
+                suite_text(root)
 
     def test_r4_reference(self):
         seeds = range(10 * len(fuzz_r4.FAMILIES))
