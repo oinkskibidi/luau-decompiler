@@ -4384,57 +4384,103 @@ function tryValueRegion(chunk, p, j, leaders)
 		-- Keep instruction-order identities outside the AST, and refuse a value whose evaluation reverses
 		-- or duplicates them. Nested pseudo regions were checked before this one (regress CTOR_V12/V13).
 		local effectPc = {}
-		local function ordered(e, pc)
-			local last = -1
-			local function visit(x)
-				if not x then
-					return
+		-- v16k fix-f DB: the effect-order check is incremental. orderLo[x] / orderHi[x] = first / last effect pc of x's
+		-- children in evaluation order (orderLo[x] = false: none), computed once per node; x's own pc is read when x is
+		-- visited (a value gets its pc after its children were checked). The post-order pc sequence is strictly
+		-- increasing exactly when each next part starts after the running last pc -- the decision of the former full
+		-- walk, which made a region of N stores into one accumulator O(N^2) (`if c then acc = acc + T.a ... end`). Not
+		-- cached: subtrees with a table constructor or an IIFE (items are added after the node exists; the Lifter's
+		-- `exact` rule). A value that gets its pc although it is cached already (it was checked inside another value: a
+		-- copied initial target) drops every cache.
+		local orderLo, orderHi = {}, {}
+		local regionKnown = {} -- v16k fix-f DB: exact summaries of the region's values (summarize's `known`)
+		local function span(x)
+			if not x then
+				return nil, nil, false
+			end
+			local c = orderLo[x]
+			local lo, hi, mut = nil, nil, false
+			if c then
+				lo, hi = c, orderHi[x]
+			elseif c == nil then
+				local function add(y)
+					if not y then
+						return
+					end
+					local l2, h2, m2 = span(y)
+					if m2 then
+						mut = true
+					end
+					if l2 then
+						if hi and l2 <= hi then
+							error({ regionFail = "effect order" })
+						end
+						lo = lo or l2
+						hi = h2
+					end
 				end
 				local t = x.t
 				if t == "call" or t == "rawcall" then
-					visit(x.obj)
+					add(x.obj)
 					-- v16k fix-r4a: a builtin call (FASTCALL) loads its function after the arguments (see evalOrder)
 					if not x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 					for _, a in x.args do
-						visit(a)
+						add(a)
 					end
 					if x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 				elseif t == "index" then
-					visit(x.obj)
-					visit(x.key)
+					add(x.obj)
+					add(x.key)
 				elseif t == "bin" then
-					visit(x.l)
-					visit(x.r)
+					add(x.l)
+					add(x.r)
 				elseif t == "un" then
-					visit(x.e)
+					add(x.e)
 				elseif t == "ife" then
-					visit(x.c)
-					visit(x.a)
-					visit(x.b)
+					add(x.c)
+					add(x.a)
+					add(x.b)
 				elseif t == "table" then
+					mut = true
 					for _, it in x.items do
-						visit(it.k)
-						visit(it.v)
+						add(it.k)
+						add(it.v)
 					end
 				elseif t == "method" then
-					visit(x.obj)
+					add(x.obj)
+				elseif t == "iife" then
+					mut = true
 				end
-				local at = effectPc[x]
-				if at then
-					if at <= last then
-						error({ regionFail = "effect order" })
-					end
-					last = at
+				if not mut then
+					orderLo[x], orderHi[x] = lo or false, hi
 				end
 			end
-			visit(e)
-			local sum = summarize(e)
+			local at = effectPc[x]
+			if at then
+				if hi and at <= hi then
+					error({ regionFail = "effect order" })
+				end
+				lo = lo or at
+				hi = at
+			end
+			return lo, hi, mut
+		end
+		local function ordered(e, pc)
+			local cached = orderLo[e] ~= nil
+			local _, _, mut = span(e)
+			local sum = summarize(e, nil, regionKnown)
+			if not mut then
+				regionKnown[e] = sum
+			end
 			if (sum.side or sum.mem) and not effectPc[e] then
 				effectPc[e] = pc
+				if cached then
+					orderLo, orderHi = {}, {}
+				end
 			end
 			return sum
 		end
@@ -4450,7 +4496,8 @@ function tryValueRegion(chunk, p, j, leaders)
 				return cur
 			end
 			local L = Lifter.new(chunk, p, "region")
-			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur) }
+			L.known = regionKnown -- v16k fix-f DB: the region's exact summaries (Lifter:set, Lifter:get)
+			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur, nil, regionKnown) }
 			L.regionRead = function(r, conditional)
 				if r == T then
 					-- v16k fix_k (BM): T's current value is kept outside `pending`, so a read that only some paths
