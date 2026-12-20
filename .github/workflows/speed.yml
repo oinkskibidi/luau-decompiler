@@ -32,8 +32,6 @@ permissions:
 
 jobs:
   speed:
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -63,7 +61,7 @@ jobs:
           fi
           read -ra candidates <<< "$CANDIDATES"
           mkdir -p .scratch
-          : > .scratch/builds.tsv
+          : > builds.tsv
           builds=()
           component='[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
           pattern="^($component(/$component)*)$"
@@ -80,7 +78,7 @@ jobs:
                 echo "::error::Invalid build ref"
                 exit 1
               fi
-              git fetch --no-tags origin "$ref"
+              git fetch --no-tags origin -- "$ref"
               revision=FETCH_HEAD
             fi
             sha=$(git rev-parse --verify "$revision^{commit}")
@@ -91,7 +89,7 @@ jobs:
             fi
             git show "$sha:$path" > "$file"
             digest=$(sha256sum "$file")
-            printf '%s\t%s\t%s\n' "$file" "$spec" "$sha" >> .scratch/builds.tsv
+            printf '%s\t%s\t%s\n' "$file" "$spec" "$sha" >> builds.tsv
             printf -- "- \`%s\` (\`%s\`): commit \`%s\`, SHA-256 \`%s\`\n" \
               "$spec" "$file" "$sha" "${digest%% *}" >> "$GITHUB_STEP_SUMMARY"
             builds+=("$file")
@@ -112,7 +110,22 @@ jobs:
           path: |
             speed.txt
             speed.json
+            builds.tsv
           overwrite: true
+
+  publish:
+    needs: speed
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: speed
       - name: Publish the comparison on speed-results
         shell: bash
         env:
@@ -121,18 +134,21 @@ jobs:
           gh auth setup-git
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git worktree add --orphan -b publish-speed .scratch/results
           for attempt in 1 2 3 4 5; do
             remote=$(git ls-remote --heads origin refs/heads/speed-results)
             if [[ -n "$remote" ]]; then
               git fetch --no-tags origin refs/heads/speed-results
-              git -C .scratch/results checkout --detach "$(git rev-parse FETCH_HEAD)"
+              git worktree add --detach .scratch/results FETCH_HEAD
+            else
+              git worktree add --orphan -b "publish-speed-$attempt" .scratch/results
             fi
             python tools/publish_speed.py
             git -C .scratch/results add SPEED.md "runs/$GITHUB_RUN_ID.txt"
-            if git -C .scratch/results diff --cached --quiet; then exit 0; fi
-            git -C .scratch/results commit -m "Publish speed run $GITHUB_RUN_ID"
+            if ! git -C .scratch/results diff --cached --quiet; then
+              git -C .scratch/results commit -m "Publish speed run $GITHUB_RUN_ID"
+            fi
             if git -C .scratch/results push origin HEAD:refs/heads/speed-results; then exit 0; fi
+            git worktree remove .scratch/results
             sleep "$attempt"
           done
           exit 1
