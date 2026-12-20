@@ -85,6 +85,8 @@ jobs:
           K: ${{ matrix.shard }}
         shell: bash
         run: |
+          git fetch --depth=1 origin 03eaf66782f71a1789ea1e8a6be0ccb6c8145deb
+          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > base.luau
           if [[ "$TESTS" == tests/all.luau ]]; then
             cat tests/hand_r1.luau tests/hand_r2.luau tests/regress.luau > tests/all.luau
           fi
