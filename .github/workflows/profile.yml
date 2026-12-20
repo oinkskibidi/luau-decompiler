@@ -31,9 +31,10 @@ jobs:
         run: |
           git fetch --depth=1 origin 9d0f1c27117420d3a8f13acd80fb54e27ee41eaa
           git show FETCH_HEAD:tests/scale_r3.py > tests/scale_r3.py
-          git fetch --depth=1 origin 701984d73d44b4ef20a28c86fe26a9d387db61ef
+          git fetch --depth=1 origin a1b8eb5561911d2cc39aa7dc6ed75296c6028a4f
           git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > before.luau
           python -u tests/nested_calls.py | tee profile.txt
+          python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/regress.luau normal forced roblox --filter R101 | tee -a profile.txt
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
