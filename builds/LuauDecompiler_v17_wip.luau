@@ -10867,7 +10867,7 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	-- still enters the merge (or the rest of this arm) normally. The bare
 	-- jump writes no registers. Calls and CLOSEUPVALS in the copy run only
 	-- on the original exit path, which immediately returns from the function.
-	if self.tailExitRecovery and ft > e and other <= e and isJumpOnly(ftBlock)
+	if self.tailExitRecovery and not ctx.brk and not ctx.cont and ft > e and other <= e and isJumpOnly(ftBlock)
 		and ftBlock.endPc == other and jumpTarget(ftBlock.term) == ft then
 		local terminal = self:exitBlockStmts(ft)
 		if terminal and #p.blockAt[ft].insns <= self.dupBudget then
