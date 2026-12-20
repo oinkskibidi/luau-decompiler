@@ -30,8 +30,8 @@ as a Roblox ModuleScript. It supports bytecode versions 3–6, types versions
 
 Start with [v16j stable](builds/LuauDecompiler_v16j_verified.luau). It passed
 the November 2, 2026 gate on its frozen suite, not the newer live regressions.
-[v16k](builds/LuauDecompiler_v16k_wip.luau) includes subsequent fixes and is
-still being tested. [v15d](builds/LuauDecompiler_v15d_verified.luau) is the
+[v17_wip](builds/LuauDecompiler_v17_wip.luau) is the development build,
+generated from [src/](src/). [v15d](builds/LuauDecompiler_v15d_verified.luau) is the
 previous stable build and historical speed reference. See [build hashes and scope of
 verification](builds/BUILDS.md).
 
@@ -79,7 +79,8 @@ For the [modular v17 work in progress](docs/MODULES.md), edit `src/`, run
 `builds/LuauDecompiler_v17_wip.luau`. **Never hand-edit the generated build.**
 To port an existing single-file patch, use `python bundle/port.py fix.diff
 --base BASE.luau --out modules.diff` and [apply the module patch](docs/MODULES.md#port-a-single-file-patch).
-The correctness gate still defaults to v16k.
+PR and `main` CI use v17_wip with [exact known failures](tests/known/v17_wip.txt).
+For a strict full gate, select the v17_wip build and leave `known` empty.
 
 1. **Behaviour first.** Preserve evaluation order, side effects, multiple
    returns, closure lifetimes, metamethod order and table allocation effects.
@@ -94,12 +95,8 @@ dispatch and Roblox encoding modes. The gate also runs generated programs,
 historical seeds, malformed-input checks, style assertions, structural stress
 tests and a state-machine fallback count.
 
-```sh
-cd tests
-build=../builds/LuauDecompiler_v16k_wip.luau
-python tier_r1.py "$build" smoke --jobs 2
-python gate_r1.py "$build" local --jobs 2  # full local gate, considerably slower
-```
+Project agents run all checks on GitHub Actions, never on the owner's
+laptop. Check [available CI capacity](docs/TESTING.md#ci-capacity) first.
 
 Pull requests and pushes to `main` run a reduced gate. Use **Actions →
 Correctness gate** for a full run and **Speed comparison** for isolated timing.
@@ -107,7 +104,7 @@ Speed results are **relative only**. A single process interleaves the base,
 an independent A/A copy and candidates on one VM, recording the CPU model
 and frozen corpus hash. Use 45 rounds against the v16j anchor for decisions.
 After a successful PR gate, a 15-round informational screen compares changed
-v16k builds against the PR base. Never compare absolute timings across jobs.
+v17 builds against the PR base when it has a v17 build. Never compare absolute timings across jobs.
 See the [testing guide](docs/TESTING.md) for options and regression examples.
 
 Every bug gets a reduced permanent case in `tests/regress.luau`. Never edit

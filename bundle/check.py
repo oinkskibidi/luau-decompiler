@@ -4,6 +4,7 @@ usage: python bundle/check.py ORIG.luau BUNDLE.luau CHECK [options]
   load      the bundle compiles at all 9 O/g configs, and each compiled form loads and decompiles a sample set with
             the same output as the source-loaded ORIG (ORIG's own 9-config load status is printed for comparison)
   globals   global names read/written per line (GETGLOBAL/SETGLOBAL/GETIMPORT, O1 g1): must be identical
+  global-names  reject new global reads or writes regardless of line numbers or access counts
   bindings  (+ globals) every access to a top-level / module-level variable (line, read / write / capture) resolves to
             the same declaration in both builds (O0 g2 bytecode, imports traced through __E exports); const imports
             provably never written; exported bindings never written by closures
@@ -106,6 +107,10 @@ def globals_by_line(src):
             for line in rw[k]:
                 out[(name, k, line)] += 1
     return out
+
+
+def global_names(src):
+    return {(name, access) for name, access, _ in globals_by_line(src)}
 
 
 def find_map(bundle):
@@ -736,6 +741,11 @@ def main():
         ok = check_load(orig, bundle)
     elif what == "globals":
         ok = check_globals(orig, bundle)
+    elif what == "global-names":
+        added = global_names(open(bundle).read()) - global_names(open(orig).read())
+        for name, access in sorted(added):
+            print(f"NEW GLOBAL {access}: {name}")
+        ok = not added
     elif what == "bindings":
         ok = check_bindings(orig, bundle)
     elif what == "codegen":
