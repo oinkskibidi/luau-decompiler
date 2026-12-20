@@ -1400,3 +1400,321 @@ local function rand(n)
 	return SEED % n + 1
 end
 print(SEED)
+
+--== DA01_found_case_forin_tail
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for _, f in ipairs({}) do print("x", f()) end
+print(a)
+
+--== DA02_numeric_for_tail
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print("i", i) end
+print(a)
+
+--== DA03_while_tail
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+local i = 0
+while i < 2 do
+	i += 1
+	print("w", i)
+end
+print(a)
+
+--== DA04_repeat_tail
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+local i = 0
+repeat
+	i += 1
+	print("r", i)
+until i >= 2
+print(a)
+
+--== DA05_loop_not_adjacent
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+print("between", a)
+local t = {}
+for k = 1, 3 do t[k] = k * a end
+print(#t, t[3])
+
+--== DA06_in_function_body
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(p)
+	local a
+	if ((M.N(p) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+		a = 5
+	else
+		a = 10
+	end
+	for i = 1, 2 do
+		a += i
+	end
+	return a
+end
+print(g(3), g(20))
+
+--== DA07_two_swapped_in_chain
+--@ absent: state machine
+--@ present: N(4) >= 
+--@ present: N(2) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) >= M.N(1)) and (M.N(2) > M.N(9))) or (M.N(4) >= M.N(4)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA08_not_swapped_in_chain
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and not (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA09_or_and_mix
+--@ absent: state machine
+--@ present: N(2) > 
+--@ present: N(3) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if (M.N(1) == 1 or M.N(2) > M.N(9)) and (M.N(3) >= M.N(4) or M.N(5) == 5) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA10_nested_if_in_else
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if M.N(1) == 2 then
+	a = 1
+else
+	if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+		a = 5
+	else
+		a = 10
+	end
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA11_elseif_ladder
+--@ absent: state machine
+--@ present: N(2) >= 
+--@ present: N(7) >= 
+--@ present: N(1) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if M.N(1) > M.N(2) then
+	a = 1
+elseif (M.N(3) > M.N(10) and M.N(2) >= M.N(9)) or 6 == M.N(1) then
+	a = 5
+elseif M.N(7) >= M.N(8) then
+	a = 7
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA12_inside_loop_body
+--@ absent: state machine
+--@ present: N(2) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local s = 0
+for k = 1, 3 do
+	if ((M.N(k) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(k)) then
+		s += 1
+	else
+		s += 10
+	end
+	for j = 1, 2 do s += j end
+end
+print(s)
+
+--== DA13_value_context
+--@ absent: N(9) <=
+--@ absent: N(1) <
+--@ present: N(2) >= 
+--@ present: N(5) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local b = M.N(2) >= M.N(9)
+local c = M.N(5) > M.N(1)
+print(b, c)
+
+--== DA14_if_assign_value_region
+--@ absent: N(9) <
+--@ present: N(2) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local x
+if M.N(2) > M.N(9) then
+	x = "gt"
+else
+	x = "le"
+end
+print(x)
+
+--== DA15_while_condition
+--@ absent: <= 
+--@ present: N(5) >= 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local i = 0
+while M.N(5) >= M.N(i) do
+	i += 2
+end
+print(i)
+
+--== DA16_repeat_until_condition
+--@ absent: N(3) <
+--@ present: ) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local i = 0
+repeat
+	i += 1
+until M.N(i) > M.N(3)
+print(i)
+
+--== DA17_two_operand_and
+--@ absent: N(2) <
+--@ present: N(5) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a = 0
+if M.N(1) == 1 and M.N(5) > M.N(2) then
+	a = 1
+end
+print(a)
+
+--== DA18_return_value
+--@ absent: N(4) <
+--@ present: ) >= 
+--@ present: ) > 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(p)
+	return M.N(p) >= M.N(4), M.N(p) > M.N(4)
+end
+print(g(3), g(4), g(5))
+
+--== DA19_constant_left_kept
+-- DA: a constant evaluated before the other operand keeps its side (the Printer FLIP would load it after the call)
+--@ absent: >= 5
+--@ absent: > 3
+--@ present: 5 <= 
+--@ present: 3 < 
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a = 0
+if 5 <= M.N(9) then
+	a = 1
+end
+local b = 3 < M.N(2)
+print(a, b)

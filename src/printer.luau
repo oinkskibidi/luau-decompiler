@@ -515,7 +515,8 @@ function Printer:expr(e, fctx, ctxPrec)
 		return e.code .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "bin" then
 		local op, l, r = e.op, e.l, e.r
-		if FLIP[op] and l.t == "k" and r.t ~= "k" then
+		-- v16k fix_close (DA): not a comparison whose orientation the lift took from the evaluation order (Lifter:cond)
+		if FLIP[op] and l.t == "k" and r.t ~= "k" and not e.srcOrder then
 			op = FLIP[op]
 			l, r = r, l
 		end

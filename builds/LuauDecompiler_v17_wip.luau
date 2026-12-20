@@ -2027,6 +2027,11 @@ function Lifter:get(r, conditional)
 				pe.e.seq = pe.seq
 				pe.e.seqSide = pe.sum.side
 				pe.e.outer = pe.seq
+			elseif pe.e.t == "k" then
+				-- v16k fix_close (DA): where a loaded constant was evaluated (not `seq`: it orders nothing), only for the
+				-- orientation of a comparison (Lifter:cond; each load makes its own node; not a Lifter field, which
+				-- would disable the resume points of buildBlocks, see RESUME_STATE)
+				pe.e.kseq = pe.seq
 			end
 		end
 		-- opt4: nesting depth carried by consumed values (cheap upper bound for the v13c depth limit)
@@ -2379,6 +2384,66 @@ local ARITHK = {
 	[OP.IDIVK] = "//", [OP.ANDK] = "and", [OP.ORK] = "or",
 }
 
+-- v16k fix_close (DA): the earliest evaluation position (seq / kseq of a loaded constant, recorded by Lifter:get on
+-- consumed values) among the parts of a lifted value; nil when none was recorded
+function Lifter.firstSeq(e, depth)
+	if type(e) ~= "table" or depth > 64 then
+		return nil
+	end
+	local best = e.seq or e.kseq
+	local t = e.t
+	local kids
+	if t == "bin" then
+		kids = { e.l or false, e.r or false }
+	elseif t == "un" then
+		kids = { e.e or false }
+	elseif t == "call" or t == "rawcall" then
+		kids = { e.obj or false, e.fn or false }
+		if e.args then
+			for _, x in e.args do
+				table.insert(kids, x)
+			end
+		end
+	elseif t == "index" then
+		kids = { e.obj or false, e.key or false }
+	elseif t == "ife" then
+		kids = { e.c or false, e.a or false, e.b or false }
+	elseif t == "method" then
+		kids = { e.obj or false }
+	elseif t == "table" then
+		kids = {}
+		if e.items then
+			for _, it in e.items do
+				table.insert(kids, it.k or false)
+				table.insert(kids, it.v or false)
+			end
+		end
+	elseif t == "iife" then
+		kids = { e.value or false }
+		if e.stmts then
+			for _, st in e.stmts do
+				if st.values then
+					for _, x in st.values do
+						table.insert(kids, x)
+					end
+				end
+				if st.call then
+					table.insert(kids, st.call)
+				end
+			end
+		end
+	end
+	if kids then
+		for _, x in kids do
+			local s = x and Lifter.firstSeq(x, depth + 1)
+			if s and (not best or s < best) then
+				best = s
+			end
+		end
+	end
+	return best
+end
+
 -- condition under which conditional jump i is taken
 function Lifter:cond(i)
 	local op, p = i.op, self.p
@@ -2393,14 +2458,30 @@ function Lifter:cond(i)
 			return Bin("==", a, b)
 		elseif op == OP.JUMPIFNOTEQ then
 			return Bin("~=", a, b)
-		elseif op == OP.JUMPIFLE then
-			return Bin("<=", a, b)
-		elseif op == OP.JUMPIFLT then
-			return Bin("<", a, b)
-		elseif op == OP.JUMPIFNOTLE then
-			return Un("not", Bin("<=", a, b))
 		end
-		return Un("not", Bin("<", a, b))
+		-- v16k fix_close (DA): Luau compiles `x >= y` / `x > y` as LE / LT with swapped registers (A = y, aux = x) after
+		-- evaluating x first (`x <= y` / `x < y` keep A = x). When the aux operand's value ran first, print the source
+		-- orientation `x >= y` / `x > y`: it compiles to the same bytecode and evaluates left to right. `y <= x` evaluated
+		-- y first, so the order check wrote x out into a hoisted local, which also split condition chains (the block
+		-- failed Structurer:isCondOnly; ledger DA). Metamethods get the same arguments (`x >= y` runs __le(y, x), as
+		-- `y <= x` does) and the negations below stay unsimplified (NaN). Constants count by where they were loaded
+		-- When both positions are known the orientation is the source's: srcOrder keeps the printer from turning
+		-- `k <= x` into `x >= k` (Printer FLIP), which would evaluate x before the constant's load
+		local le = op == OP.JUMPIFLE or op == OP.JUMPIFNOTLE
+		local c
+		local sa, sb = Lifter.firstSeq(a, 0), Lifter.firstSeq(b, 0)
+		if sa and sb and sb < sa then
+			c = Bin(le and ">=" or ">", b, a)
+		else
+			c = Bin(le and "<=" or "<", a, b)
+		end
+		if sa and sb then
+			c.srcOrder = true
+		end
+		if op == OP.JUMPIFLE or op == OP.JUMPIFLT then
+			return c
+		end
+		return Un("not", c)
 	elseif op >= OP.JUMPXEQKNIL and op <= OP.JUMPXEQKS then
 		local a = self:get(i.a)
 		local k
@@ -3219,7 +3300,18 @@ function Lifter:liftPseudo(i)
 			return IfE(resolve(e.c, conditional), resolve(e.a, true), resolve(e.b, true))
 		elseif e.t == "bin" then
 			local l = resolve(e.l, conditional)
-			return Bin(e.op, l, resolve(e.r, conditional or e.op == "and" or e.op == "or"))
+			local r = resolve(e.r, conditional or e.op == "and" or e.op == "or")
+			-- v16k fix_close (DA): a value region's comparison (Lifter:cond, operands read as regrefs) is built before its
+			-- operands have evaluation positions; they have them now: print the source orientation as Lifter:cond does
+			if e.op == "<=" or e.op == "<" then
+				local sl, sr = Lifter.firstSeq(l, 0), Lifter.firstSeq(r, 0)
+				if sl and sr then
+					local c = sr < sl and Bin(e.op == "<=" and ">=" or ">", r, l) or Bin(e.op, l, r)
+					c.srcOrder = true
+					return c
+				end
+			end
+			return Bin(e.op, l, r)
 		elseif e.t == "un" then
 			return Un(e.op, resolve(e.e, conditional))
 		end
@@ -3473,7 +3565,8 @@ local function eqExpr(a, b)
 		return false
 	end
 	for k, v in a do
-		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" and k ~= "srcOrder"
+			and k ~= "kseq" then -- v16k fix_close (DA): orientation marks, not values
 			local w = b[k]
 			if type(v) == "table" then
 				if not eqExpr(v, w) then
@@ -3485,7 +3578,8 @@ local function eqExpr(a, b)
 		end
 	end
 	for k in b do
-		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied"
+			and k ~= "srcOrder" and k ~= "kseq" then -- v16k fix_close (DA): both directions (review R8)
 			return false
 		end
 	end
@@ -10296,7 +10390,8 @@ function Printer:expr(e, fctx, ctxPrec)
 		return e.code .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "bin" then
 		local op, l, r = e.op, e.l, e.r
-		if FLIP[op] and l.t == "k" and r.t ~= "k" then
+		-- v16k fix_close (DA): not a comparison whose orientation the lift took from the evaluation order (Lifter:cond)
+		if FLIP[op] and l.t == "k" and r.t ~= "k" and not e.srcOrder then
 			op = FLIP[op]
 			l, r = r, l
 		end
