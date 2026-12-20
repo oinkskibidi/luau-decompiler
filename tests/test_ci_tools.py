@@ -1,6 +1,7 @@
 """Small hosted checks for the manual workflow helpers."""
 import argparse
 from pathlib import Path
+import random
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -125,7 +126,8 @@ class WorkflowTools(unittest.TestCase):
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
 
     def test_r5_reference(self):
-        seeds = range(5 * len(fuzz_r5.FAMILIES))
+        tuned = fuzz_r5.TUNED_START
+        seeds = [*range(5 * len(fuzz_r5.FAMILIES)), *range(tuned, tuned + 8 * len(fuzz_r5.TUNED))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r5", seed)
             self.assertEqual(src, fuzz_r5.gen(seed))
@@ -136,6 +138,13 @@ class WorkflowTools(unittest.TestCase):
                     self.assertIn("\n=> RET ", trace)
                     self.assertFalse(trace.startswith("\n=>"), trace)
         print(f"fuzz_r5 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+        for shape, count in fuzz_r5.PARAM_LIMITS.items():
+            src = "\n".join(fuzz_r5.pressure_params(random.Random(count), shape, count)) + "\n"
+            for o, g in H.CONFIGS:
+                with self.subTest(shape=shape, count=count, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
 
     def test_r4_detects_wrong_addition(self):
         build = Path("builds/LuauDecompiler_v17_wip.luau")

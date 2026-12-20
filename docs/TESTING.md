@@ -250,8 +250,16 @@ One family replaces builtins through `getfenv`/`setfenv`, calls them on
 constants and inlined results, and updates captured locals after their
 declaration, sometimes beside 150–196 extra locals. Two stress the 200-local
 and 255-register limits with inlined callees, parameter copies and 190–199
-parameters. All seeds use the same cycle; use `--dump SEED` to reproduce one.
-The CI helper tests run seeds 0–44 on the reference VM at all nine configs.
+parameters. Below seed 1000000 this cycle is unchanged. From 1000000 onward,
+eight tuned families (`seed % 8`) replace it. They cover folded helper heads
+with hand-written copies, long, reassigned, nested and multi-local constructors,
+`rawlen` and loop-filled stores, and builtins replaced through stores, `rawset` or
+`setfenv`. They also add new observers: `select("#", ...)` and `table.pack(...).n`
+through inlined calls, `getmetatable`/`rawequal`/`rawlen` identity,
+`coroutine.running`/`isyieldable` inside inlined helpers, and `xpcall` handlers
+that read `debug.info` frames. Use `--dump SEED` to reproduce one. The CI
+helper tests run seeds 0–44 and 1000000–1000063 on the reference VM at all
+nine configs.
 
 `fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
 floats and constant folding, compound proxy updates, iterator mutation and

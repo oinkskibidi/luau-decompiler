@@ -13,8 +13,13 @@ Families (seed % 9):
   tables_stores     empty or metatable-backed tables filled by constant-key stores, including multi-local forms
   folding_env       builtins replaced through the environment, called on constants, inlined results and
                     captured locals updated after their declaration, optionally near the 200-local limit
-  pressure_locals   150-199 live locals with inlined callees, parameter copies and wide concatenations
+  pressure_locals   108-200 live locals with inlined callees, parameter copies and wide concatenations
   pressure_params   190-199 parameters with loops, closures and inlined callees
+
+From seed 1000000 the cycle is eight tuned families (seed % 8): frames_head2, tables_ctor2, tables_stores2,
+folding_env2, multret_observe (select("#") and table.pack().n through inlined calls), identity_observe
+(getmetatable, rawequal and rawlen), coroutine_observe (coroutine.running/isyieldable inside inlined helpers) and
+xpcall_observe (a message handler reading debug.info frames). Earlier seeds keep their programs.
 
 Observations are printed: debug.info frames (f, a, n, s), stack depth, traceback line counts, #t with holes,
 pairs/next order (deterministic for a given table layout), ipairs counts and environment-replaced builtin
@@ -349,10 +354,13 @@ def pressure_locals(r):
     return lines
 
 
-def pressure_params(r):
-    shape = r.choice(["while", "for", "generic"])
+PARAM_LIMITS = {"while": 199, "for": 199, "generic": 198}
+
+
+def pressure_params(r, shape=None, count=None):
+    shape = shape or r.choice(["while", "for", "generic"])
     # The generic loop declares two locals; the others declare at most one.
-    count = r.randint(190, 198 if shape == "generic" else 199)
+    count = count or r.randint(190, PARAM_LIMITS[shape])
     params = ", ".join(f"p{i}" for i in range(count))
     vararg = r.random() < 0.4 and count < 199
     lines = [*REPORT, "local function g(n)", "    return n // 7", "end",
@@ -381,11 +389,324 @@ def pressure_params(r):
     return lines
 
 
+WHO = [
+    "local KNOWN = {}",
+    "local function who(f)",
+    "    if f == nil then",
+    '        return "nil"',
+    "    end",
+    "    for _, item in KNOWN do",
+    "        if rawequal(item[2], f) then",
+    "            return item[1]",
+    "        end",
+    "    end",
+    '    return "?"',
+    "end",
+    "local function strip(e)",
+    '    return (string.gsub(tostring(e), "^[^\\n]-:%d+: ", ""))',
+    "end",
+]
+
+TABLE_HEADER2 = TABLE_HEADER[:-2] + [
+    '    print(tag, #t, rawlen(t), n, tostring((next(t))), table.concat(keys, ","), count)', "end"]
+
+
+def frames_head2(r):
+    lines = observer(r, prefer=("name", "who", "depth"))
+    chain = ["local a = t.n * 2", "local b = a + t.n", "local c = b * a + 1", "local d = c - b * 3",
+             "local e = d + a * c", "local g = e % 7 + b"][: r.randint(0, 6)]
+    last = chain[-1].split()[1] if chain else "t.n"
+    head = r.choice(["flag", "mode", "guard"])
+    if head == "flag":
+        h = ["if mode then", '    OBS("w")', "    t.n += 1", "end"]
+    elif head == "mode":
+        h = ["if mode == 1 then", '    OBS("one")', "    t.n += 1", "elseif mode == 2 then", '    OBS("two")',
+             "    t.n *= 2", "end"]
+    else:
+        h = ["if not mode then", '    OBS("g")', "    return 0", "end"]
+    lines += [r.choice(["local function P(mode, t)", "local P = function(mode, t)"]), *block(h, 4),
+              *block(chain, 4), f"    return {last}", "end"]
+    body = ["local m, tt = ...", "local acc = 0"]
+    for _ in range(r.randint(1, 3)):
+        if r.random() < 0.4:
+            # A hand-written copy of P's head right before a call whose inlined head folds away.
+            body += [line.replace("mode", "m").replace("t.n", "tt.n") for line in h]
+        c = r.choice(["true", "false", "nil", "1", "2", "0", "m", "m"])
+        body.append(r.choice([f"acc += P({c}, tt)", f"print(P({c}, tt))", f"tt.v = P({c}, tt)",
+                              f'if P({c}, tt) > 3 then OBS("cond") end']))
+    body.append("return acc, tt.n")
+    lines += ["local function q(...)", *block(body, 4), "end"]
+    lines += known(["P", "q"])
+    lines += ["print(q(true, {n = 1}))", "print(q(false, {n = 2}))", "print(q(2, {n = 3}))",
+              "report(pcall(q, 1, {n = 4}))"]
+    return lines
+
+
+def tables_ctor2(r):
+    lines = TABLE_HEADER2 + ['local b = tostring("b")', "local function K(v)",
+                             f"    {r.choice(['return 7', 'return v'])}", "end"]
+    shape = r.choice(["long", "reassign", "multi", "nested", "stores", "basic"])
+    items, npos = table_items(r)
+    if shape == "long":
+        items = [r.choice(["nil", str(i), f"tick({i})", "count", "false", "K(a)", f"if flag then {i} else nil", f"{{{i}}}"])
+                 for i in range(1, r.randint(15, 70))]
+        for _ in range(r.randint(0, 4)):
+            items.insert(r.randrange(len(items) + 1), f"{r.choice(TABLE_KEYS)} = {table_value(r)}")
+        if r.random() < 0.3:
+            items.append(r.choice(["tail(...)", "tail(nil, 8)"]))
+        npos = len(items)
+    body = [f"local t = {{{', '.join(items)}}}"]
+    if shape == "reassign":
+        other, _ = table_items(r)
+        body += ['show("first", t)', f"t = {{{', '.join(other)}}}"]
+    elif shape == "multi":
+        other, _ = table_items(r)
+        body = [r.choice([f'local n, t = select("#", ...), {{{", ".join(items)}}}',
+                          f"local t, u = {{{', '.join(items)}}}, {{{', '.join(other)}}}"])]
+        if body[0].startswith("local t, u"):
+            body.append('show("u", u)')
+    elif shape == "nested":
+        other, _ = table_items(r)
+        body = [f"local t = {{{{{', '.join(items)}}}, inner = {{{', '.join(other)}}}}}",
+                'show("first", t[1])', 'show("inner", t.inner)']
+    elif shape in ("stores", "basic"):
+        for _ in range(r.randint(1, 5) if shape == "stores" else r.choice([0, 0, 2])):
+            body.append(r.choice([f"t.{r.choice(TABLE_KEYS)} = {table_value(r)}",
+                                  f"t[{r.randint(1, npos + 3)}] = {table_value(r)}",
+                                  f"t[#t + 1] = {table_value(r)}"]))
+    return lines + place(r, body, "t")
+
+
+def tables_stores2(r):
+    lines = TABLE_HEADER2 + [
+        "local LOG = {}",
+        "local MTN = {__newindex = function(s, k, v)",
+        '    LOG[#LOG + 1] = "new." .. tostring(k)',
+        "    rawset(s, k, v)",
+        "end}",
+        "local function set(t, k, v)",
+        "    t[k] = v",
+        "end",
+    ]
+    base = r.choice(["{}", "{}", "{x = 1}", "{1, 2}", "{[1] = 1, y = 2}", "setmetatable({}, MTN)", "{n = 0, 1}"])
+    body = [r.choice([f"local t = {base}", f"local z, t = 0, {base}", f"local t, z = {base}, 0"])]
+
+    def value():
+        return r.choice(['"w"', str(r.randint(0, 99)), "flag", 'flag and "w" or "v"', "{}", "count", "nil"])
+
+    for _ in range(r.randint(2, 7)):
+        k, k2 = r.sample(TABLE_KEYS, 2)
+        n = r.randint(1, 5)
+        body.append(r.choice([
+            f"t.{k} = {value()}",
+            f"t[{r.randint(1, 5)}] = {value()}",
+            f'set(t, "{k}", {value()})',
+            f"set(t, {r.randint(1, 5)}, {value()})",
+            f"t.{k}, t.{k2} = {value()}, {value()}",
+            f"for i = 1, {n} do t[i] = i end",
+            f"for i = {n}, 1, -1 do t[i] = i end",
+            f"if flag then t.{k} = {value()} end",
+            f"t[#t + 1] = {value()}",
+        ]))
+    return lines + place(r, body, "t") + ['print(table.concat(LOG, " "))']
+
+
+def folding_env2(r):
+    mocks = {"math": r.sample(["abs", "floor", "max", "min", "sqrt"], r.randint(1, 4)),
+             "bit32": ["band"] if r.random() < 0.5 else [],
+             "string": r.sample(["len", "byte"], r.randint(0, 2))}
+
+    def mock(name):
+        return f'{name} = function(...) return "{name}?" .. tostring((...)) end'
+
+    libs = {lib: f"setmetatable({{{', '.join(mock(f) for f in fs)}}}, {{__index = base.{lib}}})"
+            for lib, fs in mocks.items() if fs}
+    globals_ = [g for g in ("type", "typeof") if r.random() < 0.5]
+    lines = ['local base = _G[string.reverse("vnefteg")](1)']
+    route = r.choice(["setfenv", "store", "rawset", "function"])
+    if route in ("setfenv", "function"):
+        entries = [f"{lib} = {expr}," for lib, expr in libs.items()] + [mock(g) + "," for g in globals_]
+        lines += ["local mine = setmetatable({", *block(entries, 4), "}, {__index = base})"]
+        if route == "setfenv":
+            lines.append('_G[string.reverse("vneftes")](1, mine)')
+    else:
+        # The chunk's own environment table, so the harness's global functions stay intact.
+        for lib, expr in libs.items():
+            lines.append(f"base.{lib} = {expr}" if route == "store" else f'rawset(base, "{lib}", {expr})')
+        for g in globals_:
+            name, fn = mock(g).split(" = ", 1)
+            lines.append(f"base.{name} = {fn}" if route == "store" else f'rawset(base, "{name}", {fn})')
+    lines += ["local function f(x)", "    return x", "end", "local function u()", f"    return -{r.randint(2, 9)}",
+              "end", f"local K = -{r.randint(2, 9)}"]
+    a, b = r.randint(-9, 9), r.randint(1, 9)
+    c_lines = r.choice([[f"local c = {a}", f"c {r.choice(['+=', '-=', '*='])} {b}"], ["local c", f"c = {a}"],
+                        [f"local c = {a}", "if false then", "    c = 0", "end"],
+                        [f"local c = {a}", "for _ = 1, 0 do", "    c = 0", "end"], [f"local c = {a}", "c = c"]])
+    args = ["-3", "k", "f(-3)", "K", "(if true then -3 else 4)", "-(3)", "2 ^ 2 - 7", '#"abc" - 9', "u()", "c", "x"]
+    calls = []
+    for _ in range(r.randint(4, 9)):
+        arg = r.choice(args)
+        calls.append(r.choice([f"math.abs({arg})", f"math.floor({arg} / 2)", f"math.max({arg}, 1)",
+                               f"math.min({arg}, 1)", f"math.sqrt({arg} * {arg})", f"bit32.band({arg}, 7)",
+                               f"type({arg})", f"typeof({arg})", 'string.len("ab" .. "c")', 'string.byte("A")']))
+    inner = ["local k = -3", *c_lines, "local function getc()", "    return c", "end", f"print({', '.join(calls)})"]
+    if r.random() < 0.5:
+        inner += [f"for i = -2, {r.randint(-1, 2)} do", "    print(i, math.abs(i), type(i), math.max(i, 0))", "end"]
+    inner.append("return getc")
+    lines += ["local function make(x)", "    return function()", *block(inner, 8), "    end", "end"]
+    if route == "function":
+        lines.append('_G[string.reverse("vneftes")](make, mine)')
+    lines += [f"local g1 = make({r.randint(-5, -1)})()", f"local g2 = make({r.randint(1, 5)})()", "print(g1(), g2())"]
+    return lines
+
+
+def multret_observe(r):
+    lines = [*REPORT,
+             "local function two() return 1, nil end",
+             "local function none() end",
+             "local function pass(...) return ... end",
+             "local function tail3(x) return x, nil, nil end",
+             "local function wrap(x) return two() end",
+             "local function first(...) return (...) end",
+             'local function count(...) return select("#", ...) end']
+
+    def producer():
+        args = r.choice(["", "1", "nil", "1, nil", "nil, nil", "two()", "none()", "..."])
+        return r.choice(["two()", "none()", f"pass({args})", f"tail3({r.choice(['1', 'nil'])})", "wrap(1)",
+                         f"first({args})", 'string.byte("ab", 1, 2)', "table.unpack({1, nil, 3}, 1, 3)", "pass()",
+                         "..."])
+
+    templates = [
+        lambda p: f'print(select("#", {p}))',
+        lambda p: f"print(table.pack({p}).n)",
+        lambda p: f'print(select("#", ({p})))',
+        lambda p: f"do local a, b, c = {p} print(a, b, c) end",
+        lambda p: f"print(#{{{p}}}, rawlen({{{p}, nil}}))",
+        lambda p: f"print(count({p}), count({p}, nil), count(nil, {p}))",
+        lambda p: f'print(select("#", {p}, {producer()}))',
+        lambda p: f"print(table.pack(pass({p})).n)",
+        lambda p: f"print({p})",
+        lambda p: f"report(pcall(select, -1, {p}))",
+        lambda p: f"print(count(first({p})))",
+    ]
+    body = [r.choice(templates)(producer()) for _ in range(r.randint(6, 12))]
+    return lines + ["local function main(...)", *block(body, 4), "end", "main()", "main(1, nil)",
+                    "main(nil, nil, nil)"]
+
+
+def identity_observe(r):
+    x, y = r.randint(1, 9), r.randint(10, 19)
+    lines = [*REPORT,
+             "local MT = {__index = function(t, k) return k end}",
+             'local Locked = {__metatable = "locked"}',
+             "local E = {__eq = function() return true end}",
+             f"local K = {r.randint(1, 9)}",
+             "local function mk(x) return setmetatable({x}, MT) end",
+             "local function same(t) return t end",
+             "local function mkf(x) return function() return x end end",
+             "local function mkk() return function() return K end end",
+             "local function mkc() return function() return 1 end end",
+             "local function mkm(x) x += 0 return function() return x end end"]
+    obs = [
+        f"print(getmetatable(mk({x})) == MT, rawequal(getmetatable(mk({y})), MT))",
+        "print(getmetatable(setmetatable({}, Locked)))",
+        "report(pcall(setmetatable, setmetatable({}, Locked), MT))",
+        f"do local a = mk({x}) local b = same(a) print(rawequal(a, b), a == b, rawequal(a, mk({x})), a[2]) end",
+        f"print(rawequal(mkf({x}), mkf({x})), rawequal(mkf({x}), mkf({y})), rawequal(mkc(), mkc()), rawequal(mkk(), mkk()))",
+        f"print(rawequal(mkm({x}), mkm({x})))",
+        "do local fs = {} for i = 1, 3 do fs[i] = function() return K end end print(rawequal(fs[1], fs[2]), rawequal(fs[2], fs[3])) end",
+        "do local fs = {} for i = 1, 3 do fs[i] = function() return i end end print(rawequal(fs[1], fs[2])) end",
+        "print(setmetatable({}, E) == setmetatable({}, E), rawequal(setmetatable({}, E), setmetatable({}, E)))",
+        "print(rawlen({1, nil, 3}), rawlen({nil, nil, 3}), rawlen({1, 2, nil}), #{n = 1, 1, 2})",
+        'print(getmetatable("").__index == string, rawequal(string, getmetatable("x").__index))',
+        f"do local t = {{}} local u = t t.x = {x} print(rawequal(t, u), u.x) end",
+        "do local function id() return {} end print(rawequal(id(), id())) end",
+        "do local function g() return mkc end print(rawequal(g(), mkc), rawequal(g()(), mkc())) end",
+    ]
+    body = r.sample(obs, r.randint(5, 10))
+    if r.random() < 0.5:
+        return lines + body
+    return lines + ["local function main()", *block(body, 4), "end", "main()", "main()"]
+
+
+def coroutine_observe(r):
+    lines = [*REPORT, *WHO, "local main = coroutine.running()", "local function where(tag)",
+             "    local co, ismain = coroutine.running()",
+             "    print(tag, ismain, co == main, coroutine.isyieldable(), coroutine.status(co))"]
+    if r.random() < 0.6:
+        lines.append('    print(tag, "caller", who(debug.info(2, "f")))')
+    lines += ["end", "local function helper(x)", '    where("h")', f"    return x + {r.randint(1, 5)}", "end",
+              "local function yielder(x)", "    if coroutine.running() ~= main and coroutine.isyieldable() then",
+              "        x = coroutine.yield(x) or x", "    end", '    where("y")', "    return x * 2", "end"]
+    steps = [r.choice(["x = helper(x)", "x = yielder(x)", 'where("b")', "x += helper(1)", "x = helper(yielder(x))"])
+             for _ in range(r.randint(2, 4))]
+    lines += ["local function body(x)", *block(steps, 4), "    return x", "end"]
+    lines += known(["helper", "yielder", "body", "where"])
+    contexts = [
+        "print(body(1))",
+        "report(pcall(body, 2))",
+        "do local co = coroutine.create(body) report(coroutine.resume(co, 3)) report(coroutine.resume(co, 10)) "
+        "report(coroutine.resume(co, 20)) print(coroutine.status(co)) end",
+        "do local w = coroutine.wrap(function(...) return body(...) end) print(w(4)) end",
+        "do local co = coroutine.create(function(x) return pcall(body, x) end) report(coroutine.resume(co, 5)) "
+        "report(coroutine.resume(co, 6)) end",
+        "do local t = setmetatable({}, {__index = function(_, k) return body(k) end}) report(pcall(function() return t[7] end)) end",
+        "do local co = coroutine.create(function() local t = setmetatable({}, {__index = function(_, k) where(\"mm\") "
+        "return k end}) return t[8] end) report(coroutine.resume(co)) end",
+        "do local co = coroutine.create(function() local t = {3, 1, 2} table.sort(t, function(a, b) where(\"sort\") "
+        "return a < b end) return t[1] end) report(coroutine.resume(co)) end",
+    ]
+    return lines + r.sample(contexts, r.randint(3, 6))
+
+
+def xpcall_observe(r):
+    lines = [*REPORT, *WHO, "local function handler(e)", "    local parts = {}",
+             f"    for lv = 2, {r.randint(3, 5)} do", '        parts[#parts + 1] = who(debug.info(lv, "f"))', "    end"]
+    if r.random() < 0.5:
+        lines += ['    local n, va = debug.info(2, "a")', "    parts[#parts + 1] = tostring(n) .. tostring(va)"]
+    lines += ['    return table.concat(parts, ",") .. "|" .. (if type(e) == "string" then strip(e) else type(e))', "end",
+              "local function check(x)", "    if x < 0 then", '        error("neg", 0)', "    end", "    return x", "end",
+              "local function bad(t)", "    return t.x.y", "end",
+              "local function cat(a)", '    return "s" .. a', "end",
+              "local function lvl(x)", '    error("lvl", 2)', "end",
+              "local function deep(x)", "    return check(x) + 1", "end",
+              "local function tbl(x)", "    error({code = x})", "end"]
+    lines += known(["check", "bad", "cat", "lvl", "deep", "tbl", "handler", "error", "xpcall", "pcall"])
+
+    def v():
+        return str(r.randint(-3, 3))
+
+    calls = [
+        lambda: f"print(xpcall(check, handler, {v()}))",
+        lambda: f"print(xpcall(deep, handler, {v()}))",
+        lambda: f"print(xpcall(bad, handler, {r.choice(['nil', '{}', '{x = false}', '{x = {y = 1}}'])}))",
+        lambda: f"print(xpcall(cat, handler, {r.choice(['nil', '1', '{}'])}))",
+        lambda: "print(xpcall(lvl, handler, 1))",
+        lambda: f"print(xpcall(tbl, handler, {v()}))",
+        lambda: f"print(xpcall(function(...) return deep(...) end, handler, {v()}))",
+        lambda: f"print(xpcall(function() local r = check({v()}) return r * 2 end, handler))",
+        lambda: "print(xpcall(function() return xpcall(bad, handler, nil) end, handler))",
+        lambda: f"report(pcall(xpcall, check, handler, {v()}))",
+    ]
+    body = [r.choice(calls)() for _ in range(r.randint(4, 8))]
+    lines += ["local function main()", *block(body, 4), "end"]
+    lines += known(["main"]) + ["main()"]
+    return lines
+
+
 FAMILIES = (frames_unrolled, frames_factory, frames_recursion, frames_head, tables_ctor, tables_stores,
             folding_env, pressure_locals, pressure_params)
 
 
+# Seeds from TUNED_START use tuned and new families; earlier seeds keep their original programs.
+TUNED_START = 1_000_000
+TUNED = (frames_head2, tables_ctor2, tables_stores2, folding_env2, multret_observe, identity_observe,
+         coroutine_observe, xpcall_observe)
+
+
 def family_for(seed):
+    if seed >= TUNED_START:
+        return TUNED[seed % len(TUNED)]
     return FAMILIES[seed % len(FAMILIES)]
 
 
