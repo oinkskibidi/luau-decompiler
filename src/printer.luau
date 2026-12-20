@@ -3323,7 +3323,9 @@ function Printer:assign(s, fctx, out)
 		valueStr = self:exprList(values, fctx)
 	end
 	local allNew, anyNew = true, false
-	local fresh = {} -- v16k fix_scopes D2b: targets that get a new local while an enclosing variable stays alive
+	-- A nested target needs a declaration even though its enclosing variable stays active.
+	-- Keep these target keys separate from the register-keyed `fresh` variables below.
+	local nestedNew = {}
 	for _, tg in targets do
 		local av = tg.t == "reg" and fctx:activeVar(tg.r)
 		if av then
@@ -3333,7 +3335,7 @@ function Printer:assign(s, fctx, out)
 			end
 			if av.capturedVal or other then
 				if nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides av in its block
-					fresh[tg] = true
+					nestedNew[tg] = true
 				else
 					av.dead = true
 				end
@@ -3370,7 +3372,7 @@ function Printer:assign(s, fctx, out)
 	if anyNew then
 		local names = {}
 		for _, tg in targets do
-			if tg.t == "reg" and (fresh[tg] or not fctx:activeVar(tg.r)) then
+			if tg.t == "reg" and (nestedNew[tg] or not fctx:activeVar(tg.r)) then
 				local name = self:newLocalName(fctx, tg.r, s.pc, nil)
 				fresh[tg.r] = fctx:declare(tg.r, name)
 				table.insert(names, name)

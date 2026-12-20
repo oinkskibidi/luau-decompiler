@@ -1,7 +1,15 @@
 """Read-only Actions capacity snapshot for this repository; other repos may use slots."""
 from collections import Counter
 import json
+import os
 import subprocess
+
+
+def slot_limit():
+    value = os.environ.get("CI_SLOTS", "20")
+    if not value.isdecimal() or int(value) < 1:
+        raise SystemExit("CI_SLOTS must be a positive integer")
+    return int(value)
 
 
 def pages(endpoint):
@@ -22,9 +30,10 @@ def job_counts():
 
 
 def main():
+    slots = slot_limit()
     counts = job_counts()
     active = counts["in_progress"]
-    print(f"in_progress={active} queued={counts['queued']} free={max(0, 20 - active)}/20 "
+    print(f"in_progress={active} queued={counts['queued']} free={max(0, slots - active)}/{slots} "
           "(this repository only; subtract other repositories' usage)")
 
 

@@ -1216,6 +1216,50 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 			end
 			return L
 		end
+		local function noFallthrough(i)
+			local op = i.op
+			return op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
+				or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0)
+		end
+		-- Only index protos that actually need a long walk. A block starts at a target or after a non-fallthrough.
+		local function indexWrites(P, L)
+			local defs, starts = {}, table.create(#L.list)
+			local first = 1
+			for n, pc in L.list do
+				local i = P.code[pc]
+				if L.tgt[pc] then
+					first = n
+				end
+				starts[n] = first
+				if noFallthrough(i) then
+					first = n + 1
+				else
+					for _, r in writesOf(i) do
+						defs[r] = defs[r] or {}
+						table.insert(defs[r], n)
+					end
+				end
+			end
+			L.defs, L.starts = defs, starts
+		end
+		-- Resume the walk just after the last strictly earlier write, or at the block start.
+		local function resumeAt(L, r, n)
+			local defs = L.defs[r]
+			local first = L.starts[n]
+			if not defs then
+				return first
+			end
+			local a, b = 1, #defs + 1
+			while a < b do
+				local mid = (a + b) // 2
+				if defs[mid] < n then
+					a = mid + 1
+				else
+					b = mid
+				end
+			end
+			return a > 1 and math.max(first, defs[a - 1] + 1) or first
+		end
 		-- register r just before the n-th instruction of P holds a harmless value: the definition that reaches it on
 		-- straight-line code (back to the nearest jump target; there, every write of r: freshReg)
 		local function harmlessAt(P, r, n, depth)
@@ -1223,7 +1267,14 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				return false
 			end
 			local L = lay(P)
+			local limit = n - 64
 			while true do
+				if L.defs then
+					n = resumeAt(L, r, n)
+				elseif n == limit then
+					indexWrites(P, L)
+					n = resumeAt(L, r, n)
+				end
 				if L.tgt[L.list[n]] then
 					return freshReg(P, r, depth + 1)
 				end
@@ -1233,8 +1284,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 				end
 				local i = P.code[L.list[n]]
 				local op = i.op
-				if op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
-					or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0) then
+				if noFallthrough(i) then
 					return true -- no fallthrough: the code after it is reached only through a jump target (none): dead
 				end
 				for _, w in writesOf(i) do
@@ -1827,8 +1877,12 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	printer.globals.table = true
 	printer.globals.select = true
 	local vroot = string.match(options.vectorCtor or "Vector3.new", "^[A-Za-z_][A-Za-z0-9_]*")
+	local rtBlocked = {}
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		if p.nups >= 200 and p ~= chunk.main then
+			rtBlocked[p] = true
+		end
 		if p.failed then
 			printer.globals.error = true
 		end
@@ -1880,28 +1934,28 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 	-- v16k fix-r4a R3: Luau allows 200 upvalues; a function that uses the runtime table captures it, and so does every
 	-- enclosing function up to the main one. A function on whose path (itself or an enclosing function, not the main
 	-- one) a function already has 200 cannot: it prints the base forms (Printer:rtRef; regress R4A_R3_*)
-	local parentOf, rtBlocked, blockedUse = {}, {}, false
-	for id = 0, #chunk.protos do
-		for _, cid in chunk.protos[id].p do
-			parentOf[cid] = chunk.protos[id]
-		end
-	end
-	for id = 0, #chunk.protos do
-		local q = chunk.protos[id]
-		while q and q ~= chunk.main do
-			if q.nups >= 200 then
-				rtBlocked[chunk.protos[id]] = true
-				break
-			end
-			q = parentOf[q.id]
-		end
-	end
+	local blockedUse = false
 	-- v16k fix-r4a R3b: Luau also allows 200 active locals per function, and the runtime table is a local of the main
 	-- function for its whole body. A chunk whose printed main function needed exactly one local too many with it is
 	-- printed again (outerSkip.noRt, below) with R3's base forms in every function (regress R282_*)
 	if outerSkip.noRt then
 		for id = 0, #chunk.protos do
 			rtBlocked[chunk.protos[id]] = true
+		end
+	elseif next(rtBlocked) then
+		-- Shared children keep the highest-id parent. The parser requires child < parent, so a
+		-- descending pass propagates each parent's final decision without walking back to main.
+		local parentOf = {}
+		for id = 0, #chunk.protos do
+			for _, cid in chunk.protos[id].p do
+				parentOf[cid] = chunk.protos[id]
+			end
+		end
+		for id = #chunk.protos, 0, -1 do
+			local p = chunk.protos[id]
+			if p ~= chunk.main and rtBlocked[parentOf[id]] then
+				rtBlocked[p] = true
+			end
 		end
 	end
 	printer.rtBlocked = rtBlocked
