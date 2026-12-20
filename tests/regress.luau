@@ -83537,6 +83537,19 @@ for m = 0, 7 do
 	trace[#trace + 1] = "tail"
 	print(m, n, table.concat(trace, ":"))
 end
+
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
+end
 --== CY_branch_capture_after_folded_initializer
 -- Folding the first table into keys leaves no printed local for acc. The closure
 -- captures the outer cell, so it must observe the post-branch length 3, not 1.
