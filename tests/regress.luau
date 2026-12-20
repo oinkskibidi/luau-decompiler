@@ -83472,6 +83472,71 @@ local outer = function(v)
 	return r
 end
 print(name(p), name(q), name(x), name(outer), p() + q() + x(), outer(1), "[" .. tostring(seen) .. "]", y)
+--== RDFE01_empty_repeat
+-- A body-less repeat still evaluates the condition until its original back-edge exits.
+local n, trace = 0, {}
+local function step(k)
+	if k < 0 then return step(-k) end
+	n += 1
+	trace[#trace + 1] = tostring(k)
+	return n >= 4
+end
+repeat
+until (step(1) or step(2)) and step(3)
+print(n, table.concat(trace, ":"))
+--== RDFE02_empty_while
+-- A body-less while retains every test, including the final failing condition.
+local n, trace = 0, {}
+local function step(k)
+	if k < 0 then return step(-k) end
+	n += 1
+	trace[#trace + 1] = tostring(k)
+	return n <= 5
+end
+while (step(1) or step(2)) and step(3) do
+end
+print(n, table.concat(trace, ":"))
+--== RDFE03_repeat_continue_shared_test
+-- Continue must neither duplicate nor skip effects in the shared until test.
+local trace = {}
+local function t(k, value)
+	if k < 0 then return t(-k, value) end
+	trace[#trace + 1] = tostring(k)
+	return value
+end
+local n = 0
+repeat
+	n += 1
+	if (t(1, n == 1) or t(2, n == 2)) and t(3, n < 3) then
+		continue
+	end
+	trace[#trace + 1] = "body"
+until (t(4, n >= 3) or false) and t(5, n ~= 4)
+print(n, table.concat(trace, ":"))
+--== RDFE04_degenerate_break_routes
+-- DW: forced dispatch at O0/O1 moved trace = {} to the tail store. Calls to t
+-- then appended through the open capture to the previous iteration's table.
+local trace = {}
+local function t(k, value)
+	if k < 0 then return t(-k, value) end
+	trace[#trace + 1] = tostring(k)
+	return value
+end
+for m = 0, 7 do
+	trace = {}
+	local n = 0
+	repeat
+		n += 1
+		if (t(1, bit32.band(m, 1) ~= 0) or t(2, bit32.band(m, 2) ~= 0)) and
+			t(3, bit32.band(m, 4) ~= 0) then
+			break
+		else
+			break
+		end
+	until n > 2
+	trace[#trace + 1] = "tail"
+	print(m, n, table.concat(trace, ":"))
+end
 --== DG_CG1C_MV_SETMT
 -- Splitting the declaration makes Luau predict hash slots through setmetatable.
 -- The original grows on each raw store, which changes the order seen by pairs.
