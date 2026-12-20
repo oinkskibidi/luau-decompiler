@@ -189,8 +189,9 @@ run; they cannot enforce the account-wide reserve across independent runs.
 
 From the repository root, run `python3 tools/ci_jobs.py` and then
 `python3 tools/ci_wait.py N --timeout 3600` before starting CI. Use the
-maximum simultaneous job count for N: 2 for drafts, 5 for ready PRs, 8 for a full gate, up to
-8 for a hunt, or 1 for a reduction. The waiter polls `gh` every 60 seconds
+maximum simultaneous job count for N: 2 for drafts, 5 for ready PRs,
+7–8 for a full gate (7 when `CI_SLOTS=10`), up to 8 for a hunt, or 1
+for a reduction. The waiter polls `gh` every 60 seconds
 until at least N + 3 slots are free. Timeout is in seconds (default 3600);
 zero checks once. A timeout or API error exits nonzero: do not dispatch.
 This is a snapshot, not a reservation; coordinate concurrent launches.
@@ -246,8 +247,9 @@ Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
 default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
-the table in the summary and the text and JSON in the `speed` artifact.
-Successful comparisons also publish one row per run in the public
+the table in the summary and the text, JSON and build provenance (`builds.tsv`)
+in the `speed` artifact. The benchmark job has read-only access. A separate
+publish job downloads successful results and writes one row per run in the public
 [speed ledger](https://github.com/oinkskibidi/luau-decompiler/blob/speed-results/SPEED.md)
 and raw output in `runs/<run_id>.txt` on `speed-results`, never on `main`.
 
