@@ -1373,3 +1373,30 @@ A/A: identical build bytes; relative timing differences are noise.
 - `dq` failed at 64,000 characters (O1g2 q 2.430, O2g0 q 1.692). [#138 scaling](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634805599) resolved #119: candidate q 0.978 and 0.805 respectively, both XPASS. The unmodified comparator failed that run.
 
 The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), `nested_if` (#102) in both modes, and `nested_functions` O2g0 (#95). These exceed growth limits without a relative regression. `elseif` (#96) and `ds` (#120) were XPASS in both modes.
+
+## [Run 50652552115 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50652552115/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `2a0c6a33fdebace3912b43f6b460403a5dc6076d` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `2a0c6a33fdebace3912b43f6b460403a5dc6076d` (sha256 `88564f339467`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| functions | O1g2 | 4096 | 1.124 | 1.108 | 0.981 | 1.026 | 1.024 | DIFF | PASS  |
+| functions | O2g0 | 4096 | 1.115 | 1.147 | 0.965 | 1.024 | 1.024 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| functions | O1g2 | 256 | 1.996 | 2.047 | 2.041 | 2.041 |
+| functions | O1g2 | 512 | 2.016 | 2.051 | 2.020 | 2.020 |
+| functions | O1g2 | 1024 | 2.150 | 2.141 | 2.272 | 2.454 |
+| functions | O1g2 | 2048 | 2.223 | 2.185 | 2.049 | 2.045 |
+| functions | O1g2 | 4096 | 2.136 | 2.126 | 2.024 | 2.022 |
+| functions | O2g0 | 256 | 2.001 | 1.960 | 2.035 | 2.035 |
+| functions | O2g0 | 512 | 2.085 | 2.044 | 2.017 | 2.017 |
+| functions | O2g0 | 1024 | 2.045 | 2.079 | 2.010 | 2.010 |
+| functions | O2g0 | 2048 | 2.211 | 2.241 | 2.044 | 2.044 |
+| functions | O2g0 | 4096 | 2.120 | 2.188 | 2.022 | 2.022 |
+
+</details>
