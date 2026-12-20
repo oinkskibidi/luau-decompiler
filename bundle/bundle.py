@@ -423,7 +423,8 @@ def main():
     mp = report or os.path.join(HERE, "out", os.path.splitext(os.path.basename(out))[0] + ".map.json")
     if os.path.dirname(mp):
         os.makedirs(os.path.dirname(mp), exist_ok=True)
-    json.dump(mapping, open(mp, "w"), indent=1)
+    with open(mp, "w") as f:
+        json.dump(mapping, f, indent=1)
     if not quiet:
         print(f"{'module':13s} {'lines':>13s} {'imports':>7s} {'exports':>7s} {'peak locals':>11s} {'max regs':>8s}"
               + (f" {'upvalues':>8s}" if wrap == "nested" else ""))

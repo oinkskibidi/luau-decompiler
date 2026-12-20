@@ -119,7 +119,7 @@ robust basic_arith flip # BUG-109
 ```
 
 Suite and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -198,7 +198,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b` or `fuzz_r3a2`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2` or `fuzz_r4`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -212,6 +212,13 @@ for all keys (`generator [mode] seed config kind`); the step summary shows
 up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
+
+`fuzz_r4` cycles through six families: compound proxy writes with protected
+errors, coroutine resume/yield with nil-bearing tuples, interpolation with
+effectful conversions, overlapping moves in sparse arrays, more than 256
+constants and wide vararg calls. Use `--dump SEED` to reproduce the source.
+The CI helper tests run seeds 0–59 on the reference VM at all nine configs.
+`gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -331,6 +338,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a.py BUILD S N MODES` | Control flow, joins, lifetime and register pressure. |
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
+| `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

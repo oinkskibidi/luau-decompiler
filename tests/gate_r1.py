@@ -29,7 +29,7 @@ def positive(value):
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("build")
 parser.add_argument("tag")
-for name, default in (("fuzz1", "5000:300"), ("fuzz2", "350:200"), ("fuzz3b", "0"), ("fuzz3a2", "0")):
+for name, default in (("fuzz1", "5000:300"), ("fuzz2", "350:200"), ("fuzz3b", "0"), ("fuzz3a2", "0"), ("fuzz4", "0")):
     parser.add_argument("--" + name, default=default, metavar="S0:N")
 for name, default in (("chunk", 100), ("jobs", 9), ("suite-shards", 1), ("robust-shards", 6), ("groups", 1)):
     parser.add_argument("--" + name, type=positive, default=default)
@@ -93,7 +93,8 @@ for k in range(args.suite_shards):
     add(f"suite_{k}" if shard else "suite", 500 / args.suite_shards, "harness_r3.py", build, suite,
         "normal", "forced", "roblox", *shard)
 add("seeds", 40, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
-for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", f3b, 650), ("fuzz_r3a2", f3a2, 360)):
+for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", f3b, 650),
+                        ("fuzz_r3a2", f3a2, 360), ("fuzz_r4", args.fuzz4, 80)):
     start, count = seed_range(spec)
     for a in range(start, start + count, args.chunk):
         size = min(args.chunk, start + count - a)

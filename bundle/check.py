@@ -20,7 +20,7 @@ usage: python bundle/check.py ORIG.luau BUNDLE.luau CHECK [options]
             --sample PATH (owner-supplied bytecode) [--opt 2] [--qos none] (default: user-initiated QoS)
 Exit status 1 when a gate fails. Uses tests/harness_r3.py (read-only) for compile/decompile helpers.
 """
-import collections, math, os, re, statistics, sys, time
+import collections, hashlib, math, os, re, statistics, sys, time
 
 sys.dont_write_bytecode = True  # never write __pycache__ into tests/ (cloud job records hash tests/)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -115,10 +115,18 @@ def global_names(src):
 
 def find_map(bundle):
     import json
+    digest = None
     for mp in (os.path.splitext(bundle)[0] + ".map.json",
                os.path.join(HERE, "out", os.path.splitext(os.path.basename(bundle))[0] + ".map.json")):
         if os.path.exists(mp):
-            return json.load(open(mp))
+            with open(mp) as f:
+                mapping = json.load(f)
+            if digest is None:
+                with open(bundle, "rb") as f:
+                    digest = hashlib.sha256(f.read()).hexdigest()
+            if mapping.get("sha256") == digest:
+                return mapping
+            print(f"Ignoring {mp}: missing or mismatched SHA-256 for {bundle}", file=sys.stderr)
     return None
 
 
@@ -452,7 +460,7 @@ def check_bindings(orig, bundle):
     ok = check_globals(orig, bundle)
     mp = find_map(bundle)
     if mp is None:
-        print("BINDINGS no map.json next to the bundle (or in bundle/out): cannot verify")
+        print("BINDINGS no matching map.json next to the bundle (or in bundle/out): cannot verify")
         return False
     U = bindings_unsplit(open(orig).read())
     Bb = bindings_bundle(open(bundle).read(), mp, U)
@@ -699,7 +707,8 @@ def check_cpu(orig, bundle, rounds, inner, tests, sample, olevel=None, qos=True)
         n = len(s)
         kk = max(0, int(math.floor(n / 2 - 1.96 * math.sqrt(n) / 2)))
         return s[kk], s[min(n - 1, n - 1 - kk)]
-    print(f"CPU rounds={rounds} inner={inner} corpus={len(corpus)} chunks + result.txt; load1={os.getloadavg()[0]:.1f}; "
+    sample_name = os.path.basename(sample)
+    print(f"CPU rounds={rounds} inner={inner} corpus={len(corpus)} chunks + {sample_name}; load1={os.getloadavg()[0]:.1f}; "
           f"builds loaded at {'O%d g1' % olevel if olevel is not None else 'the pluau default (O1 g1)'}; "
           "process CPU; ratios vs the unsplit build (first row)")
     c0, t0 = res[0]
@@ -709,7 +718,7 @@ def check_cpu(orig, bundle, rounds, inner, tests, sample, olevel=None, qos=True)
         lc, hc = ci(rc)
         lt, ht = ci(rt)
         print(f"CPU {label:30s} corpus min {min(c) * 1000:8.1f} med {statistics.median(c) * 1000:8.1f} ms "
-              f"x{min(c) / min(c0):.3f} paired {statistics.median(rc):.3f} [{lc:.3f},{hc:.3f}] | result.txt min "
+              f"x{min(c) / min(c0):.3f} paired {statistics.median(rc):.3f} [{lc:.3f},{hc:.3f}] | {sample_name} min "
               f"{min(t) * 1000:6.1f} med {statistics.median(t) * 1000:6.1f} x{min(t) / min(t0):.3f} paired "
               f"{statistics.median(rt):.3f} [{lt:.3f},{ht:.3f}]", flush=True)
     for i, metric in enumerate(("corpus", "sample")):
