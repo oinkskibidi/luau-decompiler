@@ -641,6 +641,10 @@ local function exprDepth(e)
 	return d
 end
 
+function Lifter.overInlineDepth(e)
+	return exprDepth(e) > MAX_INLINE_DEPTH
+end
+
 function Lifter:set(i, r, e)
 	-- Until the first non-inlined value, this stack contains no register reads.
 	local callStack = self.callStack

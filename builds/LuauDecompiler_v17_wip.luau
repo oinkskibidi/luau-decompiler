@@ -3156,6 +3156,10 @@ local function exprDepth(e)
 	return d
 end
 
+function Lifter.overInlineDepth(e)
+	return exprDepth(e) > MAX_INLINE_DEPTH
+end
+
 function Lifter:set(i, r, e)
 	-- Until the first non-inlined value, this stack contains no register reads.
 	local callStack = self.callStack
@@ -5504,6 +5508,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 	local M = t
 	local pc = f
 	local openMulti = false
+	local direct = true
 	while pc < M do
 		local i = p.code[pc]
 		if not i or i.dead then
@@ -5539,11 +5544,20 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		if (i.op == OP.SETTABLE or i.op == OP.SETTABLEKS or i.op == OP.SETTABLEN or i.op == OP.SETLIST) and not i.ctor then
 			return false, pc
 		end
+		if pc == t then
+			direct = true
+		end
 		local tt = jumpTarget(i)
 		if tt then
 			if tt <= pc or tt < f then
 				return false, pc
 			end
+			-- With the same merge, the first jump reached straight from f or t
+			-- contributes at least its suffix's call count, even within a block.
+			if direct and pc == budgetPc and M == budgetEnd then
+				return false, nil, M
+			end
+			direct = false
 			if tt > M then
 				M = tt
 				-- calls(j.pc) includes calls(t). Extending a valid forward DAG cannot
@@ -5844,6 +5858,11 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					-- computed in a temporary and moved at the end, constant operands are folded (`x = false or f()`)
 					if state.assigned and sharedCell(T) then
 						error({ regionFail = "captured target store" })
+					end
+					-- A region keeps T outside pending, so repeated updates can grow past
+					-- the main lifter's register budget. Keep the branch as statements instead.
+					if state.assigned and state.uses > 0 and Lifter.overInlineDepth(e) then
+						error({ regionFail = "target depth" })
 					end
 					state.cur = e
 					state.sum = sum
@@ -10358,11 +10377,15 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 		return nil
 	end
 	local tail = self.p.blockAt[ft]
-	local boundary = self.boundaries and self.boundaries[other] and self:blockEndingAt(other)
+	-- A large shared else starts after the operand, not necessarily at its
+	-- fall-through: one edge may run through a jump-only block (issue 86).
+	local shared = self.sharedElse and self.sharedElse[other]
+	local boundary = shared or (self.boundaries and self.boundaries[other] and self:blockEndingAt(other))
 	if boundary and ch.inChain and s < ft and ft <= boundary.start and other <= e and boundary.cond
-		and boundary.term.pc == self.boundaries[other] and self:conditionPrefix(ch, ft, boundary) then
+		and (shared or boundary.term.pc == self.boundaries[other]) and self:conditionPrefix(ch, ft, boundary) then
 		tail = boundary
 	else
+		shared = nil
 		boundary = nil
 	end
 	if not (tail and tail.cond and (#tail.stmts > 0 or tail.start > ft)) then
@@ -10371,7 +10394,8 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	local taken, fall = jumpTarget(tail.term), tail.endPc
 	-- A branch may skip the enclosing else to the region's known continuation (regress FB007).
 	local follows = ctx.followsFor == e and ctx.follows and ctx.follows[taken]
-	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall) then
+	local viaJump = shared and isJumpOnly(self.p.blockAt[fall]) and self:resolveTrivial(fall, nil, true) == other
+	if taken <= ft or (taken > e and not follows) or fall > e or (other ~= taken and other ~= fall and not viaJump) then
 		return nil
 	end
 	local hoist = self:hoistInfo(ft, fall)
@@ -10774,6 +10798,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 				hoist = self:hoistInfo(s, e) })
 			return e
 		end
+		if size > 40 and #ch.nodes == 1 and p.blockAt[b.start] == b and jumpTarget(b.term) == other then
+			self.sharedElseWanted = self.sharedElseWanted or {}
+			self.sharedElseWanted[other] = b
+		end
 	end
 	-- v16k fix_gij: the same for the fall-through: resolved through jump-only blocks (the folded `or false` block of
 	-- `if A and B or false then`, B carrying statements) it enters the enclosing else-branch while the taken edge stays in
@@ -10801,6 +10829,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 			table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = thenB, elseB = elseB, pc = s, s = s, m = e,
 				hoist = self:hoistInfo(s, e) })
 			return e
+		end
+		if size > 40 and #ch.nodes == 1 and p.blockAt[b.start] == b and jumpTarget(b.term) == other then
+			self.sharedElseWanted = self.sharedElseWanted or {}
+			self.sharedElseWanted[ft] = b
 		end
 	end
 	if ctx.follows and ctx.follows[other] and other > e then
@@ -12014,7 +12046,7 @@ end
 -- actual printed peak. Retry only constructor rewrites whose temporaries are active above 200 (R2).
 function Printer:checkCtorLocals(fctx)
 	local p = fctx.p
-	if not p.ctorTempOwners or not next(p.ctorTempOwners) then
+	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable) then
 		return
 	end
 	local roots = {}
@@ -12058,6 +12090,13 @@ function Printer:checkCtorLocals(fctx)
 				end
 			end
 		end
+	end
+	-- Only reconsider table splits if the chosen wraps still exceed the local limit.
+	if peak > 200 and fctx.splitTable then
+		local skip = self.chunk.ctorSkip
+		skip[p.id] = skip[p.id] or {}
+		skip[p.id].reuseTables = true
+		self.retryCtor = true
 	end
 	p.printedLocalPeak = math.max(p.printedLocalPeak or 0, peak)
 end
@@ -12753,6 +12792,10 @@ function Printer:capNames(e, fctx, rename)
 				fctx:noteRef(v.name) -- v16k fix_scopes D1
 				names[n - 1] = v.name
 				vars[n - 1] = v
+				-- Even after a close, an escaping closure can still observe this binding.
+				if v.reusableTable then
+					v.reusableTable = nil
+				end
 				if not c.ref and not v.capturedVal then
 					-- Only a later write on the same path needs a new local. Log new marks, not inherited ones.
 					v.capturedVal = true
@@ -13210,6 +13253,7 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
+		frame.hoist = s.hoist
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
 		if n <= consumed then
@@ -14183,12 +14227,102 @@ function Printer:nested(stmts, fctx, out, beforePop)
 	fctx.indent -= 1
 end
 
+-- A write needs the same cell after leaving the construct or starting a new
+-- iteration. A forward store in the same iteration alone does not: repeat
+-- bodies can close their own locals just before the back edge.
+function Printer.captureNeedsHoist(p, s, r, pc)
+	-- Only crossing this loop's own header creates a new iteration of its
+	-- body. An inner loop can update a local of the outer body (R012).
+	local header = s.s
+	if s.t == "fornum" or s.t == "forin" then
+		header += 1
+	end
+	local function store(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		if table.find(writesOf(i), r) then
+			return true
+		end
+		return nil
+	end
+	return flowSearch(p, pc, function(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		local within = false
+		for _, target in i.succ do
+			if target >= s.s and target < s.m and not (s.body and target == header and target <= i.pc) then
+				within = true
+			elseif flowSearch(p, target, store) ~= false then
+				return true
+			end
+		end
+		if not within then return false end
+		return nil
+	end) ~= false
+end
+
+-- CY: a folded initializer can leave a captured register without a printed local.
+-- A later write through the same cell need not have any ordinary def-use edge
+-- across the construct, so hoistInfo alone cannot keep the closure and write together.
+function Printer.captureHoists(s, fctx)
+	local p = fctx.p
+	if fctx.dispatch or not p.refCaptured or not next(p.refCaptured)
+		or type(s.s) ~= "number" or type(s.m) ~= "number" then
+		return s.hoist
+	end
+	local first
+	for r in p.refCaptured do
+		if not fctx:activeVar(r) then
+			first = first or {}
+			first[r] = false
+		end
+	end
+	if not first then return s.hoist end
+	for _, h in s.hoist or EMPTY_LIST do
+		first[h.r] = nil
+	end
+	if not next(first) then return s.hoist end
+	local hoist = s.hoist
+	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
+		local i = p.insns[k]
+		if i.pc >= s.m then break end
+		if i.dead then continue end
+		for _, r in i.writes do
+			if first[r] == false then
+				first[r] = i.pc
+			end
+		end
+		for _, r in refCapsOf(i) or EMPTY_LIST do
+			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
+				if hoist == s.hoist then
+					hoist = table.clone(s.hoist or EMPTY_LIST)
+				end
+				table.insert(hoist, { r = r, pc = first[r] or i.pc })
+				first[r] = nil
+			end
+		end
+	end
+	if hoist ~= s.hoist then
+		table.sort(hoist, function(a, b) return a.r < b.r end)
+	end
+	return hoist
+end
+
 function Printer:hoist(s, fctx, out)
-	if not s.hoist then
+	local hoist = Printer.captureHoists(s, fctx)
+	-- Keep the entry decision while printing this construct. Once the local
+	-- is active, recomputing the list in carriesOut would omit it.
+	local frame = fctx.blockStack and fctx.blockStack[#fctx.blockStack]
+	if frame and frame.stmts[frame.index] == s then
+		frame.hoist = hoist
+	end
+	if not hoist then
 		return
 	end
 	local names = {}
-	for _, h in s.hoist do
+	for _, h in hoist do
 		if not fctx:activeVar(h.r) then
 			-- v16j names: only a debug local that holds the hoisted value (was: any later local of the register)
 			-- v16j fallback: synthetic condition flags have no debug local; retain collision-safe names (regress R047-R053).
@@ -14652,7 +14786,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		-- `elseif` too (`local kind` + `if .. then kind = .. elseif .. then kind = .. else kind = .. end`; style_names
 		-- SN021)
 		local function declaresNothing(st)
-			for _, h in st.hoist or {} do
+			for _, h in Printer.captureHoists(st, fctx) or EMPTY_LIST do
 				if not fctx:activeVar(h.r) then
 					return false
 				end
@@ -15117,8 +15251,7 @@ local function carriesOut(fctx, var, r)
 	end
 	for k = #frames - 1, 1, -1 do
 		local f = frames[k]
-		local st = f.stmts[f.index]
-		for _, h in (st and st.hoist) or EMPTY_LIST do
+		for _, h in f.hoist or EMPTY_LIST do
 			if h.r == r then
 				return true
 			end
@@ -15226,6 +15359,17 @@ function Printer:assign(s, fctx, out)
 		end
 		if var then
 			local other, nested = otherWeb(fctx, var, r, s.pc, s.values)
+			-- Sequential unsized tables before the first capture can share one local.
+			-- Never hoist an empty constructor or merge across a branch or loop.
+			if other and not nested and var.reusableTable and v.t == "table" and #v.items == 0
+				and v.ntB == 0 and v.ntAux == 0 and fctx.p.blockOf[s.pc] == fctx.p.blocks[1]
+				and #fctx.p.blocks[1].preds == 0 then
+				if fctx.p.ctorSkip and fctx.p.ctorSkip.reuseTables then
+					other = false
+				else
+					fctx.splitTable = true
+				end
+			end
 			if other then
 				if not nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides var in its block
 					var.dead = true
@@ -15427,6 +15571,10 @@ function Printer:assign(s, fctx, out)
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
+		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
+			and not fctx.p.locvars and fctx.p.refCaptured[r] then
+			declared.reusableTable = true
+		end
 		noteWeb(fctx, r, s.pc, v)
 		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
 		-- declaration, the local is no compile-time constant the recompiler could fold
@@ -17302,6 +17450,16 @@ local function analyzeProto(chunk, p)
 			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries, retry.earlyExitRecovery = boundaries, true
+			ast = retry:range(0, p.sizecode, {})
+		end
+		-- Stage the shared condition instead of duplicating an oversized else arm.
+		if retry.errors > 0 and not deferRecovery and retry.sharedElseWanted then
+			local previous = retry
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
+			retry.sharedElse = previous.sharedElseWanted
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then

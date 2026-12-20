@@ -28,12 +28,6 @@ fbcount R077_P02_big_chunk_preserves_elseif_exit O1g2 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g0 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g1 # issue 86
 fbcount R077_P02_big_chunk_preserves_elseif_exit O2g2 # issue 86
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g0 # issue 86
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g1 # issue 86
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g2 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g0 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g1 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g2 # issue 86
 fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g0 # issue 86
 fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g1 # issue 86
 fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g2 # issue 86
