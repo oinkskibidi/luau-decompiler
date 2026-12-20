@@ -13,7 +13,7 @@ Families (seed % 9):
   tables_stores     empty or metatable-backed tables filled by constant-key stores, including multi-local forms
   folding_env       builtins replaced through the environment, called on constants, inlined results and
                     captured locals updated after their declaration, optionally near the 200-local limit
-  pressure_locals   150-199 live locals with inlined callees, parameter copies and wide concatenations
+  pressure_locals   108-200 live locals with inlined callees, parameter copies and wide concatenations
   pressure_params   190-199 parameters with loops, closures and inlined callees
 
 From seed 1000000 the cycle is eight tuned families (seed % 8): frames_head2, tables_ctor2, tables_stores2,
@@ -354,10 +354,13 @@ def pressure_locals(r):
     return lines
 
 
-def pressure_params(r):
-    shape = r.choice(["while", "for", "generic"])
+PARAM_LIMITS = {"while": 199, "for": 199, "generic": 198}
+
+
+def pressure_params(r, shape=None, count=None):
+    shape = shape or r.choice(["while", "for", "generic"])
     # The generic loop declares two locals; the others declare at most one.
-    count = r.randint(190, 198 if shape == "generic" else 199)
+    count = count or r.randint(190, PARAM_LIMITS[shape])
     params = ", ".join(f"p{i}" for i in range(count))
     vararg = r.random() < 0.4 and count < 199
     lines = [*REPORT, "local function g(n)", "    return n // 7", "end",
