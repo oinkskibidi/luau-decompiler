@@ -3916,27 +3916,28 @@ local function treeSize(e, limit)
 end
 
 --[[v16k integ (kH): local ASSIGNS_LOCAL declared at H4]] -- v16j: (p, r, pc) -> the write assigns a live debug local (defined with the block code)
-function tryValueRegion(chunk, p, j, leaders)
+function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 	local f = j.pc + j.size
 	local t = jumpTarget(j)
-	if not t or t <= f then
+	if not t or t <= f or (badPc and badPc < t) then
 		return false
 	end
+	-- Only report unconditional blockers; openMulti depends on the preceding instructions.
 	local M = t
 	local pc = f
 	local openMulti = false
 	while pc < M do
 		local i = p.code[pc]
 		if not i or i.dead then
-			return false
+			return false, pc
 		end
 		if not REGION_OK_OPS[i.op] and not i.pseudo then
-			return false
+			return false, pc
 		end
 		-- v16j: an enclosing function used by a nested de-inlined call needs a declaration, not a value
 		-- hidden inside the region (regress RDI09_definition_inside_branch)
 		if p.keepClosureDefs and p.keepClosureDefs[pc] then
-			return false
+			return false, pc
 		end
 		-- variable-result values are allowed only when produced and consumed inside the region
 		local consumesMulti = (i.op == OP.CALL and i.b == 0) or (i.op == OP.SETLIST and i.c == 0)
@@ -3949,24 +3950,29 @@ function tryValueRegion(chunk, p, j, leaders)
 			return false -- anything between producer and consumer other than argument setup is unexpected
 		end
 		if i.op == OP.CALL and (i.c == 1 or i.c > 2) then
-			return false
+			return false, pc
 		end
 		if i.op == OP.GETVARARGS and i.b ~= 2 and i.b ~= 0 then
-			return false
+			return false, pc
 		end
 		if (i.op == OP.CALL and i.c == 0) or (i.op == OP.GETVARARGS and i.b == 0) then
 			openMulti = true
 		end
 		if (i.op == OP.SETTABLE or i.op == OP.SETTABLEKS or i.op == OP.SETTABLEN or i.op == OP.SETLIST) and not i.ctor then
-			return false
+			return false, pc
 		end
 		local tt = jumpTarget(i)
 		if tt then
 			if tt <= pc or tt < f then
-				return false
+				return false, pc
 			end
 			if tt > M then
 				M = tt
+				-- calls(j.pc) includes calls(t). Extending a valid forward DAG cannot
+				-- reduce that count, so propagate the suffix's budget failure up the chain.
+				if t == budgetPc and M >= budgetEnd then
+					return false, nil, M
+				end
 			end
 		end
 		pc += i.size
@@ -4149,7 +4155,7 @@ function tryValueRegion(chunk, p, j, leaders)
 			return n
 		end
 		if calls(j.pc) > budget then
-			return false
+			return false, nil, M
 		end
 	end
 	local ok, tree = pcall(function()
@@ -6317,12 +6323,11 @@ function collapseValueRegions(chunk, p, leaders0)
 	for _ = 1, 4 do
 		local leaders = leaders0 or computeLeaders(p)
 		leaders0 = nil
-		local jumps, cands = {}, {}
+		local cands = {}
 		local byTarget = {}
 		for i in eachInsn(p) do
 			local t = jumpTarget(i)
 			if t then
-				table.insert(jumps, i)
 				local lst = byTarget[t]
 				if not lst then
 					lst = {}
@@ -6334,13 +6339,23 @@ function collapseValueRegions(chunk, p, leaders0)
 				table.insert(cands, i)
 			end
 		end
-		p.jumpList = jumps
 		p.jumpByTarget = byTarget
 		local changed = false
+		-- Reverse order puts every remembered blocker after the next jump.
+		-- A collapse changes the instruction stream, invalidating both shortcuts.
+		local badPc, budgetPc, budgetEnd
 		for n = #cands, 1, -1 do
 			local j = cands[n]
-			if not j.dead and p.code[j.pc] == j and tryValueRegion(chunk, p, j, leaders) then
-				changed = true
+			if not j.dead and p.code[j.pc] == j then
+				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
+				if ok then
+					changed = true
+					badPc, budgetPc, budgetEnd = nil, nil, nil
+				elseif bad then
+					badPc = bad
+				elseif limit then
+					budgetPc, budgetEnd = j.pc, limit
+				end
 			end
 		end
 		if not changed then
@@ -6348,7 +6363,6 @@ function collapseValueRegions(chunk, p, leaders0)
 			break
 		end
 	end
-	p.jumpList = nil
 	p.jumpByTarget = nil
 	p.regionFlow = nil -- v16k fix_k
 	return stable
