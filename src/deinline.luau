@@ -486,12 +486,17 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 		if P.lines and q.lines then
 			lineChecked += 1
 			local line = P.lines[pp]
-			if line == q.lines[qp] then
+			local qline = q.lines[qp]
+			if line == qline then
 				lineSame += 1
 				-- v16k deinline2 R17: an inlined inner callee's lines cannot prove a call of this callee.
 				if line and line > 0 and not P.diAmbiguousLines[line] and DI_CHUNK.inlineOwnLine(P, line) then
 					lineProven = true
 				end
+			-- v16k deinline2 DH: a folded-away callee head cannot be replaced with caller-authored instructions.
+			elseif not (line and qline and line > 0 and qline > 0 and qline < line
+				and DI_CHUNK.inlineOwnLine(P, line) and DI_CHUNK.inlineOwnLine(P, qline)) then
+				return nil
 			end
 		end
 		local pr, pw = rawRW(pi)
@@ -530,6 +535,23 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 	end
 	if not lineProven or lineSame * 10 < lineChecked * 6 then
 		return nil
+	end
+	-- v16k deinline2 DH: nested bodies can be supplied by separate calls, even with exact source lines.
+	if literalProtos or P.diOwnTemplate == false then
+		return nil
+	end
+	-- v16k deinline2 DH: inspect only viable matches; original template provenance is immutable within this chunk.
+	if P.diOwnTemplate == nil then
+		for pc, i in PC do
+			if i.op ~= OP.GETUPVAL and i.op ~= OP.SETUPVAL and i.op ~= OP.RETURN then
+				local line = P.lines[pc]
+				if not line or line <= 0 or not DI_CHUNK.inlineOwnLine(P, line) then
+					P.diOwnTemplate = false
+					return nil
+				end
+			end
+		end
+		P.diOwnTemplate = true
 	end
 	-- without line info: a region that is the caller's whole body is a copy of the function, not a call site
 	if not q.lines then
