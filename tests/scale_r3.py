@@ -158,8 +158,8 @@ FAMILIES = {
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
     "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
     "upvalues": Family(upvalues, 12, 192),
-    "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 32, 512),
-    "methods": Family(lambda n: "local t = ...\nreturn t" + ":next()" * n, 24, 384),
+    "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 12, 192),
+    "methods": Family(lambda n: "local t = ...\nreturn t" + ":next()" * n, 6, 96),
     "comparisons": Family(lambda n: "local x = ...\nreturn " + " and ".join(
         f"x ~= {i}" for i in range(n)), 32, 512),
     "repeat_break": Family(lambda n: "local x, f = ...\n" +

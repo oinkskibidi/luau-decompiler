@@ -53,6 +53,17 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
 
+        for base, candidate, reasons in (
+            ((300, 612, 1272), (204, 486, 1110), []),
+            ((10000, 20000, 40000), (100, 400, 1600), ["bytes-slope", "bytes"]),
+            ((1000, 2000, 4000), (1000, 2600, 6760), ["bytes-slope", "bytes"]),
+            ((100, 100, 100), (50, 60, 80), ["bytes-slope"]),
+            ((120, 110, 100), (100, 110, 120), ["bytes-slope"]),
+        ):
+            with self.subTest(base=base, candidate=candidate):
+                self.assertEqual(check((1, 2, 4), candidate, base_sizes=base),
+                                 ("FAIL" if reasons else "PASS", reasons))
+
     def test_scaling_backward_children(self):
         for config in ((2, 0), (1, 2)):
             seed = H.compile_src(FAMILIES["du"].source(128), *config)
