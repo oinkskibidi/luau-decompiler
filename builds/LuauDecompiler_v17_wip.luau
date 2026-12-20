@@ -1511,9 +1511,6 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 			end
 		end
 	end
-	-- v16k perf_c1 (CB): the single use of (i, r) = uses[1] when uses = i.defUses[r] has exactly one entry, else nil;
-	-- a lazy table that has not built that list answers through its own run (run.single). r17e: inline in inlinable
-	-- (buildBlocks) and joinMultiAssign's tempUse (it was a function p.duSingle, called once per definition)
 	-- v16k perf_c1 (CB): the lazy mode needs (G1) every non-last instruction of a block has the next one as its only
 	-- successor (at a higher pc, the same object in p.code), (G2) every successor pc of a block's last instruction
 	-- starts a block (whose first instruction is p.code's object there) or holds no live instruction, (G3) no
@@ -1952,9 +1949,8 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		end
 		return lst
 	end
-	-- exactly one use? (the use's pc, else nil); without `probe` the found list ({u} or {}) is kept as the materialized
-	-- list (the eager list of a definition with at most one use)
-	run.single = function(i, r, probe)
+	-- Stop at the second use. Only zero- and one-use lists are complete enough to cache.
+	local function single(i, r)
 		if not inList(i.writes, r) then
 			return nil
 		end
@@ -1995,9 +1991,7 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		if n >= 2 then
 			return nil
 		end
-		if not probe then
-			rawset(i.defUses, r, n == 1 and { u } or {})
-		end
+		i.defUses[r] = n == 1 and { u } or {}
 		return n == 1 and u or nil
 	end
 	-- per register: block -> min / max pc of the reads reachable from the block's start before a write of r (flood fill
@@ -2176,12 +2170,16 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 	-- the lazy tables: defUses[r] (r written) = defUsesOf without reverse appends; useDefs[r] (r read) = reachingDefs
 	-- (nil when empty)
 	local duOwner, udOwner, udNone = {}, {}, {}
-	local DU_MT = { duRun = run }
+	local DU_MT = {}
 	DU_MT.__index = function(tb, r)
+		-- Bind the query to this table's analysis, even if p.duLazy is replaced.
+		if r == "single" then
+			return single
+		end
 		local x = duOwner[tb]
 		if x and inList(x.writes, r) then
 			local uses = defUsesOf(x, r)
-			rawset(tb, r, uses)
+			tb[r] = uses
 			return uses
 		end
 		return nil
@@ -2205,7 +2203,7 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 			none[r] = true
 			return nil
 		end
-		rawset(tb, r, lst)
+		tb[r] = lst
 		return lst
 	end
 	for _, x in insns do
@@ -7317,34 +7315,20 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
 			return false
 		end
-		-- v16k perf_c1 (CB): the single use (uses[1] if #uses == 1 for uses = i.defUses[r]) without building a long use
-		-- list of a lazily analyzed function: a lazy table without that list answers through its run (run.single);
-		-- r17e: inline (it was a call of p.duSingle per definition)
-		local u = nil
-		if not p.duLazy then
-			-- v16k perf_c1 (CB, r18ec2): an eagerly analyzed function (p.duLazy nil: plain lists) takes the base's text
-			local uses = i.defUses and i.defUses[r]
+		local du = i.defUses
+		local single = p.duLazy and du and du.single
+		local u
+		if single then
+			u = single(i, r)
+			if not u then
+				return false
+			end
+		else
+			local uses = du and du[r]
 			if not uses or #uses ~= 1 then
 				return false
 			end
 			u = uses[1]
-		else
-			local du = i.defUses
-			if du then
-				local lst = rawget(du, r)
-				if lst == nil then
-					local mt = getmetatable(du)
-					local run = mt and mt.duRun
-					if run then
-						u = run.single(i, r)
-					end
-				elseif #lst == 1 then
-					u = lst[1]
-				end
-			end
-			if not u then
-				return false
-			end
 		end
 		if u <= i.pc or blockOf[u] ~= blockOf[i.pc] then
 			return false
@@ -15030,30 +15014,14 @@ local function joinMultiAssign(list, p)
 				return nil
 			end
 		end
-		-- v16k perf_c1 (CB): the single use of (di, t), as in inlinable (buildBlocks); r17e: inline (it was a call of
-		-- p.duSingle per definition)
-		-- v16k perf_c1 (CB, r18ec2): an eagerly analyzed function (p.duLazy nil: plain lists) takes the base's text
-		if not p.duLazy then
-			local uses = di and di.defUses and di.defUses[t]
-			local ui = uses and #uses == 1 and p.code[uses[1]]
-			if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
-				return uses[1]
-			end
-			return nil
-		end
-		local u1 = nil
 		local du = di and di.defUses
-		if du then
-			local lst = rawget(du, t)
-			if lst == nil then
-				local mt = getmetatable(du)
-				local run = mt and mt.duRun
-				if run then
-					u1 = run.single(di, t)
-				end
-			elseif #lst == 1 then
-				u1 = lst[1]
-			end
+		local single = p.duLazy and du and du.single
+		local u1
+		if single then
+			u1 = single(di, t)
+		else
+			local uses = du and du[t]
+			u1 = uses and #uses == 1 and uses[1]
 		end
 		local ui = u1 and p.code[u1]
 		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and u1 > x.pc then

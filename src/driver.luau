@@ -402,30 +402,14 @@ local function joinMultiAssign(list, p)
 				return nil
 			end
 		end
-		-- v16k perf_c1 (CB): the single use of (di, t), as in inlinable (buildBlocks); r17e: inline (it was a call of
-		-- p.duSingle per definition)
-		-- v16k perf_c1 (CB, r18ec2): an eagerly analyzed function (p.duLazy nil: plain lists) takes the base's text
-		if not p.duLazy then
-			local uses = di and di.defUses and di.defUses[t]
-			local ui = uses and #uses == 1 and p.code[uses[1]]
-			if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and uses[1] > x.pc then
-				return uses[1]
-			end
-			return nil
-		end
-		local u1 = nil
 		local du = di and di.defUses
-		if du then
-			local lst = rawget(du, t)
-			if lst == nil then
-				local mt = getmetatable(du)
-				local run = mt and mt.duRun
-				if run then
-					u1 = run.single(di, t)
-				end
-			elseif #lst == 1 then
-				u1 = lst[1]
-			end
+		local single = p.duLazy and du and du.single
+		local u1
+		if single then
+			u1 = single(di, t)
+		else
+			local uses = du and du[t]
+			u1 = uses and #uses == 1 and uses[1]
 		end
 		local ui = u1 and p.code[u1]
 		if ui and ui.op == OP.MOVE and ui.b == t and ui.a < t and u1 > x.pc then

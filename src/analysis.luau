@@ -811,9 +811,6 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 			end
 		end
 	end
-	-- v16k perf_c1 (CB): the single use of (i, r) = uses[1] when uses = i.defUses[r] has exactly one entry, else nil;
-	-- a lazy table that has not built that list answers through its own run (run.single). r17e: inline in inlinable
-	-- (buildBlocks) and joinMultiAssign's tempUse (it was a function p.duSingle, called once per definition)
 	-- v16k perf_c1 (CB): the lazy mode needs (G1) every non-last instruction of a block has the next one as its only
 	-- successor (at a higher pc, the same object in p.code), (G2) every successor pc of a block's last instruction
 	-- starts a block (whose first instruction is p.code's object there) or holds no live instruction, (G3) no
@@ -1252,9 +1249,8 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		end
 		return lst
 	end
-	-- exactly one use? (the use's pc, else nil); without `probe` the found list ({u} or {}) is kept as the materialized
-	-- list (the eager list of a definition with at most one use)
-	run.single = function(i, r, probe)
+	-- Stop at the second use. Only zero- and one-use lists are complete enough to cache.
+	local function single(i, r)
 		if not inList(i.writes, r) then
 			return nil
 		end
@@ -1295,9 +1291,7 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		if n >= 2 then
 			return nil
 		end
-		if not probe then
-			rawset(i.defUses, r, n == 1 and { u } or {})
-		end
+		i.defUses[r] = n == 1 and { u } or {}
 		return n == 1 and u or nil
 	end
 	-- per register: block -> min / max pc of the reads reachable from the block's start before a write of r (flood fill
@@ -1476,12 +1470,16 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 	-- the lazy tables: defUses[r] (r written) = defUsesOf without reverse appends; useDefs[r] (r read) = reachingDefs
 	-- (nil when empty)
 	local duOwner, udOwner, udNone = {}, {}, {}
-	local DU_MT = { duRun = run }
+	local DU_MT = {}
 	DU_MT.__index = function(tb, r)
+		-- Bind the query to this table's analysis, even if p.duLazy is replaced.
+		if r == "single" then
+			return single
+		end
 		local x = duOwner[tb]
 		if x and inList(x.writes, r) then
 			local uses = defUsesOf(x, r)
-			rawset(tb, r, uses)
+			tb[r] = uses
 			return uses
 		end
 		return nil
@@ -1505,7 +1503,7 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 			none[r] = true
 			return nil
 		end
-		rawset(tb, r, lst)
+		tb[r] = lst
 		return lst
 	end
 	for _, x in insns do
