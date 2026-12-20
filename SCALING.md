@@ -3284,3 +3284,34 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | straight | O2g0 | 1024 | 1.931 | 1.950 | 1.996 | 1.996 |
 
 </details>
+
+## [Run 50685483632 · attempt 1](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685483632/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `dab0d10689c05510f44a86bc31da20e0daae4777` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `dab0d10689c05510f44a86bc31da20e0daae4777` (sha256 `601785b28a9c`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| db #29 | O1g2 | 2000 | 2.027 | 1.047 | 0.046 | 0.981 | 0.991 | DIFF | XPASS  |
+| db #29 | O2g0 | 2000 | 2.022 | 1.090 | 0.045 | 0.984 | 0.990 | DIFF | XPASS  |
+| dn #41 | O1g2 | 32 | 1.046 | 1.087 | 1.131 | 1.268 | 1.268 | same | FAIL time |
+| dn #41 | O2g0 | 32 | 0.979 | 1.089 | 0.883 | 0.911 | 1.102 | DIFF | FAIL bytes-slope |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| db | O1g2 | 500 | 3.650 | 2.012 | 1.936 | 1.969 |
+| db | O1g2 | 1000 | 3.981 | 2.106 | 1.964 | 1.982 |
+| db | O1g2 | 2000 | 4.175 | 2.028 | 1.983 | 1.992 |
+| db | O2g0 | 500 | 3.605 | 1.936 | 1.948 | 1.967 |
+| db | O2g0 | 1000 | 3.973 | 2.077 | 1.971 | 1.981 |
+| db | O2g0 | 2000 | 4.154 | 2.182 | 1.986 | 1.992 |
+| dn | O1g2 | 8 | 1.722 | 1.721 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.995 | 1.968 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.136 | 2.292 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.123 | 2.215 | 2.812 | 2.325 |
+| dn | O2g0 | 16 | 1.937 | 2.210 | 1.700 | 2.138 |
+| dn | O2g0 | 32 | 2.006 | 2.047 | 2.078 | 2.156 |
+
+</details>
