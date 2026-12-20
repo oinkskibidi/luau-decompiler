@@ -413,6 +413,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		return "nil"
 	elseif t == "reg" then
 		local v = fctx:lookup(e.r)
+		-- v16k fix_k (CQ): a constant `^` base of O0 code (Lifter:lift1): a dispatch variable is no compile-time
+		-- constant, its constant expression is
+		if e.cqConst and fctx.dispatch then
+			if v then
+				v.lastUse = fctx.seq
+			end
+			return self:expr(e.cqConst, fctx, ctxPrec)
+		end
 		if v then
 			v.lastUse = fctx.seq -- v13b: name printed (scope wrapping)
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
@@ -1069,9 +1077,12 @@ function Printer:capNames(e, fctx, rename)
 				fctx:noteRef(v.name) -- v16k fix_scopes D1
 				names[n - 1] = v.name
 				vars[n - 1] = v
-				if not c.ref then
-					-- captured by value => never reassigned in source; a later write is a new local
+				if not c.ref and not v.capturedVal then
+					-- Only a later write on the same path needs a new local. Log new marks, not inherited ones.
 					v.capturedVal = true
+					if fctx.capLog then
+						table.insert(fctx.capLog, v)
+					end
 				end
 			else
 				names[n - 1] = "__R" .. c.r
@@ -2758,6 +2769,22 @@ local function constTruth(e)
 	end
 	return nil
 end
+-- A sibling can run after this capture on a later iteration only if the same
+-- local survives the back edge. Locals declared inside the loop are fresh.
+local function survivesIteration(frames, scope)
+	for n = #frames, 2, -1 do
+		if frames[n].scope == scope then
+			break
+		end
+		local parent = frames[n - 1]
+		local t = parent.stmts[parent.index].t
+		if t == "while" or t == "repeat" or t == "fornum" or t == "forin" then
+			return true
+		end
+	end
+	return false
+end
+
 -- exits of if / loop statements, computed once per node (every nested `if` asks for its branches: linear, not
 -- quadratic in the nesting depth); the printed AST does not change while it is printed
 local EXITS = setmetatable({}, { __mode = "k" })
@@ -2944,11 +2971,40 @@ function Printer:stmt(s, fctx, out, isLast)
 		local log = fctx.closeLog
 		local mark = #log
 		local ended = {}
+		-- DY: a capture in a copied return tail must not split sibling writes.
+		-- Conditions run before their arms, so keep their captures outside the rollback.
+		fctx.capLog = fctx.capLog or {}
+		local caps = fctx.capLog
+		self:line(out, fctx, "if " .. self:expr(s.cond, fctx, 0) .. " then")
+		local capMark = #caps
+		local joinedCaps
 		local function undoBranch(branch)
-			if #log <= mark then
-				return -- v16k fix_close: the branch closed nothing (the common case): no exit analysis needed
+			local captured = #caps > capMark
+			if #log <= mark and not captured then
+				return -- No exit analysis for branches without closes or captures.
 			end
 			local ex = listExits(branch)
+			if captured then
+				local later = bit32.band(ex, EXIT_NORMAL + EXIT_BREAK + EXIT_CONTINUE) ~= 0
+				local last = #caps
+				-- Compact loop-carried marks in place so an enclosing if can still undo them.
+				for k = capMark + 1, last do
+					local v = caps[k]
+					if later and survivesIteration(fctx.blockStack, v.scope) then
+						capMark += 1
+						caps[capMark] = v
+					else
+						v.capturedVal = false
+						if later then
+							joinedCaps = joinedCaps or {}
+							table.insert(joinedCaps, v)
+						end
+					end
+				end
+				for k = capMark + 1, last do
+					caps[k] = nil
+				end
+			end
 			local carry = bit32.band(ex, EXIT_BREAK + EXIT_CONTINUE) ~= 0 and fctx.loopCarry
 			local reaches = bit32.band(ex, EXIT_NORMAL) ~= 0 or (bit32.band(ex, EXIT_BREAK + EXIT_CONTINUE) ~= 0 and not carry)
 			for k = #log, mark + 1, -1 do
@@ -2963,7 +3019,6 @@ function Printer:stmt(s, fctx, out, isLast)
 				log[k] = nil
 			end
 		end
-		self:line(out, fctx, "if " .. self:expr(s.cond, fctx, 0) .. " then")
 		-- v16k fix_scopes D2b: the pc range of the if-statement for the branches (otherWeb; nil without one)
 		local rng = s.s and s.m and { s.s, s.m } or nil
 		fctx.loopRange = rng
@@ -2984,6 +3039,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		while elseB and #elseB == 1 and elseB[1].t == "if" and declaresNothing(elseB[1]) do
 			local e2 = elseB[1]
 			self:line(out, fctx, "elseif " .. self:expr(e2.cond, fctx, 0) .. " then")
+			capMark = #caps
 			rng = e2.s and e2.m and { e2.s, e2.m } or nil
 			fctx.loopRange = rng
 			self:nested(e2.thenB, fctx, out)
@@ -2995,6 +3051,14 @@ function Printer:stmt(s, fctx, out, isLast)
 			fctx.loopRange = rng
 			self:nested(elseB, fctx, out)
 			undoBranch(elseB)
+		end
+		if joinedCaps then
+			for _, v in joinedCaps do
+				if not v.capturedVal then
+					v.capturedVal = true
+					table.insert(caps, v)
+				end
+			end
 		end
 		for _, v in ended do
 			if not v.dead then
@@ -3736,6 +3800,15 @@ function Printer:assign(s, fctx, out)
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
+		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
+		-- declaration, the local is no compile-time constant the recompiler could fold
+		local nc = fctx.p.nonConstDefs
+		if nc and s.pc and nc[s.pc] and Lifter.mayFold(v) then
+			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
+			self:line(out, fctx, name .. " = " .. str)
+			return
+		end
 		-- v16k read1 (C4, #62): `local fib` for `local fib = nil` (the same LOADNIL / constant-nil local in Luau). The
 		-- line keeps ` = nil` plus the marker \17 until the chunk is printed, so fix_scopes' D1 planner records and
 		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration

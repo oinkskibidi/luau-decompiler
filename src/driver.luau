@@ -381,6 +381,8 @@ local function joinMultiAssign(list, p)
 			and not x.setlist and x.targets[1].r < 1000 and x.pc
 			-- v16j: retained functions must remain standalone declarations (regress RDI03_only_nested_uses)
 			and not x.values[1].bindPc
+			-- v16k fix_k (CR): so does a definition bound as a run-time value (Lifter:bindNonConst)
+			and not (p.nonConstDefs and p.nonConstDefs[x.pc])
 	end
 	-- a temporary: its value is read exactly once, by a later MOVE into a lower register (a local)
 	local function tempUse(x)
@@ -858,6 +860,7 @@ local function analyzeProto(chunk, p)
 		end
 		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
 		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
 	end
@@ -1130,6 +1133,8 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
 	end
 	DI_CHUNK = chunk
+	-- v16k fix_k (CS v11): every function printed as a state machine (boxes for captured variables): no CS late pass
+	chunk.csDispatchAll = options.forceDispatch == true and options.dispatchFallback ~= false
 	ENV_DYNAMIC = false
 	for _, str in chunk.strings or EMPTY_LIST do
 		if str == "getfenv" or str == "setfenv" then
