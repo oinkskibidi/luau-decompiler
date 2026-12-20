@@ -60,10 +60,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - name: Compare constructor programs on main, the pending stack, and this branch
+      - name: Compare constructor programs on main and this branch
         run: |
           git show 293604d9801140fedb62cd1e3229277699ec6789:tests/triage_cases.py > tests/triage_cases.py
-          for rev in a347473 6a4d5e0 425a988 HEAD; do
+          for rev in e47d9aa HEAD; do
             echo "=== $rev"
             git show "$rev:builds/LuauDecompiler_v17_wip.luau" > candidate.luau
             python -u tests/triage_cases.py candidate.luau tests/regress.d/0016-forced-array-boundary.luau 0/1
