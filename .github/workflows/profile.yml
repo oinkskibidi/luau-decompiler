@@ -32,7 +32,7 @@ jobs:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
-          python tests/boundary_probe.py | tee profile.txt
+          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
           {
             echo '```text'
             cat profile.txt
