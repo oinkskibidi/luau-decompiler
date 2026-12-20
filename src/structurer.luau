@@ -429,9 +429,23 @@ local function hoistDefs(p)
 	end
 	local DI, DW, DPC, DMN, DMX = {}, {}, {}, {}, {}
 	local n = 0
+	-- v16k perf_c1 (CB): a lazily analyzed function gives each definition's min / max use pc without its use list
+	local run = p.duLazy
+	if run and run.insns ~= insns then
+		run = nil
+	end
 	for idx, i in insns do
 		for _, w in i.writes do
-			local uses = i.defUses[w]
+			local uses = nil
+			if run then
+				local mn, mx = run.span(i, w)
+				if mn ~= nil then
+					n += 1
+					DI[n], DW[n], DPC[n], DMN[n], DMX[n] = idx, w, i.pc, mn, mx
+				end
+			else
+				uses = i.defUses[w]
+			end
 			if uses and #uses > 0 then
 				local mn, mx = uses[1], uses[1]
 				for k = 2, #uses do
@@ -1452,9 +1466,32 @@ end
 -- v14: a repeat body can jump past the presumed start of the until-condition (cs) into the condition itself;
 -- then cs's statements are conditional, not the end of the body. The condition starts at the furthest such
 -- target (all blocks from there to L were already accepted as condition blocks by the caller's walk).
+-- v16k perf_c1 (CB): index in p.blocks of the first block whose start is >= pc (#p.blocks + 1 if none). buildBlocks
+-- appends the blocks in pc order (ascending starts) and nothing changes p.blocks afterwards, so a scan of the blocks
+-- with start in a range can begin there and stop at the first start past the range: the same blocks in the same order
+-- as a scan of all blocks with that range test (one such scan per loop made repeat-until chains quadratic)
+function Structurer:firstBlockFrom(pc)
+	local blocks = self.p.blocks
+	local lo, hi = 1, #blocks
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		if blocks[mid].start < pc then
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	return lo
+end
+
 function Structurer:untilStart(h, cs, L)
 	local far = nil
-	for _, bb in self.p.blocks do
+	local blocks = self.p.blocks
+	for k = self:firstBlockFrom(h.start), #blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+		local bb = blocks[k]
+		if bb.start >= cs.start then
+			break
+		end
 		if bb.start >= h.start and bb.start < cs.start and bb.term and self.reachable[bb] then
 			local t = jumpTarget(bb.term)
 			if t and t > cs.start and t <= L and (not far or t > far) then
@@ -1492,7 +1529,11 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 		cs = self:untilStart(h, cs, L)
 		local nodes = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= cs.start and bb.start <= L then
 				table.insert(nodes, bb)
 			end
@@ -1528,7 +1569,11 @@ function Structurer:loop(out, h, L, e, ctx)
 	-- into a tail is printed as `if cond then <tail> break end` inside `while true`.
 	if not brk2 then
 		local loopJumps = {}
-		for _, bb in p.blocks do
+		for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, L]
+			local bb = p.blocks[k]
+			if bb.start > L then
+				break
+			end
 			if bb.start >= h.start and bb.start <= L and bb.term then
 				local jt = jumpTarget(bb.term)
 				if jt then
@@ -1625,7 +1670,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				cs = self:untilStart(h, cs, L)
 				local nodes = {}
 				local hasExit = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L)
+					local bb = p.blocks[k]
+					if bb.start >= L then
+						break
+					end
 					if bb.start >= cs.start and bb.start < L then
 						table.insert(nodes, bb)
 						if bb.term and jumpTarget(bb.term) == exit then
@@ -1635,7 +1684,11 @@ function Structurer:loop(out, h, L, e, ctx)
 				end
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
 				local bypass = false
-				for _, bb in p.blocks do
+				for k = self:firstBlockFrom(h.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [h.start, cs.start)
+					local bb = p.blocks[k]
+					if bb.start >= cs.start then
+						break
+					end
 					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
 						bypass = true
 					end
