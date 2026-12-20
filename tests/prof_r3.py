@@ -5,6 +5,38 @@ import re
 from statistics import median
 
 from cpugate_r1 import Runner, make_corpus
+from harness_r3 import compile_src
+from scale_r3 import Runner as ScaleRunner
+
+
+def upvalues(n):
+    names = [f"x{i}" for i in range(n)]
+    return ("local " + ", ".join(names) + " = ...\nreturn function()\nreturn "
+            + " + ".join(names) + "\nend")
+
+
+def inspect_upvalues(base, candidate):
+    stable, current = [ScaleRunner(path.read_bytes()) for path in (base, candidate)]
+    disassemble = current.vm.load_chunk("return DEC.disassemble(...)")
+    print(f"base={base} candidate={candidate} header=false")
+    for opt, debug in ((1, 2), (2, 0)):
+        print(f"=== O{opt}g{debug} ===")
+        for n in range(12, 193):
+            bc = compile_src(upvalues(n), opt, debug)
+            if not bc or not bc[0]:
+                raise ValueError(f"Compilation failed: {bc[1:160]!r}")
+            old, new = [runner.run(bc)[1] for runner in (stable, current)]
+            lines = new.splitlines()
+            locals_ = sum(line.lstrip().startswith(b"local ") for line in lines)
+            print(f"n={n} v16j={len(old)} v17={len(new)} identical={old == new} "
+                  f"lines={len(lines)} locals={locals_} longest={max(map(len, lines))}")
+            if n in (12, 24, 48, 96, 192) or old != new:
+                for label, text in (("v17", new), ("v16j", old)):
+                    print(f"--- {label} n={n} ---")
+                    print(text.decode())
+            if n in (24, 192):
+                print(f"--- opcodes n={n} ---")
+                print(disassemble(current.vm.create_string(bc))[0].as_bytes().decode())
 
 
 WRAPPER = """
@@ -146,6 +178,7 @@ def main():
     parser.add_argument("--frozen", type=Path, default=Path(__file__).resolve().parent / "frozen/v16j3_suite")
     parser.add_argument("--fuzz", type=int, default=40)
     args = parser.parse_args()
+    return inspect_upvalues(args.base, args.candidate)
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
     corpus, digest = make_corpus(args.frozen, args.fuzz)
