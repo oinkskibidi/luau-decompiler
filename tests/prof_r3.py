@@ -5,6 +5,62 @@ import re
 from statistics import median
 
 from cpugate_r1 import Runner, make_corpus
+import harness_r3 as H
+from scale_r3 import resolve
+from tempfile import TemporaryDirectory
+
+
+def upvalues(n):
+    names = [f"x{i}" for i in range(n)]
+    return ("local " + ", ".join(names) + " = ...\nreturn function()\nreturn "
+            + " + ".join(names) + "\nend")
+
+
+def inspect(candidate, old):
+    new = H.Decompiler(candidate)
+    ref = H.Decompiler(old)
+    forced = H.Decompiler(candidate, ", forceDispatch=true")
+    forced_ref = H.Decompiler(old, ", forceDispatch=true")
+    _, regression = H.load_cases("tests/regress.d/0161-upvalue-sum.luau")[0]
+    for o, g in H.CONFIGS:
+        cfg = f"O{o}g{g}"
+        for n in (40, 41, 48, 96, 192, 200):
+            bc = H.compile_src(upvalues(n), o, g)
+            assert bc[0], (cfg, n, bc[1:150])
+            ok, output, errors = new.decompile(bc)
+            prior = ref.decompile(bc)[1]
+            print(cfg, n, "bytes", len(prior), "->", len(output), "lines", len(output.splitlines()), flush=True)
+            assert ok and not errors, (cfg, n, output[:250])
+            assert (forced.decompile(bc) == forced_ref.decompile(bc)), (cfg, n, "forced changed")
+            if n == 40:
+                assert prior == output
+            for level in range(3):
+                compiled = H.compile_src(output, level, g)
+                assert compiled[0], (cfg, n, level, compiled[1:150])
+            if n == 200 and g == 2:
+                print(output)
+            assert any("return " in line and line.count(" + ") == n - 1 for line in output.splitlines()), (cfg, n)
+        print(cfg, "all sizes recompile O0/O1/O2; forced identical", flush=True)
+        for near in (upvalues(48).replace("function()", "function(arg)"),
+                     upvalues(48).replace("+ x44", "- x44"),
+                     upvalues(48).replace("x47\nend", "x47" + " + x0" * 153 + "\nend")):
+            bc = H.compile_src(near, o, g)
+            assert bc[0] and new.decompile(bc) == ref.decompile(bc), (cfg, "near miss changed")
+        bc = H.compile_src(regression, o, g)
+        ok, expected = H.run_bytecode(bc)
+        assert ok and "1995\t2856" in expected, (cfg, expected)
+        for d in (new, forced):
+            ok, text, errors = d.decompile(bc)
+            assert ok and not errors, (cfg, text)
+            if d is new:
+                print(cfg, "R161", expected, text, flush=True)
+                assert any("return " in line and line.count(" + ") == 47 for line in text.splitlines()), cfg
+                assert text != ref.decompile(bc)[1]
+            else:
+                assert text == forced_ref.decompile(bc)[1]
+            for level in range(3):
+                assert H.run_program(text, level, g)[:2] == (True, expected), (cfg, level, text)
+        print(cfg, "near misses and R161 normal/forced O0/O1/O2 pass", flush=True)
 
 
 WRAPPER = """
@@ -146,6 +202,10 @@ def main():
     parser.add_argument("--frozen", type=Path, default=Path(__file__).resolve().parent / "frozen/v16j3_suite")
     parser.add_argument("--fuzz", type=int, default=40)
     args = parser.parse_args()
+    with TemporaryDirectory() as tmp:
+        old = Path(tmp) / "main.luau"
+        old.write_bytes(resolve("f354d0c87e96b24cfdb0153ae4dd397c4148793a:builds/LuauDecompiler_v17_wip.luau")[1])
+        return inspect(args.candidate, old)
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
     corpus, digest = make_corpus(args.frozen, args.fuzz)
