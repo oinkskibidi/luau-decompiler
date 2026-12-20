@@ -95,19 +95,6 @@ jobs:
             builds+=("$file")
           done
           opts=(--rounds "$ROUNDS" --frozen "$FROZEN" --fuzz "$FUZZ" --json speed.json)
-          for build in "${builds[@]}"; do
-            python tests/harness_r3.py "$build" tests/regress.d/0034-dg-unsized-tables.luau normal forced roblox
-          done
-          PYTHONPATH=tests python - <<'PY'
-          import harness_r3 as h
-          dec = h.Decompiler('.scratch/build-1.luau')
-          for name, src in h.load_cases('tests/regress.d/0034-dg-unsized-tables.luau'):
-              st, detail, text = h.check(dec, src, 1, 2)
-              print(name, st, detail, text)
-              if name == 'DG_TWO_SLOTS':
-                  print('without grouping', h.run_program(text.replace('({})', '{}'), 1, 2)[:2])
-                  print('original', h.run_program(src, 1, 2)[:2])
-          PY
           if [[ "$AA" == true ]]; then opts+=(--aa); fi
           lscpu
           python tests/cpugate_r1.py "${opts[@]}" -- "${builds[@]}" > speed.txt
