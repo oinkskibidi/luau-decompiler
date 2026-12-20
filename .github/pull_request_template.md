@@ -6,6 +6,8 @@
 
 ## Regression cases added
 
+<!-- For each fix, add a new file under tests/regress.d/ and list its case names here. -->
+
 ## Evidence
 
 - Gate: <!-- run link and verdict -->

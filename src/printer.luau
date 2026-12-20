@@ -880,7 +880,7 @@ function Printer:selfAliases(e, p, fctx, out)
 			else
 				byVal = fctx.upByVal ~= nil and fctx.upByVal[c.i] == true
 			end
-			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1])
+			local alias = p.upvalnames and sanitize(p.upvalnames[n - 1], true)
 			if fctx.dispatch or not byVal or not alias or alias == "self" then
 				return false
 			end
@@ -3250,7 +3250,7 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname)
+			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
 			name = fctx:uniqueName(name or "fn", name == nil)
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
