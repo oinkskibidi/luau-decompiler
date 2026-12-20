@@ -9,6 +9,10 @@ from harness_r3 import CONFIGS, Decompiler, code_offsets, load_cases, roblox_enc
 def compare(build):
     cases = load_cases("tests/regress.d/0021-power-saved-reads.luau")
     assert cases
+    tables = load_cases("tests/regress.d/0034-dg-unsized-tables.luau")
+    cases.extend(case for case in tables if case[0].startswith(("DG_CG1C_MV_", "DG_R19_")))
+    cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
+    cases.extend(load_cases("tests/regress.d/0069-stripped-table-order.luau"))
     keep, offsets = code_offsets(Path(build).read_text())
     plain = Decompiler(build)
     forced = Decompiler(build, ", forceDispatch=true")
