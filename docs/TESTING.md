@@ -129,7 +129,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -210,7 +210,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4` or `fuzz_r5`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5` or `fuzz_r6`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -252,6 +252,14 @@ declaration, sometimes beside 150–196 extra locals. Two stress the 200-local
 and 255-register limits with inlined callees, parameter copies and 190–199
 parameters. All seeds use the same cycle; use `--dump SEED` to reproduce one.
 The CI helper tests run seeds 0–44 on the reference VM at all nine configs.
+
+`fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
+floats and constant folding, compound proxy updates, iterator mutation and
+fractional loops, then overlapping assignments. Byte observations include
+length and two sums so replacement characters in a decoded trace cannot
+hide a single changed byte. Iteration updates existing entries only; numeric
+loops stop after at most 12 steps even when the next value rounds back to
+the current one. CI runs seeds 0–99 at all nine reference configurations.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -457,6 +465,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
 | `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
 | `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
+| `fuzz_r6.py BUILD S N MODES` | Literal round trips, assignment order and iteration. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

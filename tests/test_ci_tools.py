@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import fuzz_r4
 import fuzz_r5
+import fuzz_r6
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
@@ -15,6 +16,19 @@ from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_r6_reference(self):
+        seeds = range(20 * len(fuzz_r6.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r6", seed)
+            self.assertEqual(src, fuzz_r6.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertTrue(trace.endswith("\n=> RET 0: "), trace[-200:])
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r6 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
     def test_scaling_final_rounds(self):
         for screen, initial in ((True, 0.5), (False, 2), (False, 1.5)):
             with self.subTest(screen=screen, initial=initial):
