@@ -148,17 +148,14 @@ def main():
     args = parser.parse_args()
     if args.reps < 1 or args.fuzz < 0:
         parser.error("reps must be positive and fuzz must be non-negative")
-    from scale_r3 import FAMILIES, compile_src, Runner as ScaleRunner
+    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
+          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
     sources = [args.base.read_text()]
     if args.candidate:
         sources.extend([sources[0], args.candidate.read_text()])
-    for o, g in [(1, 2), (2, 0)]:
-        bc = compile_src(FAMILIES["dq"].source(64000), o, g)
-        print(f"DQ O{o}g{g}", flush=True)
-        for src in [sources[0], sources[-1]]:
-            text = ScaleRunner(src.encode()).run(bc)[1]
-            print(text.replace(b"ab"*32000, b"..."), flush=True)
-        profile(sources, [bc]*60, args.reps, True)
+    for wrapped in (False, True):
+        profile(sources, corpus, args.reps, wrapped)
 
 
 if __name__ == "__main__":
