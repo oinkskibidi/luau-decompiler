@@ -74,6 +74,13 @@ to `--opts`. A successful syntax check alone does not prove equivalence.
 
 ## Development
 
+For the [modular v17 work in progress](docs/MODULES.md), edit `src/`, run
+`python build.py` from the repository root and commit the source changes with
+`builds/LuauDecompiler_v17_wip.luau`. **Never hand-edit the generated build.**
+To port an existing single-file patch, use `python bundle/port.py fix.diff
+--base BASE.luau --out modules.diff` and [apply the module patch](docs/MODULES.md#port-a-single-file-patch).
+The correctness gate still defaults to v16k.
+
 1. **Behaviour first.** Preserve evaluation order, side effects, multiple
    returns, closure lifetimes, metamethod order and table allocation effects.
 2. **Readability second.** Aim for the likely original source, including

@@ -18,6 +18,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Rebuild and report module budgets
+        run: |
+          mkdir -p .scratch
+          python build.py --out .scratch/rebuilt.luau
+          cmp builds/LuauDecompiler_v17_wip.luau .scratch/rebuilt.luau
+      - name: Check globals and load all nine configurations
+        run: |
+          for check in globals load; do
+            python bundle/check.py builds/LuauDecompiler_v16k55.luau .scratch/rebuilt.luau "$check"
+          done
+
   gate:
     uses: ./.github/workflows/gate.yml
     with:

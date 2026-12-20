@@ -3,6 +3,46 @@
 Use Python 3.12 with `python -m pip install -r requirements.txt` from the
 repository root. Unless marked **root**, run the commands below from `tests/`.
 
+## Modular build and identity checks (root)
+
+Edit `src/`, run `python build.py` and commit `src/` changes together with
+`builds/LuauDecompiler_v17_wip.luau`. Never hand-edit the generated build.
+For a patch against an unsplit base, use `python bundle/port.py fix.diff
+--base BASE.luau --out modules.diff`, then `git apply --check modules.diff`
+and `git apply modules.diff` before rebuilding. See [module rules](MODULES.md).
+
+`python bundle/tests/run_tests.py` exercises the bundler and review fixtures.
+`python bundle/check.py builds/LuauDecompiler_v16k55.luau builds/LuauDecompiler_v17_wip.luau outputs bundle/tests/review_tests.luau --modes normal,forced,roblox`
+runs the independent decompiler cases. The CI bundle job compares a clean
+rebuild byte for byte, reports module budgets, checks global accesses against
+K55 and loads the bundle in all nine configurations. This migration check
+is line-sensitive; revisit the reference when the development line switches.
+
+For a switch proof or an optimization PR, dispatch **Output equivalence**
+(`equiv.yml`) on the candidate branch. `ref` and `new` are paths in that
+checkout, not Git refs. Defaults for the full K55 comparison:
+
+```text
+ref=builds/LuauDecompiler_v16k55.luau
+new=builds/LuauDecompiler_v17_wip.luau
+tests=tests/all.luau
+fuzz=300
+fuzz2=100
+fuzz3=100
+malformed=30
+shards=8
+```
+
+`tests/all.luau` combines both hand suites and live regressions. Other
+paths select a single sectioned file. Counts start at seed zero for
+`fuzz_r1`, `fuzz_r2` and `fuzz_r3b`; malformed adds that many truncations
+and corruptions each per non-fuzz case. `equiv_r2.py` compares normal,
+forced and strict results for plain and client encoding, including status
+and metadata. It removes elapsed time and normalizes internal error line
+numbers. The verdict requires complete logs, nonzero total comparisons and
+no differences. Up to eight shards run concurrently; allow for them when
+planning CI capacity. This is an identity check, not a speed qualification.
+
 ## Running a gate
 
 ```sh
