@@ -1198,6 +1198,13 @@ function Printer:functionBody(p, fctx)
 		stmts = table.clone(stmts)
 		table.remove(stmts)
 	end
+	-- A lone return has no stores to predict, declarations to wrap or child statement blocks.
+	if #stmts == 1 and stmts[1].t == "return" then
+		local out = {}
+		self:stmt(stmts[1], fctx, out, true)
+		fctx.seq += 1 -- end of the block, as in Printer:block
+		return out[1] .. "\n"
+	end
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
