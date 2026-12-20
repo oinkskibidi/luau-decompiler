@@ -7,14 +7,14 @@ from harness_r3 import CONFIGS, Decompiler, code_offsets, load_cases, roblox_enc
 
 
 def compare(build):
-    cases = [(name, src) for name, src in load_cases("tests/regress.luau")
-             if name.startswith(("R_CR_", "R_CS_", "R_CQ_"))]
+    cases = load_cases("tests/regress.d/0021-power-saved-reads.luau")
     assert cases
     keep, offsets = code_offsets(Path(build).read_text())
     plain = Decompiler(build)
     forced = Decompiler(build, ", forceDispatch=true")
     failures = Counter()
     for name, src in cases:
+        before = failures.total()
         originals = {cfg: run_program(src, *cfg) for cfg in CONFIGS}
         assert all(ok for ok, _, _ in originals.values()), name
         for source, (_, expected, bc) in originals.items():
@@ -30,6 +30,7 @@ def compare(build):
                             print(key, source, "->", target, "expected", repr(expected),
                                   "or", repr(alternate), "got", repr(got))
                         failures[key] += 1
+        print(name, "mismatches:", failures.total() - before, flush=True)
     print(build, len(cases) * 3 * len(CONFIGS)**2, "comparisons; mismatches:", dict(failures))
     return failures
 

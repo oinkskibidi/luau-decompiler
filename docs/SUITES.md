@@ -15,6 +15,13 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 The counts above describe the import. The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
+For each new fix, add a new file under `tests/regress.d/`, for example
+`0094-two-result-local-limit.luau`. Start each case with `--== NAME`.
+Names must be unique across the two hand suites, `regress.luau` and all
+new files because they identify failures. `tests/suite_files.py` reads the
+hand suites first, then `regress.luau`, then `regress.d/*.luau` in filename
+order. Existing cases stay in place. Frozen snapshots do not read live files.
+
 ## Running the extra gates
 
 From the repository root, using the same Python environment as the other tests:

@@ -27,11 +27,15 @@ is available). Moving code does not change this check. Use the stricter
 line-sensitive `globals` check only for a line-preserving split.
 
 For a switch proof or an optimization PR, dispatch **Output equivalence**
-(`equiv.yml`) on the candidate branch. `ref` and `new` are paths in that
-checkout, not Git refs. Defaults for the full K55 comparison:
+(`equiv.yml`) on the candidate branch. Each build can be a path in that
+checkout or `REF:PATH` using a branch, tag or commit SHA. For example,
+`-f ref=b4b55c5:builds/LuauDecompiler_v17_wip.luau` pins the reference.
+The plan job resolves both inputs once, records commits and SHA-256 hashes
+in its summary and shares the same files with all shards. Defaults compare
+the candidate checkout with `main`:
 
 ```text
-ref=builds/LuauDecompiler_v16k55.luau
+ref=origin/main:builds/LuauDecompiler_v17_wip.luau
 new=builds/LuauDecompiler_v17_wip.luau
 tests=tests/all.luau
 fuzz=300
@@ -59,8 +63,10 @@ python gate_r1.py ../builds/LuauDecompiler_v17_wip.luau local --jobs 2
 ```
 
 The general form is `python gate_r1.py ../builds/X.luau TAG`. The live gate
-assembles `all.luau` from `hand_r1.luau`, `hand_r2.luau` and `regress.luau`.
-For a standalone tool, create it with `cat hand_r1.luau hand_r2.luau regress.luau > all.luau`.
+assembles `all.luau` from `hand_r1.luau`, `hand_r2.luau`, `regress.luau`
+and `regress.d/*.luau` in filename order. All parts contribute to the gate
+fingerprint. Duplicate case names stop assembly.
+For a standalone tool, create it with `python suite_files.py > all.luau`.
 `--frozen frozen/v16j3_suite` instead assembles `gate_TAG/all.luau` and uses
 that directory's source snapshot for style, leaving the live suite untouched.
 See [the historical v16j command](../builds/BUILDS.md) for all four seed ranges.
@@ -159,8 +165,9 @@ workflow. All paths here are relative to the repository root.
 
 Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
-`ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
-runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
+`ci.yml` cancels superseded PR runs. On `main`, the active run finishes
+and only the newest pending run is kept. Automatic runs use v17_wip and
+`tests/known/v17_wip.txt`; manual
 CI dispatch is strict unless `known` is supplied. The full `pr` profile
 uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
@@ -307,6 +314,8 @@ Run **Profile decompiler** (`profile.yml`) with `base` and `candidate`
 (default v16j verified and v17_wip). It also runs on PRs changing the profiler
 or its workflow. One job uses the same corpus builder and defaults as the
 speed gate. Check the corpus hash in the summary or `profile` artifact.
+Each pass counts failed decompiles and reports the first failing chunk instead
+of ranking an incomplete sample. A new run on the same ref cancels the previous one.
 
 Six interleaved rounds compare the candidate with the mean of two base VMs.
 Rows rank median paired changes as a percentage of the entire base profile,
@@ -320,8 +329,9 @@ together or use instrumented results for a speed decision.
 
 ## Permanent cases
 
-Reduce a failing program, then append an independently runnable section to
-`regress.luau` with a unique name and a comment explaining the bug. Use
+Reduce a failing program, then add a new file under `tests/regress.d/`
+per fix, for example `0094-two-result-local-limit.luau`. Give each
+independently runnable section a unique name and a comment explaining the bug. Use
 deterministic prints or returns to expose the difference. For example:
 
 ```luau
@@ -333,7 +343,7 @@ x = 2
 return read()
 ```
 
-Run `python harness_r3.py BUILD regress.luau normal forced roblox --filter RNNN`.
+Run `python harness_r3.py BUILD regress.d/0094-two-result-local-limit.luau normal forced roblox --filter RNNN`.
 The harness compares printed output, returns and normalized errors in fresh
 VMs for each O0–2 × g0–2 pair. Forced mode uses `forceDispatch`; Roblox mode
 re-encodes opcodes and adds 24 trailing bytes, checking the listing against
