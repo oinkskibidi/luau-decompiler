@@ -725,6 +725,11 @@ local ESCAPES = { ["\a"] = "\\a", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n"
 -- v16j: explicit ASCII classes: %c / %a / %w / %u depend on the C locale (e.g. Latin-1 letters, or bytes 128-159
 -- as control characters, which split UTF-8 sequences: regress R060)
 local fmtStringEsc local function fmtString(s) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	-- Printable ASCII is already valid UTF-8 and needs only quote and backslash checks.
+	if type(s) == "string" and #s > 1024 and not string.find(s, '"', 1, true) and not string.find(s, "\\", 1, true)
+		and not string.find(s, "[^ -~]") then
+		return '"' .. s .. '"'
+	end
 	local pattern = utf8.len(s) and '[\0-\31\127\\"]' or '[\0-\31\127\\"\128-\255]'
 	local out = string.gsub(s, pattern, fmtStringEsc or (function() fmtStringEsc = function(ch)
 		local e = ESCAPES[ch]
@@ -4426,6 +4431,10 @@ function Lifter:lift1(i)
 				table.insert(caps, { kind = "up", i = c.b })
 			else
 				table.insert(caps, { kind = "reg", r = c.b, ref = c.a == 1 })
+				if c.a ~= 1 then
+					p.valueCaptured = p.valueCaptured or {}
+					p.valueCaptured[c.b] = true
+				end
 			end
 			pc += 1
 		end
@@ -10230,8 +10239,8 @@ end
 -- x past the exit, and [exit, x) is entered only by the loop's exit and leaves only to x. Then each such jump sets a
 -- flag and breaks (Structurer:breakSeq) and the skipped code runs under `if not flag` (Structurer:flagExit). A for
 -- loop nested in such a loop whose body jumps to the same x (a `return` from nested loops) sets the same flag and
--- breaks, and the enclosing loop breaks right after it. The flag is no VM register, so a close in the body (never in
--- inlined code) would end it: refused. Returns { x, r, outer } or nil.
+-- breaks, and the enclosing loop breaks right after it. A close would end the synthetic flag: refuse it unless
+-- the final recovery can factor it out of both paths. Returns { x, r, outer, close } or nil.
 function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	if self.brkFlags then
 		self.brkFlags[exit] = nil -- a stale flag of an earlier copy of this loop (duplicated region)
@@ -10241,6 +10250,7 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	end
 	local p = self.p
 	local x = nil
+	local close, bareExit
 	local q = first
 	while q < exit do
 		local bb = p.blockAt[q]
@@ -10254,11 +10264,19 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 					return nil
 				end
 				x = t
+				bareExit = bareExit or isJumpOnly(bb)
 			end
 		end
 		for _, i in bb.insns do
 			if i.op == OP.CLOSEUPVALS and not i.dead then
-				return nil
+				-- An inlined return may close a pre-loop capture on both paths.
+				-- Only factor the close across a jump and a synthetic flag, never a user operation.
+				if not (bb.term and (bb.term.op == OP.JUMP or bb.term.op == OP.JUMPX)
+					and bb.insns[#bb.insns - 1] == i and jumpTarget(bb.term) == x
+					and (not close or close == i.a)) then
+					return nil
+				end
+				close = i.a
 			end
 		end
 		q = bb.endPc
@@ -10266,8 +10284,31 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 	if not x then
 		return nil
 	end
+	local xb = p.blockAt[exit]
+	if close then
+		if not (xb and xb.endPc == x and #xb.insns == 2 and xb.insns[1].op == OP.MOVE
+			and xb.insns[2].op == OP.CLOSEUPVALS and xb.insns[2].a == close
+			and xb.insns[1].a < close and x <= e and p.blockAt[x]) then
+			return nil
+		end
+		if not self.earlyExitRecovery then
+			self.earlyExitWanted = true
+			return nil
+		end
+		for _, pred in p.blockAt[x].preds do
+			if pred ~= xb and self.reachable[pred] then
+				local prev = pred.insns[#pred.insns - 1]
+				if pred.start < first or pred.start >= exit or not prev or prev.op ~= OP.CLOSEUPVALS or prev.a ~= close then
+					return nil
+				end
+			end
+		end
+	end
 	local outer = self.brkFlags and ctx.brk and self.brkFlags[ctx.brk]
 	if outer and outer.x == x then
+		if close then
+			return nil
+		end
 		local fl = { x = x, r = outer.r, outer = true }
 		self.brkFlags[exit] = fl
 		return fl
@@ -10284,9 +10325,19 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 			return fl
 		end
 	end
-	local xb = p.blockAt[exit]
-	if x > e or not (xb and self.reachable[xb]) or self:exitBlockStmts(x) or self:breakSeq(x, { brk = exit }) then
+	if x > e or not (xb and self.reachable[xb]) or self:breakSeq(x, { brk = exit }) then
 		return nil
+	end
+	if self:exitBlockStmts(x) then
+		-- A chain can resolve through a bare jump, leaving no block in
+		-- which to copy the caller's return. Use the skipped-tail flag instead.
+		if not bareExit then
+			return nil
+		end
+		if not self.earlyExitRecovery then
+			self.earlyExitWanted = true
+			return nil
+		end
 	end
 	q = exit
 	while q < x do
@@ -10309,7 +10360,7 @@ function Structurer:skippedTail(prepB, first, exit, e, ctx)
 		end
 		q = bb.endPc
 	end
-	local fl = { x = x, r = p.nextTemp() }
+	local fl = { x = x, r = p.nextTemp(), close = close }
 	self.brkFlags = self.brkFlags or {}
 	self.brkFlags[exit] = fl
 	return fl
@@ -10329,8 +10380,25 @@ function Structurer:flagExit(out, loopSt, fl, exit, ctx)
 	table.insert(loopSt.hoist, { r = fl.r, pc = loopSt.pc, name = "exited" })
 	local tail = self:range(exit, fl.x, { brk = ctx.brk, brk2 = ctx.brk2, cont = ctx.cont, cont2 = ctx.cont2,
 		guards = ctx.guards, depth = (ctx.depth or 0) + 1 })
+	local close
+	if fl.close then
+		-- The lifter can materialize the MOVE after the close marker.
+		for n, st in tail do
+			if st.t == "close" and st.r == fl.close then
+				close = table.remove(tail, n)
+				break
+			end
+		end
+		if not close then
+			self:unstructured(out, "missing common close", exit)
+			return fl.x
+		end
+	end
 	table.insert(out, { t = "if", cond = Un("not", Reg(fl.r)), thenB = tail, pc = exit, s = exit, m = fl.x,
 		hoist = self:hoistInfo(exit, fl.x) })
+	if close then
+		table.insert(out, close)
+	end
 	return fl.x
 end
 
@@ -10564,6 +10632,20 @@ function Structurer:range(s, e, ctx)
 				bseq = { { t = "break" } }
 			end
 			if bseq then
+				local fl = self.brkFlags and ctx.brk and self.brkFlags[ctx.brk]
+				if fl and fl.close and t == fl.x then
+					local found = false
+					for n = #out, #out - #b.stmts + 1, -1 do
+						if out[n].t == "close" and out[n].r == fl.close then
+							table.remove(out, n)
+							found = true
+							break
+						end
+					end
+					if not found then
+						self:unstructured(out, "missing early close", term.pc)
+					end
+				end
 				bseq[#bseq].pc = term.pc
 				self:appendStmts(out, bseq)
 			elseif t == ctx.cont or (ctx.cont2 and t == ctx.cont2 and (t > e or (t == e and b.endPc < e
@@ -10987,11 +11069,24 @@ function Structurer:conditionalBody(out, b, e, ctx)
 		local thenEnd, merge = other, other
 		local lastBlock = self:blockEndingAt(other)
 		local lastI = lastBlock and lastBlock.term
+		-- A do-return in an inlined arm leaves dead statements between the
+		-- live jump to the caller and the start of the other arm.
+		if lastBlock and not lastI and not self.reachable[lastBlock] and lastBlock.start > ft then
+			local live = self:blockEndingAt(lastBlock.start)
+			if live and live.start == ft and live.term and (live.term.op == OP.JUMP or live.term.op == OP.JUMPX)
+				and jumpTarget(live.term) > other and jumpTarget(live.term) <= e then
+				if self.earlyExitRecovery then
+					lastBlock, lastI = live, live.term
+				else
+					self.earlyExitWanted = true
+				end
+			end
+		end
 		-- the jump that skips the else-branch marks the if/else boundary even when it is unreachable
 		-- (e.g. the then-branch ends in a loop whose exit was redirected past it)
 		-- v15: also when the whole last block is dead code (an inlined function's implicit `return nil` path;
 		-- regress R037): dead blocks are never printed, but their jump still marks the boundary
-		if lastI and lastI.pc + lastI.size == other and (lastI.op == OP.JUMP or lastI.op == OP.JUMPX) then
+		if lastI and (lastI.op == OP.JUMP or lastI.op == OP.JUMPX) then
 			local x = jumpTarget(lastI)
 			-- v16j: a continue (including a CLOSEUPVALS + JUMP tail) exits the loop body, not an else-arm.
 			-- Keep it inside the then-region so a nested guard need not duplicate the remainder (regress RF06).
@@ -12266,16 +12361,34 @@ function Printer:singleResultBoundary(e, text)
 	return "\6" .. id .. "\7" .. text .. "\8" .. id .. "\7"
 end
 
-function Printer:resolveSingleResults(body)
-	local function boundary(id, paren)
-		return self:libraryIsTrusted(self.singleResultSites[tonumber(id)]) and "" or paren
+-- Jump between marker starts with a plain search. A pattern scan over the whole
+-- body would also visit every byte of every string literal twice.
+local function resolveBoundary(printer, body, marker, paren)
+	local pos = string.find(body, marker, 1, true)
+	if not pos then
+		return body
 	end
-	body = string.gsub(body, "\6(%d+)\7", function(id)
-		return boundary(id, "(")
-	end)
-	return (string.gsub(body, "\8(%d+)\7", function(id)
-		return boundary(id, ")")
-	end))
+	local pattern = marker .. "(%d+)\7"
+	local parts, start = {}, 1
+	while pos do
+		local first, last, id = string.find(body, pattern, pos)
+		if not first then
+			break
+		end
+		table.insert(parts, string.sub(body, start, first - 1))
+		if not printer:libraryIsTrusted(printer.singleResultSites[tonumber(id)]) then
+			table.insert(parts, paren)
+		end
+		start = last + 1
+		pos = string.find(body, marker, start, true)
+	end
+	table.insert(parts, string.sub(body, start))
+	return table.concat(parts)
+end
+
+function Printer:resolveSingleResults(body)
+	body = resolveBoundary(self, body, "\6", "(")
+	return resolveBoundary(self, body, "\8", ")")
 end
 
 -- v16k fix-r4a: the printed code's helpers (a stored multi-value result: table.pack / table.unpack; a SETLIST that
@@ -13909,7 +14022,9 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	local prefix = string.rep("\t", fctx.indent) .. "local " .. text .. " = "
 	local k = #out
 	-- v16k fix-f (k-line port): F's declaration markers ("\1id\2" after a name, Printer:fixfMark) are no source text
-	if string.sub((string.gsub(out[k] or "", "\1%d+\2", "")), 1, #prefix) ~= prefix then
+	local line = out[k] or ""
+	local _, last = string.find(line, " = ", fctx.indent + 7, true)
+	if not last or string.gsub(string.sub(line, 1, last), "\1%d+\2", "") ~= prefix then
 		return
 	end
 	local rec = { out = out, line = k, tabs = fctx.indent, names = text, list = names, n = #vars }
@@ -15637,7 +15752,10 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
 	-- `cap` captured by the first closure, then that closure moved into the same register; regress RAP1)
-	if values and MENTIONS_REG and MENTIONS_REG(values, r) and not capturesByValue(values, r) then
+	-- Lifting records every by-value register capture, including closures inside value regions.
+	-- A discarded lift can only leave an extra candidate for the exact expression check.
+	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
+	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
 		return false
 	end
 	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
@@ -15652,7 +15770,7 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- re-decompiled: gen_r5d's forced -> normal round trip)
 	-- v16k fix_scopes D2b: second result -- the new local is declared in a block nested in var's scope (var stays
 	-- alive after that block, review R6); also for the capture-by-value return (port)
-	if values and capturesByValue(values, r) then
+	if captured then
 		return w ~= nil and w ~= var.web, nested
 	end
 	return w ~= nil and w ~= var.web and p.websSequential(var.web, w), nested
@@ -16855,6 +16973,20 @@ do
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
 		end
+		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
+		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
+		-- markers through layout, but skip type propagation when every site is inert.
+		local needsTypes = false
+		for _, s in sites do
+			if type(s.tree.r) ~= "string" or s.knan then
+				needsTypes = true
+				break
+			end
+		end
+		if not needsTypes then
+			body = string.gsub(body, "\1%d+\2", "")
+			return (string.gsub(body, "[\3\5]%d+\4", ""))
+		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
 		local function varType(v)
@@ -17935,6 +18067,14 @@ local function analyzeProto(chunk, p)
 			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries = boundaries
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.earlyExitWanted then
+			local boundaries = retry.boundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = boundaries, true
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then

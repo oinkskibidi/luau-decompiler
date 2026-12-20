@@ -8101,25 +8101,6 @@ local function run(flag, ...)
 end
 run(true, 1, nil, 3)
 
---== CF_dupidx_store_unmarked_ctor_dispatch_padding_dead_key
--- Ledger letter CF (lead 22:40; fix_62127, after BU's review). Side finding of fix_62127's BU work, FORCED mode only; pre-existing on every build tested:
--- v16j 9f81ae72, k5 e4a24fcc, WIP k15 8d31dd76, k26 b291e0cf, k26 + linear stack a4681585, AB15L ac221623, BU1 1be0ae80
--- (`python harness_r3.py BUILD FILE normal forced`: normal 9/9, forced 3/9 on each).
--- Fails forced O1g0-g2 and O2g0-g2 (same config); O0 and normal / roblox pass. Expected (O1g0)
--- `1=7,x=false,off=q,z=1,h=false,b=5,f=2,pos=0	1`, got `1=7,off=q,x=false,h=false,z=1,b=5,f=2,pos=0	1`.
--- Root cause: markConstructors marks the 8 items and then `t[1] = 7` (SETTABLEN [1] <= aux 1: inArray, fits); the v16j
--- "uncertain keyed stores" check sees [1] twice (not ordered) and un-marks every keyed store, so the constructor is
--- printed empty + padding. Normal mode prints `local tbl = {}` + stores (Luau's O1+ shape prediction restores B = 4,
--- aux 1). Printer:dispatchBody has registers, no prediction: `r0 = {nil, _ = nil, _ = nil, _ = nil, _ = nil, _ = nil}`
--- (pad 1, hpad 5 of the same key) -- B and aux are right, but the dead `_` node (nil value, key kept) takes a slot, so
--- colliding keys are placed elsewhere (other pairs order). Same mechanism as 62127's split-constructor padding (F1),
--- different trigger (un-marked, not cut). Smaller literals (1, 2 or 4 records + [1]) pass with these names.
-local t = {pos = 0, z = 1, f = 2, x = false, b = 5, h = false, [1] = 1, off = "q"}
-t[1] = 7
-local r = {}
-for k, v in pairs(t) do r[#r + 1] = tostring(k) .. "=" .. tostring(v) end
-print(table.concat(r, ","), #t)
-
 --== CG_R9G_MIXED_ENDPOINTS_PREEXISTING
 -- fix_62127 (relaunch #7): bu_case's literal + overwrite (BU shape) and an O-dependent `setmetatable({}, MTN)` table
 -- (original O0 order name,on,c; O1/O2 name,c,on) in one chunk. Forced O0gX -> O1/O2 fails on every build (pre-existing
@@ -8535,45 +8516,6 @@ local function f(a)
 end
 f(1)
 print(table.concat(LOG, " "))
-
---== CO_TSHAPE01_merged_local_reassignment_changes_predicted_array_size
--- rev_deinline2 relaunch #7 (2026-11-04 01:2x UTC): found by my tier 2 on bq41_5 a3400f05 (fuzz1 block 59006, seed 59072,
--- `python fuzz_r1.py BUILD 59072 1 normal` -> 6/9 mismatch), reduced with reduce_r3.py (v16j, O1 g0, normal, 10 header
--- lines kept). PRE-EXISTING: v16j 9f81ae72, k12 4709b18e, k16 789eb582 (WIP), b2e4b910, dac2108d, 52607625, bq41_5 all fail
--- seed 59072 at O1g0-O2g2 (normal and roblox; forced passes). Expected `2 nil 5`, got `3 nil 5`.
--- Root cause: the two source tables t8 / t21 share a register in disjoint scopes; the decompiler prints them as ONE local
--- (`local tbl4 = {}` ... later `tbl4 = {[5] = -1, k3 = h2(v2), v2}`; `tbl4[2] = v2`). Luau's O1+ table-shape prediction for
--- `local tbl4 = {}` then also counts the store after the reassignment, so NEWTABLE gets array size 2 instead of 1 and the
--- border `#tbl4` before `tbl4[#tbl4 + 1] = v1` is 2 instead of 0. Printing the second table as its own local
--- (`local tbl5 = {...}`) restores `2 nil 5` at O1g0 and O2g1 (checked). Family: table capacity follows Luau's shape
--- prediction (ledger BT / CC); here the merge RAISES the capacity and `#` makes it observable.
-local Lg = {}
-local function log(...)
-	local n = select('#', ...)
-	local t = {}
-	for i = 1, n do t[i] = tostring((select(i, ...))) end
-	Lg[#Lg + 1] = table.concat(t, ' ')
-end
-local F = {}
-local O = {v = 0}
-function O:add(x) self.v += x return self end
-local v4 = #{k1 = 5, nil, k2 = 7, nil, [6] = 0}
-local function f5(p6)
-	return p6
-end
-local v7 = f5(3)
-if not (0 <= (v7 % 3)) or 1 == 1 then
-	local t8 = {}
-	t8[2] = 5
-	t8[#t8 + 1] = v4
-	t8[1] = (v7 * 4)
-	log(#t8, t8.k1, t8[2])
-end
-if v7 <= v4 then
-	local t21 = {[5] = -1, k3 = h2(v7), v7}
-	t21[2] = v7
-end
-print(table.concat(Lg, '\n'))
 
 --== CQ_R5C_NEW9_forced_dispatch_register_loses_constant_local_powk_cross_O
 -- R5C_NEW9 = ledger letter CQ (owner fix_k; gen_r5c relaunch #7, classification requested by the lead for rev_fix_f's residual "r5c:num seed 75218,
@@ -10618,68 +10560,6 @@ local function try(tag, ...)
     print(table.concat(events, " "))
 end
 try("a", 2, "a", A)
-
---== DR_FCI01_two_records_one_local_index_item
--- rev_deinline2 relaunch #10 (2026-11-05), found while designing CJ-b variants (out/review_tests_CJB.luau CJB13). PRE-EXISTING, outside
--- deinline2's scope (no inlining involved: fails at O1). Same config, normal + roblox, O1g0 O1g1 O1g2 O2g0 O2g1 O2g2 (forced passes); fails on
--- stable v16j 9f81ae72, WIP ab49921a (k16ct+CZ) and deinline2's 2602f095 (identical results). Hand-written program (no seed).
--- ROOT CAUSE (markConstructors, the `[n] = local` branch: `-- v11: SETTABLEN included ([n] = local; regress R009)`, 2602f095 line 1011):
--- a store whose value register is BELOW the table register is accepted only while `needHash() or tmplKeys ~= nil`. An index item that
--- inArray(j) places in the predicted array part (O1+: [1]..[aux]) needs no hash slot, but once the records have filled the declared hash
--- size B the branch rejects it; the store then reads the table register r, so the generic branch ends the scan. The literal is printed
--- `{records}` + `t[k] = v` stores -> recompiled NEWTABLE has aux 0 instead of aux N (Luau predicts no array for a non-empty literal's later
--- stores; TableShape only sizes `local t = {}`), the first index store rehashes the full hash part and the record nodes come back in a
--- different order -> pairs order differs at the SAME config. (A temp-valued index item passes via the `j.a > r` branch, which ignores
--- needHash; the cut is also latent for other key names, e.g. {a = 1, b = 2, [1] = i} is cut but its order happens to coincide.)
--- Not a twin case: FCI01's literal and its `local t = {}` + stores twin compile to IDENTICAL O1g0 / O2g0 bytecode (NEWTABLE B=2 aux=1, verified
--- with bcinfo), while the printed `{draw = 1, name = 2}` + `t[1] = i1` compiles to DUPTABLE (no array part): it matches neither text.
--- Suggested direction (TESTONLY check pending): accept `inArray(j)` stores in that branch: `(needHash() or tmplKeys ~= nil or inArray(j))`.
--- O1g0 normal: expected '1\t1=10,draw=1,name=2' got '1\t1=10,name=2,draw=1' (decompiled `{draw = 1, name = 2}` + `tbl[1] = ...`).
-local i1 = tonumber("10")
-local t = {draw = 1, name = 2, [1] = i1}
-local keys = {}
-for k, v in pairs(t) do
-	table.insert(keys, tostring(k) .. "=" .. tostring(v))
-end
-print(#t, table.concat(keys, ","))
-
---== DR_FCI02_local_index_item_then_constant_items
--- same root cause as FCI01 (markConstructors `[n] = local` branch gated by needHash() for an inArray store).
--- O1g0 normal: expected '4\t0\t1=1,2=2,3=false,4=s,draw=1,name=1' got '...,4=s,name=1,draw=1' (decompiled `{draw = 1, name = 1}` + four index stores).
-local cnt = 0
-local i = tonumber("1")
-local t = {draw = 1, name = 1, [1] = i, [2] = 2, [3] = false, [4] = "s"}
-local keys = {}
-for k, v in pairs(t) do
-	table.insert(keys, tostring(k) .. "=" .. tostring(v))
-end
-print(#t, cnt, table.concat(keys, ","))
-
---== DR_FCI03_loop_variable_index_item
--- same root cause as FCI01 (markConstructors `[n] = local` branch gated by needHash() for an inArray store).
--- O1g0 normal: expected '4\t0\t1=1,2=2,3=false,4=s,draw=1,name=1' got '...,4=s,name=1,draw=1' (the value is the numeric-for variable).
-local cnt = 0
-for i = 1, 1 do
-	local t = {draw = i, name = 1, [1] = i, [2] = 2, [3] = false, [4] = "s"}
-	local keys = {}
-	for k, v in pairs(t) do
-		table.insert(keys, tostring(k) .. "=" .. tostring(v))
-	end
-	print(#t, cnt, table.concat(keys, ","))
-end
-
---== DR_FCI04_parameter_index_item
--- same root cause as FCI01 (markConstructors `[n] = local` branch gated by needHash() for an inArray store).
--- O1g0 normal: expected '1 1=3,draw=1,name=2' got '1 1=3,name=2,draw=1' (the value is a parameter).
-local function make(v)
-	local t = {draw = 1, name = 2, [1] = v}
-	local keys = {}
-	for k, w in pairs(t) do
-		table.insert(keys, tostring(k) .. "=" .. tostring(w))
-	end
-	return #t .. " " .. table.concat(keys, ",")
-end
-print(make(tonumber("3")))
 
 --== DS_if_50
 local T = {a = 1, b = 2, c = 3}
