@@ -2185,6 +2185,36 @@ function Printer:nested(stmts, fctx, out, beforePop)
 	fctx.indent -= 1
 end
 
+-- A write needs the same cell after leaving the construct or starting a new
+-- iteration. A forward store in the same iteration alone does not: repeat
+-- bodies can close their own locals just before the back edge.
+function Printer.captureNeedsHoist(p, s, r, pc)
+	local function store(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		if table.find(writesOf(i), r) then
+			return true
+		end
+		return nil
+	end
+	return flowSearch(p, pc, function(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		local within = false
+		for _, target in i.succ do
+			if target > pc and target < s.m then
+				within = true
+			elseif flowSearch(p, target, store) ~= false then
+				return true
+			end
+		end
+		if not within then return false end
+		return nil
+	end) ~= false
+end
+
 -- CY: a folded initializer can leave a captured register without a printed local.
 -- A later write through the same cell need not have any ordinary def-use edge
 -- across the construct, so hoistInfo alone cannot keep the closure and write together.
@@ -2217,21 +2247,11 @@ function Printer.captureHoists(s, fctx)
 			end
 		end
 		for _, r in refCapsOf(i) or EMPTY_LIST do
-			-- A repeat body's exit can lead directly to CLOSEUPVALS. Only
-			-- share the cell if an outside write can actually reach it.
-			if first[r] and flowSearch(p, i.pc, function(j)
-				if j.op == OP.CLOSEUPVALS and j.a <= r then
-					return false
-				end
-				if (j.pc < s.s or j.pc >= s.m) and table.find(writesOf(j), r) then
-					return true
-				end
-				return nil
-			end) then
+			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
 				if hoist == s.hoist then
 					hoist = table.clone(s.hoist or EMPTY_LIST)
 				end
-				table.insert(hoist, { r = r, pc = first[r] })
+				table.insert(hoist, { r = r, pc = first[r] or i.pc })
 				first[r] = nil
 			end
 		end
@@ -3122,7 +3142,7 @@ local function carriesOut(fctx, var, r)
 	for k = #frames - 1, 1, -1 do
 		local f = frames[k]
 		local st = f.stmts[f.index]
-		for _, h in (st and st.hoist) or EMPTY_LIST do
+		for _, h in (st and Printer.captureHoists(st, fctx)) or EMPTY_LIST do
 			if h.r == r then
 				return true
 			end

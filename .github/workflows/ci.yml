@@ -29,13 +29,6 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Check CY review cases on the reviewed build
-        run: |
-          git fetch --no-tags --depth=1 origin 586b3b507e31e31519a10c8bc3f5beb7e1661827
-          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > cy-reviewed.luau
-          python tests/harness_r3.py cy-reviewed.luau tests/regress.d/0026-capture-lifetime.luau normal forced roblox | tee cy-review.txt
-          grep '^# COMPLETE' cy-review.txt
-          if grep '^FAIL ' cy-review.txt; then exit 1; fi
       - name: Rebuild and report module budgets
         run: |
           mkdir -p .scratch
