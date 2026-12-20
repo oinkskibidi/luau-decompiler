@@ -3,6 +3,7 @@ Behaviour is checked as well (harness_r3.check, normal mode), so every style cas
 Directives (comment lines anywhere in a case, plain substrings, matched against the normal-mode output):
   --@ present: TEXT        output must contain TEXT
   --@ absent: TEXT         output must not contain TEXT
+  --@ modes: normal roblox  leading comments only; --@ opts: as in harness_r3
   --@ configs: O2g0 O1g2   only check these configs (default: all 9)
 Directive lines are stripped from the expected-text side only; the program itself is compiled unchanged.
 --show NAME prints the decompiled output of that case for every checked config."""
@@ -19,12 +20,16 @@ d = H.Decompiler(build)
 tally = {}
 print(f"# style_r1 build={build} tests={path}", flush=True)
 for name, src in H.load_cases(path):
+    allowed, opts = H.case_directives(src)
+    if "normal" not in allowed:
+        tally["skipped"] = tally.get("skipped", 0) + 1
+        continue
     present = re.findall(r"^\s*--@ present: (.*?)\s*$", src, flags=re.M)
     absent = re.findall(r"^\s*--@ absent: (.*?)\s*$", src, flags=re.M)
     m = re.search(r"^\s*--@ configs: (.*?)\s*$", src, flags=re.M)
     cfgs = cfg_override or ([tuple(int(x) for x in re.findall(r"\d", c)) for c in m.group(1).split()] if m else H.CONFIGS)
     for O, g in cfgs:
-        st, det, text = H.check(d, src, O, g)
+        st, det, text = H.check(d, src, O, g, opts=opts)
         if show and show in name:
             print(f"----- {name} O{O}g{g} ({st})\n{text}")
         problems = []
