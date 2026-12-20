@@ -2,7 +2,7 @@
 edit -> test -> fix loop (the full gate is slow; run a cheap tier while iterating and escalate only when it passes).
 
 TIER (name or number):
-  0 smoke  regress.luau, normal+forced, 2 configs (O2g2,O0g0)                                  ~5-10 s  (after every edit)
+  0 smoke  all regressions, normal+forced, 2 configs (O2g2,O0g0)                               ~5-10 s  (after every edit)
   1 quick  full suite all.luau normal+forced+roblox (9 configs) + fuzz_r1 x60 normal           ~40-60 s (while iterating)
            with --ref: equiv over 3 configs (O0g0,O1g1,O2g2) + fuzz 60
   2 merge  suite x3 + style + stress + fuzz_r1 x200 x3 + fuzz_r2 x150 x3 + fbcount + 1 robust   ~2-4 min (before a merge)
@@ -16,6 +16,8 @@ TIER (name or number):
 Exit code 0 only if every part passed. --jobs N is the MAXIMUM number of parts at once; the actual number follows
 a system resource check (resources_r1.py) repeated during the run. Raw logs: tier_<tag>/<part>.txt ; one-line-per-part summary to stdout."""
 import sys, os, re, time, subprocess, hashlib, random, concurrent.futures as cf
+from pathlib import Path
+from suite_files import suite_text
 
 args = sys.argv[1:]
 def opt(name, default=None):
@@ -37,20 +39,19 @@ if ref:
     ref = os.path.abspath(ref)
 tag = tag or (os.path.basename(build).replace("LuauDecompiler_", "").replace(".luau", "") + f"_t{tier}")
 
-# all.luau is rebuilt from its parts so a just-edited regress.luau is always included
-# atomic (temp file + os.replace): several agents may run tier/gate concurrently and read all.luau meanwhile
-# --frozen DIR: use DIR's snapshot of the suite instead (DIR/all.luau is built from DIR's parts) -- for an agent whose
-# build is on an older base that predates newly added regression tests
-SRC = os.path.abspath(frozen) if frozen else here
-SUITE, REGRESS, STYLE = (os.path.join(SRC, f) for f in ("all.luau", "regress.luau", "style.luau"))
-_tmp = os.path.join(SRC, f"all.luau.tmp{os.getpid()}")
-with open(_tmp, "w") as out:
-    for f in ("hand_r1.luau", "hand_r2.luau", "regress.luau"):
-        out.write(open(os.path.join(SRC, f)).read())
-os.replace(_tmp, SUITE)
-
 if tier == 3:
-    os.execv(py, [py, "gate_r1.py", build, tag] + (["--speed", ref] if ref else []))
+    os.execv(py, [py, "gate_r1.py", build, tag] + (["--speed", ref] if ref else [])
+             + (["--frozen", frozen] if frozen else []))
+
+SRC = Path(frozen).resolve() if frozen else Path(here)
+STYLE = str(SRC / "style.luau")
+# Keep smoke and frozen outputs separate from the shared live suite.
+output = Path(f"tier_{tag}") if tier == 0 or frozen else SRC
+output.mkdir(exist_ok=True)
+SUITE = str(output / ("regress.luau" if tier == 0 else "all.luau"))
+_tmp = Path(f"{SUITE}.tmp{os.getpid()}")
+_tmp.write_text(suite_text(SRC, regress_only=tier == 0))
+_tmp.replace(SUITE)
 
 # -- parts: (name, argv, kind). kind drives how the output is judged. --------------------------------------------
 parts = []
@@ -69,7 +70,7 @@ def equiv(shards, extra):
         parts.append((f"equiv_{k}", [py, "equiv_r2.py", ref, build, SUITE, *extra, "--shard", f"{k}/{shards}"], "equiv"))
 
 if tier == 0:
-    parts.append(("regress", [py, "harness_r3.py", build, REGRESS, "normal", "forced",
+    parts.append(("regress", [py, "harness_r3.py", build, SUITE, "normal", "forced",
                               "--configs", "2,2;0,0"], "harness"))
 elif tier == 1:
     suite(3, 2)

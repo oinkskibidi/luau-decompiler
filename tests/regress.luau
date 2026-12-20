@@ -83538,9 +83538,15 @@ for m = 0, 7 do
 	print(m, n, table.concat(trace, ":"))
 end
 
---== DV_conditional_suffix
--- Value-region discovery used to rescan the same statement call for every
--- earlier condition. A blocker inside the if must not reject a value before it.
-local a, b, c = tonumber("1"), tonumber("2"), tonumber("3")
-local x = a and b and c
-if a and b and c then print(x) else print(false) end
+--== DO_valid_function_identifiers
+-- Collapsing underscores or truncating at 40 made named definitions anonymous.
+-- Compare with an ordinary local function: g0 and pre-DJ dispatch omit all names.
+local function control() return 1 end
+local function my__helper() return 2 end
+local function __private() return 3 end
+local function aVeryLongLocalFunctionNameBeyondFortyChars_x() return 4 end
+local t = {control, my__helper, __private, aVeryLongLocalFunctionNameBeyondFortyChars_x}
+local named = debug.info(t[1], "n") == "control"
+for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
+	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
+end
