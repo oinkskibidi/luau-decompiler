@@ -555,6 +555,46 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 		i.defUses = #writes > 0 and {} or NO_REGS
 		i.useDefs = #reads > 0 and {} or NO_REGS
 	end
+	-- The lazy mode's web keys pack (pc, r) and require pc + 2 < 1048576 for every instruction.
+	local budget = (lazyOk and nIns >= 256 and insns[nIns].pc + 2 < 1048576) and 8 * nIns + 4096 or math.huge
+	-- On a single fall-through path each read sees just the last write (or a parameter).
+	-- Check the actual edges: collapsed regions can leave gaps between live instructions.
+	if nIns > 0 and insns[1].pc == 0 and #insns[nIns].succ == 0 then
+		local linear = true
+		local reads = #insns[nIns].reads
+		for n = 1, nIns - 1 do
+			local i = insns[n]
+			if #i.succ ~= 1 or i.succ[1] ~= insns[n + 1].pc then
+				linear = false
+				break
+			end
+			reads += #i.reads
+		end
+		-- Total operands bound the number of uses. Leave potentially lazy runs to the graph path.
+		if linear and reads <= budget then
+			local last = {}
+			for _, i in insns do
+				for _, r in i.reads do
+					if not i.useDefs[r] then -- repeated operands count as one use per instruction
+						local def = last[r]
+						if def then
+							i.useDefs[r] = { def.pc }
+							table.insert(def.defUses[r], i.pc)
+						elseif r >= 0 and r < p.numparams then
+							i.useDefs[r] = { -1 }
+						end
+					end
+				end
+				for _, r in i.writes do
+					last[r] = i
+					i.defUses[r] = {}
+				end
+			end
+			p.duLazy = nil
+			p.insns = insns
+			return
+		end
+	end
 	-- Block-level version of the per-instruction search (finds exactly the same set of uses; callers only
 	-- depend on the set, not the order). Blocks are straight-line runs, entered only at their first instruction.
 	local leaders = knownLeaders or computeLeaders(p)
@@ -821,10 +861,6 @@ local function computeDefUse(p, knownLeaders, lazyOk)
 	-- of 8 per instruction + 4096 (functions of >= 256 instructions; one local updated conditionally N times has N^2/2
 	-- uses) and with the guard holding, its partial lists are dropped and the lazy mode takes over.
 	local lazy = false
-	-- v16k perf_c1 (CB r18ec3; rev_perf_c1 R7): the lazy mode's web keys pack (pc, r) as r * 1048576 + pc + 1 and
-	-- -(r * 1048576 + block start + 2): distinct only while every pc + 2 < 1048576 (insns ascend by pc: the last one has
-	-- the largest) -- a longer function keeps the eager mode (the base's lists)
-	local budget = (lazyOk and nIns >= 256 and insns[nIns].pc + 2 < 1048576) and 8 * nIns + 4096 or math.huge
 	local nUses = 0
 	for _, i in insns do
 		local ipc = i.pc

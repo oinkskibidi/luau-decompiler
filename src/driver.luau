@@ -73,7 +73,11 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 		end
 		return n
 	end
+	local hasSetlist = false
 	for _, st in list do
+		if st.setlist or (st.t == "callstmt" and st.call.setlistMulti) then
+			hasSetlist = true
+		end
 		for _, key in { "thenB", "elseB", "body" } do
 			if type(st[key]) == "table" then
 				rejoinCtors(st[key], nextTemp, p)
@@ -101,7 +105,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 				local v1 = x.values and x.values[1]
 				if tg and tg.t == "index" and v1 and v1.t == "closure" and tg.key.t == "k" and DI_CHUNK
 					and DI_CHUNK.protos[v1.proto] and DI_CHUNK.protos[v1.proto].debugname == tg.key.v then
-					if not (tg.obj.t == "reg" and tg.obj.r == R) then
+					-- Only a SETLIST can undo namedAt. Rejoining can remove such stores, never add one.
+					if not hasSetlist or not (tg.obj.t == "reg" and tg.obj.r == R) then
 						break
 					end
 					namedAt = namedAt or #stores + 1
@@ -811,6 +816,14 @@ local function analyzeProto(chunk, p)
 			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries = boundaries
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.earlyExitWanted then
+			local boundaries = retry.boundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = boundaries, true
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then
@@ -1633,7 +1646,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 					end
 				end
 				if loops then
-					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table" } do
+					-- DK2: exact function names may otherwise shadow type / typeof in dispatch loop checks.
+					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table",
+						"type", "typeof" } do
 						printer.globals[n] = true
 					end
 					break

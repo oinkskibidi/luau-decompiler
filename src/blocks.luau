@@ -2,7 +2,8 @@
 -- Blocks + per-block lifting
 ----------------------------------------------------------------------------------------------------
 -- debug locals grouped by register (original order kept within each register)
-local EMPTY_LIST = {}
+local EMPTY_LIST = table.freeze({})
+local EMPTY_LOCVAR_INDEX = table.freeze({ lvs = EMPTY_LIST, orig = EMPTY_LIST, maxEnd = EMPTY_LIST, from = function() return 1 end })
 -- v16k perf: sorted = true returns the sorted index of register r instead: rec.lvs = r's debug locals ordered by
 -- (startpc, position in the original list), rec.orig[n] = that position, rec.maxEnd[n] = the largest endpc of
 -- lvs[1..n], rec.from(x) = the first n with lvs[n].startpc >= x (#lvs + 1 if none). Built once per register and
@@ -26,14 +27,25 @@ local function locvarsOf(p, r, sorted)
 		p.locvarsByReg = by
 	end
 	if sorted then
+		local l = by[r]
+		if not l then
+			return EMPTY_LOCVAR_INDEX
+		end
 		local idx = p.locvarsSorted
 		if not idx or idx.by ~= by then
 			idx = { by = by, regs = {} }
 			p.locvarsSorted = idx
 		end
 		local rec = idx.regs[r]
+		if not rec and #l == 1 then
+			local lv = l[1]
+			rec = { lvs = l, orig = { 1 }, maxEnd = { lv.endpc } }
+			function rec.from(x)
+				return if lv.startpc < x then 2 else 1
+			end
+			idx.regs[r] = rec
+		end
 		if not rec then
-			local l = by[r] or EMPTY_LIST
 			local order = table.create(#l)
 			for n = 1, #l do
 				order[n] = n
@@ -560,7 +572,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 	p.blocks, p.blockAt, p.blockOf = blocks, blockAt, blockOf
 
-	local function inlinable(i, r)
+	local function inlinable(i, r, pending)
 		-- v16j: even a single use inside a collapsed value region must not absorb a closure referenced
 		-- by another function (regress R3B_B1a_deinlined_outer_local_function_not_declared)
 		if p.keepClosureDefs and p.keepClosureDefs[i.pc] == r then
@@ -625,10 +637,25 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 				end
 			end
 			if cp and cp.debugname then
+				-- A NEWTABLE prefix made entirely of named functions needs one separate binding.
+				if p.ctorSkip and p.ctorSkip[ui.pc] then
+					return false
+				end
 				-- v16: `function name()` / `function t.name()`: the only use stores it under its own name
 				local kname = nil
 				if (ui.op == OP.SETGLOBAL or ui.op == OP.SETTABLEKS) and p.k[ui.aux] then
 					kname = p.k[ui.aux].value
+				elseif ui.op == OP.SETTABLE and ui.ctor and ui.c ~= r then
+					-- DK: only a literal record field names the closure. Check this lift's actual pending
+					-- operands (including capture and order-retry refusals), not just the key's definition.
+					local tbl, key = pending[ui.b], pending[ui.c]
+					local kd = ui.useDefs[ui.c]
+					local ki = kd and #kd == 1 and p.code[kd[1]]
+					if tbl and tbl.e.t == "table" and not tbl.ctorBuf and key and ki and key.pc == ki.pc
+						and (ki.op == OP.LOADK or ki.op == OP.LOADKX) and key.e.t == "k" and isIdent(key.e.v)
+						and ui.pc == i.pc + i.size + cp.nups then
+						kname = key.e.v
+					end
 				end
 				if not (kname == cp.debugname and ui.a == r and (ui.op == OP.SETGLOBAL or ui.b ~= r)) then
 					return false -- named local functions stay named locals
@@ -639,9 +666,10 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	end
 
 	-- registers captured by reference: assignments are visible to closures, never inline them
-	local refCaptured = refCapturedSet(p)
+	local refCaptured = p.refCaptured
 	REF_CAPTURED = refCaptured
-	CLOSURE_WRITTEN = next(refCaptured) ~= nil and closureWrittenSet(chunk, p) or nil -- v16k fix_k (AK)
+	local hasRefs = next(refCaptured) ~= nil
+	CLOSURE_WRITTEN = hasRefs and closureWrittenSet(chunk, p) or nil -- v16k fix_k (AK)
 	-- Dispatch reads boxed captures in order. Otherwise defer the closure
 	-- graph walk until an operand actually needs a shared-cell check.
 	Lifter.csLate = nil
@@ -655,11 +683,13 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 	-- by-reference capture ranges as a forward dataflow over tracked registers (see opt_openflow.py)
 	local OP_CAPTURE, OP_CLOSE = OP.CAPTURE, OP.CLOSEUPVALS
 	local capIdx, capRegs = {}, {}
-	for i in eachInsn(p) do
-		for _, r in refCapsOf(i) or EMPTY_LIST do
-			if not capIdx[r] then
-				table.insert(capRegs, r)
-				capIdx[r] = #capRegs - 1
+	if hasRefs then
+		for i in eachInsn(p) do
+			for _, r in refCapsOf(i) or EMPTY_LIST do
+				if not capIdx[r] then
+					table.insert(capRegs, r)
+					capIdx[r] = #capRegs - 1
+				end
 			end
 		end
 	end
@@ -879,7 +909,7 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if captureOpenAt(r, i.pc) or (anyNoInline and noInline[i.pc .. ":" .. r]) then
 				return false
 			end
-			return inlinable(i, r)
+			return inlinable(i, r, L.pending)
 		end
 		-- v16k read2: preserve a complete constructor on the first order retry (N). It has no
 		-- allocation-time seq: only its children point to it. Internal violations still retry a
