@@ -3140,7 +3140,10 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
 	-- `cap` captured by the first closure, then that closure moved into the same register; regress RAP1)
-	if values and MENTIONS_REG and MENTIONS_REG(values, r) and not capturesByValue(values, r) then
+	-- Lifting records every by-value register capture, including closures inside value regions.
+	-- A discarded lift can only leave an extra candidate for the exact expression check.
+	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
+	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
 		return false
 	end
 	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
@@ -3155,7 +3158,7 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- re-decompiled: gen_r5d's forced -> normal round trip)
 	-- v16k fix_scopes D2b: second result -- the new local is declared in a block nested in var's scope (var stays
 	-- alive after that block, review R6); also for the capture-by-value return (port)
-	if values and capturesByValue(values, r) then
+	if captured then
 		return w ~= nil and w ~= var.web, nested
 	end
 	return w ~= nil and w ~= var.web and p.websSequential(var.web, w), nested
@@ -4296,6 +4299,20 @@ do
 		local vars, sites = self.fixfVars, self.fixfSites
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+		end
+		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
+		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
+		-- markers through layout, but skip type propagation when every site is inert.
+		local needsTypes = false
+		for _, s in sites do
+			if type(s.tree.r) ~= "string" or s.knan then
+				needsTypes = true
+				break
+			end
+		end
+		if not needsTypes then
+			body = string.gsub(body, "\1%d+\2", "")
+			return (string.gsub(body, "[\3\5]%d+\4", ""))
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
