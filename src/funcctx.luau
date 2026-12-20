@@ -87,7 +87,7 @@ function FuncCtx:uniqueName(base, numbered)
 		end
 		base = "unused"
 	end
-	base = sanitize(base) or "v"
+	base = sanitize(base, true) or "v"
 	if not numbered and not self:isTaken(base) then
 		return base
 	end
@@ -312,7 +312,7 @@ function FuncCtx:freshDebugLocal(r, pc, var)
 				if lv.startpc ~= at then
 					break
 				end
-				local nm = sanitize(lv.name)
+				local nm = sanitize(lv.name, true)
 				if nm then
 					starts = true
 					if string.sub(var.name, 1, #nm) == nm then
@@ -366,7 +366,7 @@ function FuncCtx:debugName(r, pc, maxPc)
 	if best and maxPc and best.startpc > maxPc then
 		best = nil
 	end
-	return best and sanitize(best.name)
+	return best and sanitize(best.name, true)
 end
 
 -- v16j: debug-info name for the local that the value written to r at pc initializes. debugName (the earliest debug
@@ -391,7 +391,7 @@ function FuncCtx:initDebugName(r, pc, inclusive)
 	if uses then
 		for _, u in uses do
 			if u >= best.startpc and u < best.endpc then
-				return sanitize(best.name)
+				return sanitize(best.name, true)
 			end
 		end
 	end
@@ -411,7 +411,7 @@ function FuncCtx:initDebugName(r, pc, inclusive)
 			q += 1
 		end
 	end
-	return sanitize(best.name)
+	return sanitize(best.name, true)
 end
 
 -- v16k read1: does the write to r at pc initialize a debug local named `_` that nothing reads, captures or assigns
