@@ -1,13 +1,15 @@
 """Small hosted checks for the manual workflow helpers."""
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
 import fuzz_r4
+import fuzz_r5
 import harness_r3 as H
 from hunt_r1 import collect, partition
-from reduce_ci import oracle, reduce_case, source_for
+from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
 
@@ -50,6 +52,19 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
+
+        for base, candidate, reasons in (
+            ((300, 612, 1272), (204, 486, 1110), []),
+            ((300, 600, 1200), (200, 500, 1130), []),
+            ((300, 600, 1200), (200, 500, 1131), ["bytes-slope"]),
+            ((10000, 20000, 40000), (100, 400, 1600), ["bytes-slope", "bytes"]),
+            ((1000, 2000, 4000), (1000, 2600, 6760), ["bytes-slope", "bytes"]),
+            ((100, 100, 100), (50, 60, 80), ["bytes-slope"]),
+            ((120, 110, 100), (100, 110, 120), ["bytes-slope"]),
+        ):
+            with self.subTest(base=base, candidate=candidate):
+                self.assertEqual(check((1, 2, 4), candidate, base_sizes=base),
+                                 ("FAIL" if reasons else "PASS", reasons))
 
     def test_scaling_backward_children(self):
         for config in ((2, 0), (1, 2)):
@@ -95,6 +110,19 @@ class WorkflowTools(unittest.TestCase):
                     self.assertFalse(trace.startswith("\n=>"), trace)
         print(f"fuzz_r4 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
 
+    def test_r5_reference(self):
+        seeds = range(5 * len(fuzz_r5.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r5", seed)
+            self.assertEqual(src, fuzz_r5.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+        print(f"fuzz_r5 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs")
+
     def test_r4_detects_wrong_addition(self):
         build = Path("builds/LuauDecompiler_v17_wip.luau")
         changed = Path(".scratch/r4-wrong-addition.luau")
@@ -130,6 +158,19 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(collect(directory, "fuzz_r1", groups, known), (["fuzz_r1 [normal] 5004 O2g0 timeout"], []))
         (directory / "hunt-1.txt").unlink()
         self.assertTrue(collect(directory, "fuzz_r1", groups, known)[1])
+
+    def test_reduce_inputs(self):
+        self.assertIsNone(optional_seed(""))
+        self.assertEqual(optional_seed("0"), 0)
+        for seed in ("-1", "1_000", " 2"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                optional_seed(seed)
+        self.assertEqual(repo_file("tests/hand_r1.luau"), Path("tests/hand_r1.luau").resolve())
+        for path in ("tests", "../outside.luau", str(Path("tests/hand_r1.luau").resolve())):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                repo_file(path)
+        with self.assertRaises(ValueError):
+            source_for("tests/hand_r1.luau", "basic_arith", "fuzz_r1", 0)
 
     def test_reduce_reproduces_requested_kind(self):
         build = Path(".scratch/mutant.luau")

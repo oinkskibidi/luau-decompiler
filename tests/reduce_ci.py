@@ -8,13 +8,29 @@ import harness_r3 as H
 from hunt_r1 import GENERATORS
 
 
+def repo_file(value):
+    path = Path(value)
+    root = Path(__file__).resolve().parents[1]
+    if path.is_absolute() or not (root / path).resolve().is_relative_to(root) or not (root / path).is_file():
+        raise argparse.ArgumentTypeError("expected an existing repository-relative file")
+    return root / path
+
+
+def optional_seed(value):
+    if not value:
+        return None
+    if not value.isascii() or not value.isdecimal():
+        raise argparse.ArgumentTypeError("expected a nonnegative decimal seed")
+    return int(value)
+
+
 def source_for(case_file, case_name, generator, seed):
     if case_file and case_name and not generator and seed is None:
         cases = [src for name, src in H.load_cases(case_file) if name == case_name]
         if len(cases) != 1:
             raise ValueError(f"Expected exactly one case named {case_name!r}, found {len(cases)}")
         return cases[0]
-    if generator and seed is not None and not case_file and not case_name:
+    if generator in GENERATORS and seed is not None and not case_file and not case_name:
         return importlib.import_module(generator).gen(seed)
     raise ValueError("Provide either case_file and case_name, or generator and seed")
 
@@ -76,18 +92,22 @@ def reduce_case(source, status, kind):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", type=Path, required=True)
-    parser.add_argument("--case-file", default="")
+    parser.add_argument("--build", type=repo_file, required=True)
+    parser.add_argument("--case-file", type=lambda value: repo_file(value) if value else None)
     parser.add_argument("--case-name", default="")
     parser.add_argument("--generator", choices=("", *GENERATORS), default="")
-    parser.add_argument("--seed", default="")
+    parser.add_argument("--seed", type=optional_seed)
     parser.add_argument("--config", type=str.lower, choices=[f"o{o}g{g}" for o, g in H.CONFIGS], required=True)
     parser.add_argument("--mode", choices=("normal", "forced", "roblox"), required=True)
     parser.add_argument("--kind", choices=("mismatch", "decomp_error", "recompile", "timeout",
                                            "harness", "roblox_diff", "fbcount"), required=True)
     args = parser.parse_args()
-    seed = int(args.seed) if args.seed else None
-    src = source_for(args.case_file, args.case_name, args.generator, seed)
+    if args.kind == "roblox_diff" and args.mode != "roblox":
+        parser.error("roblox_diff requires roblox mode")
+    try:
+        src = source_for(args.case_file, args.case_name, args.generator, args.seed)
+    except ValueError as error:
+        parser.error(str(error))
     status = oracle(args.build, args.config, args.mode, args.kind)
     reduced = reduce_case(src, status, args.kind)
     Path("reduced.luau").write_text(reduced)

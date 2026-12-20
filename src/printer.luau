@@ -216,7 +216,7 @@ end
 -- actual printed peak. Retry only constructor rewrites whose temporaries are active above 200 (R2).
 function Printer:checkCtorLocals(fctx)
 	local p = fctx.p
-	if not p.ctorTempOwners or not next(p.ctorTempOwners) then
+	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable) then
 		return
 	end
 	local roots = {}
@@ -260,6 +260,13 @@ function Printer:checkCtorLocals(fctx)
 				end
 			end
 		end
+	end
+	-- Only reconsider table splits if the chosen wraps still exceed the local limit.
+	if peak > 200 and fctx.splitTable then
+		local skip = self.chunk.ctorSkip
+		skip[p.id] = skip[p.id] or {}
+		skip[p.id].reuseTables = true
+		self.retryCtor = true
 	end
 	p.printedLocalPeak = math.max(p.printedLocalPeak or 0, peak)
 end
@@ -341,6 +348,27 @@ function Printer.scalarCtorKey(k)
 		or (k.kind == "number" and k.v == k.v))
 end
 
+-- An explicit [1] is hashed at O0. A single positional field reserves the
+-- input's array slot at every level. SETLIST can run after the other stores
+-- only when none of them could overwrite that slot.
+function Printer.singleArrayField(e)
+	local index
+	for n, it in e.items do
+		if it.positional or it.k.t ~= "k" then
+			return nil
+		elseif it.k.kind ~= "string" then
+			if index or it.k.v ~= 1 or it.v.multret then
+				return nil
+			end
+			index = n
+		end
+	end
+	if index and encodedHashSize(#e.items - 1) == e.ntB then
+		return index
+	end
+	return nil
+end
+
 -- v16k read2: a split prefix may reserve its first following store's key only before any
 -- observable use. Stay within the straight-line block and exclude shared by-reference locals (R5).
 function Printer:seedConstructors(stmts, p)
@@ -380,7 +408,7 @@ function Printer:seedConstructors(stmts, p)
 	end
 end
 
-function Printer:expr(e, fctx, ctxPrec)
+function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
 	if t == "k" then
@@ -539,7 +567,11 @@ function Printer:expr(e, fctx, ctxPrec)
 			self.errors += 1
 			return obj .. "[" .. fmtString(e.method) .. "](--[[self]] " .. self:exprList(e.args, fctx) .. ")"
 		end
-		return self:prefix(e.fn, fctx) .. "(" .. self:exprList(e.args, fctx) .. ")"
+		local fn = self:prefix(e.fn, fctx)
+		if e.fastcall then
+			fn = self:runtimeBuiltin(e, fn, fctx)
+		end
+		return fn .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "vararg" then
 		return "..."
 	elseif t == "helper" then
@@ -563,11 +595,20 @@ function Printer:expr(e, fctx, ctxPrec)
 		end
 		local prec = PREC[op]
 		local ls, rs
+		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
-			ls = self:expr(l, fctx, prec)
+			-- fixfFold stops at an empty left fold. Share that fact only up this left spine,
+			-- across plain register/upvalue reads that cannot change bindings while printing the right side.
+			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*")
+				and (r.t == "upval" or (r.t == "reg" and not r.cqConst)) then
+				foldChain = foldChain or {}
+				ls = self:expr(l, fctx, prec, foldChain)
+			else
+				ls = self:expr(l, fctx, prec)
+			end
 			-- v16h: `and` / `or` are associative (same value, same evaluation order): print `a and (b and c)` as
 			-- `a and b and c`, the way the source most likely wrote it
 			rs = self:expr(r, fctx, ((op == "and" or op == "or") and r.t == "bin" and r.op == op) and prec or prec + 1)
@@ -582,7 +623,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		-- `(k :: any)` (markers until then)
 		-- review R6: cfold = the condition under which l folds into a number (or a constant of unknown kind)
 		local fixf = Printer.fixf
-		local cfold = (op == "+" or op == "*") and fixf.number(fixf.fold(l, fctx))
+		local cfold
+		if checkFold and not (foldChain and foldChain.empty) then
+			local folds = fixf.fold(l, fctx)
+			if foldChain and next(folds) == nil then
+				foldChain.empty = true
+			end
+			cfold = fixf.number(folds)
+		end
 		if cfold then
 			local lt = fixf.tree(l, fctx)
 			local rt = lt and fixf.tree(r, fctx)
@@ -789,6 +837,7 @@ function Printer:expr(e, fctx, ctxPrec)
 		local keepNewTable = e.ntB and e.ntB > 0 and e.ntAux == 0
 			and (recordsOnly or (not self.chunk.btTargetOnly and predictsArray
 				and indexCount > 0 and (indexedStore or laterStore or self.chunk.buOff)))
+		local arrayField = intKeys and e.ntAux == 1 and e.ntB > 0 and Printer.singleArrayField(e)
 		local seedKey = seedAt and items[seedAt].k or e.seedKey
 		-- v16k read2: without a real prefix store or a proven unobserved first-store seed,
 		-- retain the predecessor's empty-literal layout. Reads, captures, branches and
@@ -919,7 +968,7 @@ function Printer:expr(e, fctx, ctxPrec)
 				reserveKey()
 			end
 			local vs = self:expr(it.v, fctx, 0)
-			if it.positional then
+			if it.positional or n == arrayField then
 				-- v16k read2 BT port: fixed-result fields override trust; ordinary tails keep WX's boundary.
 				if n == #items and it.fixedResult and (it.v.t == "call" or it.v.t == "vararg"
 					or it.v.t == "iife" or it.v.t == "rawcall") then
@@ -958,6 +1007,11 @@ function Printer:expr(e, fctx, ctxPrec)
 		local visibleLength = #flat
 		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
 			visibleLength -= #marker - 1
+		end
+		if self.runtimeCalls then
+			for marker in string.gmatch(flat, "\14%d+\15") do
+				visibleLength -= #marker - 1
+			end
 		end
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
@@ -1134,6 +1188,10 @@ function Printer:capNames(e, fctx, rename)
 				fctx:noteRef(v.name) -- v16k fix_scopes D1
 				names[n - 1] = v.name
 				vars[n - 1] = v
+				-- Even after a close, an escaping closure can still observe this binding.
+				if v.reusableTable then
+					v.reusableTable = nil
+				end
 				if not c.ref and not v.capturedVal then
 					-- Only a later write on the same path needs a new local. Log new marks, not inherited ones.
 					v.capturedVal = true
@@ -1436,6 +1494,13 @@ function Printer:functionBody(p, fctx)
 		stmts = table.clone(stmts)
 		table.remove(stmts)
 	end
+	-- A lone return has no stores to predict, declarations to wrap or child statement blocks.
+	if #stmts == 1 and stmts[1].t == "return" then
+		local out = {}
+		self:stmt(stmts[1], fctx, out, true)
+		fctx.seq += 1 -- end of the block, as in Printer:block
+		return out[1] .. "\n"
+	end
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
@@ -1612,6 +1677,7 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
+		frame.hoist = s.hoist
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
 		if n <= consumed then
@@ -2654,12 +2720,104 @@ function Printer:nested(stmts, fctx, out, beforePop)
 	fctx.indent -= 1
 end
 
+-- A write needs the same cell after leaving the construct or starting a new
+-- iteration. A forward store in the same iteration alone does not: repeat
+-- bodies can close their own locals just before the back edge.
+function Printer.captureNeedsHoist(p, s, r, pc)
+	-- Only crossing this loop's own header creates a new iteration of its
+	-- body. An inner loop can update a local of the outer body (R012).
+	local header = s.s
+	if s.t == "fornum" or s.t == "forin" then
+		header += 1
+	end
+	local function store(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		if table.find(i.writes, r) then
+			return true
+		end
+		return nil
+	end
+	-- All exits ask about the same cell. Only a completed negative search can reach the next exit.
+	local storeSeen = {}
+	return flowSearch(p, pc, function(i)
+		if i.op == OP.CLOSEUPVALS and i.a <= r then
+			return false
+		end
+		local within = false
+		for _, target in i.succ do
+			if target >= s.s and target < s.m and not (s.body and target == header and target <= i.pc) then
+				within = true
+			elseif not storeSeen[target] and flowSearch(p, target, store, nil, storeSeen) ~= false then
+				return true
+			end
+		end
+		if not within then return false end
+		return nil
+	end) ~= false
+end
+
+-- CY: a folded initializer can leave a captured register without a printed local.
+-- A later write through the same cell need not have any ordinary def-use edge
+-- across the construct, so hoistInfo alone cannot keep the closure and write together.
+function Printer.captureHoists(s, fctx)
+	local p = fctx.p
+	if fctx.dispatch or not p.refCaptured or not next(p.refCaptured)
+		or type(s.s) ~= "number" or type(s.m) ~= "number" then
+		return s.hoist
+	end
+	local first
+	for r in p.refCaptured do
+		if not fctx:activeVar(r) then
+			first = first or {}
+			first[r] = false
+		end
+	end
+	if not first then return s.hoist end
+	for _, h in s.hoist or EMPTY_LIST do
+		first[h.r] = nil
+	end
+	if not next(first) then return s.hoist end
+	local hoist = s.hoist
+	for k = Printer.insnsFrom(p.insns, s.s), #p.insns do
+		local i = p.insns[k]
+		if i.pc >= s.m then break end
+		if i.dead then continue end
+		for _, r in i.writes do
+			if first[r] == false then
+				first[r] = i.pc
+			end
+		end
+		for _, r in refCapsOf(i) or EMPTY_LIST do
+			if first[r] ~= nil and Printer.captureNeedsHoist(p, s, r, i.pc) then
+				if hoist == s.hoist then
+					hoist = table.clone(s.hoist or EMPTY_LIST)
+				end
+				table.insert(hoist, { r = r, pc = first[r] or i.pc })
+				first[r] = nil
+			end
+		end
+	end
+	if hoist ~= s.hoist then
+		table.sort(hoist, function(a, b) return a.r < b.r end)
+	end
+	return hoist
+end
+
 function Printer:hoist(s, fctx, out)
-	if not s.hoist then
+	local hoist = Printer.captureHoists(s, fctx)
+	-- Keep the entry decision while printing this construct. Once the local
+	-- is active, recomputing the list in carriesOut would omit it.
+	local frame = fctx.blockStack and fctx.blockStack[#fctx.blockStack]
+	if frame and frame.stmts[frame.index] == s then
+		frame.hoist = hoist
+	end
+	if not hoist then
 		return
 	end
 	local names = {}
-	for _, h in s.hoist do
+	for _, h in hoist do
 		if not fctx:activeVar(h.r) then
 			-- v16j names: only a debug local that holds the hoisted value (was: any later local of the register)
 			-- v16j fallback: synthetic condition flags have no debug local; retain collision-safe names (regress R047-R053).
@@ -2845,7 +3003,7 @@ end
 -- statements may not start with '(' (ambiguous with the previous line)
 local function guardLine(s)
 	local c = string.sub(s, 1, 1)
-	if c == "(" or c == "`" or c == '"' or c == "{" then
+	if c == "(" or c == "`" or c == '"' or c == "{" or c == "\14" then
 		return "do " .. s .. " end"
 	end
 	return s
@@ -3123,7 +3281,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		-- `elseif` too (`local kind` + `if .. then kind = .. elseif .. then kind = .. else kind = .. end`; style_names
 		-- SN021)
 		local function declaresNothing(st)
-			for _, h in st.hoist or {} do
+			for _, h in Printer.captureHoists(st, fctx) or EMPTY_LIST do
 				if not fctx:activeVar(h.r) then
 					return false
 				end
@@ -3588,8 +3746,7 @@ local function carriesOut(fctx, var, r)
 	end
 	for k = #frames - 1, 1, -1 do
 		local f = frames[k]
-		local st = f.stmts[f.index]
-		for _, h in (st and st.hoist) or EMPTY_LIST do
+		for _, h in f.hoist or EMPTY_LIST do
 			if h.r == r then
 				return true
 			end
@@ -3709,6 +3866,17 @@ function Printer:assign(s, fctx, out)
 		end
 		if var then
 			local other, nested = otherWeb(fctx, var, r, s.pc, s.values)
+			-- Sequential unsized tables before the first capture can share one local.
+			-- Never hoist an empty constructor or merge across a branch or loop.
+			if other and not nested and var.reusableTable and v.t == "table" and #v.items == 0
+				and v.ntB == 0 and v.ntAux == 0 and fctx.p.blockOf[s.pc] == fctx.p.blocks[1]
+				and #fctx.p.blocks[1].preds == 0 then
+				if fctx.p.ctorSkip and fctx.p.ctorSkip.reuseTables then
+					other = false
+				else
+					fctx.splitTable = true
+				end
+			end
 			if other then
 				if not nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides var in its block
 					var.dead = true
@@ -3935,13 +4103,21 @@ function Printer:assign(s, fctx, out)
 			and #predicted.items == 0 and not predicted.dgBare then
 			local p = fctx.p
 			local i = s.pc and p.code[s.pc]
-			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+			-- Stripped O0 cannot distinguish one local from a split declaration.
+			-- Both accept the input's unpredicted size unless a keyed constructor
+			-- elsewhere may follow the target level instead (R19).
+			if (not p.locvars and not self.chunk.dgVariableKey) or optimizedInput(self.chunk)
+				or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
 				str = "(" .. str .. ")"
 			end
 		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
+		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
+			and not fctx.p.locvars and fctx.p.refCaptured[r] then
+			declared.reusableTable = true
+		end
 		noteWeb(fctx, r, s.pc, v)
 		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
 		-- declaration, the local is no compile-time constant the recompiler could fold
@@ -4595,11 +4771,13 @@ do
 	-- e folds). A known value answers exactly; otherwise errs towards "may be": parameters of inlinable functions (any
 	-- argument), arithmetic of unknown values (inf - inf, 0 * inf, 0 / 0, x % 0 ...), math builtins of unknown arguments;
 	-- never: unrolled numeric-for variables (FORNPREP never enters a loop with a NaN start, a NaN step stops it), `#`,
-	-- folded bit32 / string.byte / string.len results (integers), comparisons, `not`
-	local function fixfNaN(e, fctx)
-		local x = fixfExact(e, fctx)
-		if x ~= nil then
-			return x ~= x
+	-- folded bit32 / string.byte / string.len results (integers), comparisons, `not`. known: fixfExact(e) is nil
+	local function fixfNaN(e, fctx, known)
+		if not known then
+			local x = fixfExact(e, fctx)
+			if x ~= nil then
+				return x ~= x
+			end
 		end
 		local t = e.t
 		if t == "reg" or t == "upval" then
@@ -4673,8 +4851,16 @@ do
 			return nil
 		end
 		-- v16k fix-f v3.4 (NaN pairs): the value the local holds as a constant (if known) and whether it may be a NaN
-		return { tree = tree, alias = path, folds = folds, exact = folds and fixfExact(v, fctx),
-			nan = folds and fixfNaN(v, fctx) or false }
+		local exact = folds and fixfExact(v, fctx)
+		local nan = false
+		if folds then
+			if exact == nil then
+				nan = fixfNaN(v, fctx, true)
+			else
+				nan = exact ~= exact
+			end
+		end
+		return { tree = tree, alias = path, folds = folds, exact = exact, nan = nan }
 	end
 	-- v16k fix-f: attach fixfInit's result to the declared local; returns the marker to print after its name
 	function Printer:fixfMark(var, fx)
@@ -4709,12 +4895,123 @@ do
 			var.fixfDirty = true
 		end
 	end
+	-- A FASTCALL survived folding in the input. Inlining or combining assignments can expose
+	-- constant arguments on the second compile, replacing a runtime lookup with a builtin result.
+	-- Grouping just the callee disables builtin recognition without using another local (DD, BV).
+	-- It also moves the lookup before the arguments: only group inert values, never another call,
+	-- a field read, or arithmetic that could invoke a metamethod.
+	function Printer:runtimeBuiltin(e, fn, fctx)
+		-- Only scalar builtins. Vector constants print as constructor calls themselves;
+		-- keep those on the existing vector typing/constructor path (S021_SY03).
+		local kind = FIXF_FOLD[fixfPath(e.fn, fctx)]
+		if not kind or kind == "V" or #e.args == 0 then
+			return fn
+		end
+		local c = FIXF_ALWAYS
+		for _, a in e.args do
+			if a.t == "reg" or a.t == "upval" then
+				local v = fixfVar(a, fctx)
+				-- A parameter alone isn't evidence of a constant in the printed program.
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM then
+					return fn
+				end
+				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
+			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+				return fn
+			end
+		end
+		if c == FIXF_ALWAYS then
+			return "(" .. fn .. ")"
+		end
+		-- A later assignment (including in another closure) rules out constant propagation.
+		local calls = self.runtimeCalls or {}
+		self.runtimeCalls = calls
+		table.insert(calls, c)
+		return "\14" .. #calls .. "\15" .. fn .. "\16"
+	end
+	-- string.gsub(body, pattern, repl) for an anchored pattern ("^...") that can only start at byte a or b: jumps
+	-- between their plain occurrences instead of trying the pattern at every byte of the body (long literals). The
+	-- same matches, replaced in the same left-to-right order; repl is a plain string (no "%" escapes) or a function
+	-- of the captures that returns one
+	local function fixfSub(body, a, b, pattern, repl)
+		local pa = string.find(body, a, 1, true)
+		local pb = b and string.find(body, b, 1, true)
+		if not (pa or pb) then
+			return body
+		end
+		local parts, n, start = {}, 0, 1
+		while pa or pb do
+			local pos = if pa and pb then math.min(pa, pb) else pa or pb
+			local first, last, x, y = string.find(body, pattern, pos)
+			local from = pos + 1
+			if first then
+				parts[n + 1] = string.sub(body, start, first - 1)
+				parts[n + 2] = if type(repl) == "string" then repl else repl(x, y)
+				n += 2
+				start = last + 1
+				from = start
+			end
+			if pa and pa < from then
+				pa = string.find(body, a, from, true)
+			end
+			if pb and pb < from then
+				pb = string.find(body, b, from, true)
+			end
+		end
+		parts[n + 1] = string.sub(body, start)
+		return table.concat(parts)
+	end
 	-- v16k fix-f: after the whole chunk is printed: `: any` / `(k :: any)` where Luau would swap a printed `k + e` /
 	-- `k * e` whose e may be something else than a number at run time (see FIXF_BUILTIN); other markers vanish
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
+		-- An operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
+		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
+		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
+		-- limit; a cycle (impossible for printed initializers) answers "may fold"
+		local function constant(root)
+			local stack = { root }
+			while #stack > 0 do
+				local n = stack[#stack]
+				if n.fixfHv ~= nil then
+					table.remove(stack)
+				else
+					local value, pending
+					if n.w then
+						value = not n.w.fixfWritten
+					else
+						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
+						for _, d in n.all or n.any do
+							local dv = d.fixfHv
+							if dv == nil and (d == n or d.fixfOpen) then
+								dv = true
+							end
+							if dv == nil then
+								pending = pending or d
+							elseif dv ~= value then
+								value, pending = dv, nil
+								break
+							end
+						end
+					end
+					if pending then
+						n.fixfOpen = true
+						table.insert(stack, pending)
+					else
+						n.fixfHv, n.fixfOpen = value, nil
+						table.remove(stack)
+					end
+				end
+			end
+			return root.fixfHv
+		end
+		if self.runtimeCalls then
+			body = fixfSub(body, "\14", nil, "^\14(%d+)\15([^\16]+)\16", function(id, fn)
+				return constant(self.runtimeCalls[tonumber(id)]) and "(" .. fn .. ")" or fn
+			end)
+		end
 		if #sites == 0 then
-			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+			return #vars == 0 and body or fixfSub(body, "\1", nil, "^\1%d+\2", "")
 		end
 		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
 		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
@@ -4727,8 +5024,23 @@ do
 			end
 		end
 		if not needsTypes then
-			body = string.gsub(body, "\1%d+\2", "")
-			return (string.gsub(body, "[\3\5]%d+\4", ""))
+			body = fixfSub(body, "\1", nil, "^\1%d+\2", "")
+			return fixfSub(body, "\3", "\5", "^[\3\5]%d+\4", "")
+		end
+		-- Only a site whose left operand folds is ever cast, and only such a site annotates locals (untype below):
+		-- without one, every marker resolves to nothing. Asks the sites in the order of the first loop below, which
+		-- asks them again: constant() memoizes (fixfHv) and settles cycles in visit order (fixfOpen)
+		local folds = false
+		for _, s in sites do
+			if constant(s.cfold) then
+				folds = true
+				break
+			end
+		end
+		if not folds then
+			body = fixfSub(body, "\1", nil, "^\1%d+\2", "")
+			body = fixfSub(body, "\3", nil, "^\3%d+\4", "")
+			return fixfSub(body, "\5", nil, "^\5%d+\4", "")
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
@@ -4867,46 +5179,6 @@ do
 			v.fixfAny = true
 			return true
 		end
-		-- a left operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
-		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
-		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
-		-- limit; a cycle (impossible for printed initializers) answers "may fold"
-		local function constant(root)
-			local stack = { root }
-			while #stack > 0 do
-				local n = stack[#stack]
-				if n.fixfHv ~= nil then
-					table.remove(stack)
-				else
-					local value, pending
-					if n.w then
-						value = not n.w.fixfWritten
-					else
-						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
-						for _, d in n.all or n.any do
-							local dv = d.fixfHv
-							if dv == nil and (d == n or d.fixfOpen) then
-								dv = true
-							end
-							if dv == nil then
-								pending = pending or d
-							elseif dv ~= value then
-								value, pending = dv, nil
-								break
-							end
-						end
-					end
-					if pending then
-						n.fixfOpen = true
-						table.insert(stack, pending)
-					else
-						n.fixfHv, n.fixfOpen = value, nil
-						table.remove(stack)
-					end
-				end
-			end
-			return root.fixfHv
-		end
 		-- v16k fix-f BY: a site's guard depends on its RIGHT operand e only. Luau constant-folds through a type
 		-- assertion, so a guard never changes whether k folds; a folded k is a compile-time number and an unfolded k is
 		-- never swapped (ADD / MUL keep the printed order) -- k's run-time type cannot matter. Returns Luau's type of
@@ -4932,24 +5204,29 @@ do
 		-- with all annotations: an operand still a number for Luau that may be something else -> cast its constant
 		retype()
 		for _, s in sites do
-			local ty, u = siteType(s)
-			-- v16k fix-f v3.4 (NaN pairs): a left operand that may fold into a NaN keeps the cast even when e is surely a
-			-- number: this VM's NaN + NaN / NaN * NaN returns the FIRST operand's NaN and the swapped ADDK / MULK computes
-			-- `e op k` (with one NaN operand, or none, both orders give the same bits)
-			s.cast = ty == "N" and (u or s.knan) and constant(s.cfold)
+			-- (a left operand that never folds is never cast: no types needed)
+			local cast = false
+			if constant(s.cfold) then
+				local ty, u = siteType(s)
+				-- v16k fix-f v3.4 (NaN pairs): a left operand that may fold into a NaN keeps the cast even when e is surely
+				-- a number: this VM's NaN + NaN / NaN * NaN returns the FIRST operand's NaN and the swapped ADDK / MULK
+				-- computes `e op k` (with one NaN operand, or none, both orders give the same bits)
+				cast = ty == "N" and (u or s.knan)
+			end
+			s.cast = cast
 		end
-		body = string.gsub(body, "\1(%d+)\2", function(id)
+		body = fixfSub(body, "\1", nil, "^\1(%d+)\2", function(id)
 			local v = vars[tonumber(id)]
 			return v and v.fixfAny and ": any" or ""
 		end)
-		body = string.gsub(body, "\3(%d+)\4", function(id)
+		body = fixfSub(body, "\3", nil, "^\3(%d+)\4", function(id)
 			local s = sites[tonumber(id)]
 			return s and s.cast and (s.wrap and "((" or "(") or ""
 		end)
-		return (string.gsub(body, "\5(%d+)\4", function(id)
+		return fixfSub(body, "\5", nil, "^\5(%d+)\4", function(id)
 			local s = sites[tonumber(id)]
 			return s and s.cast and (s.wrap and ") :: any)" or " :: any)") or ""
-		end))
+		end)
 	end
 	-- v16k fix-f: the helpers the printer uses outside this block
 	Printer.fixf = {

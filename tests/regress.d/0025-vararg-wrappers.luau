@@ -59,3 +59,24 @@ end
 print(f(true, 1, nil, nil))
 print(f(false))
 print(cnt, table.concat(LOG, " "))
+
+--== CX_R5_3361_VARARG_CONSTRUCTOR
+-- At O2 the constructor wrapper put ... inside a non-vararg function
+-- (fuzz_r5 seeds 3361, 4000 and 5845). Keep the key calls observable.
+local count, a = 0, "value"
+local function key(k)
+	count += 1
+	return k
+end
+local function make(flag, ...)
+	local t = {
+		[key(5)] = false, [true] = a, [key(5)] = if flag then nil else 9,
+		[key("id")] = select("#", ...), off = count, kind = if flag then 5 else {id = 5},
+	}
+	return t
+end
+local function show(t)
+	print(t[5], t[true], t.id, t.off, type(t.kind), if type(t.kind) == "table" then t.kind.id else t.kind, count)
+end
+show(make(true, 1, nil, 3))
+show(make(false))

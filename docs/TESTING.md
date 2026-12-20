@@ -129,7 +129,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -210,7 +210,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2` or `fuzz_r4`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4` or `fuzz_r5`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -234,6 +234,24 @@ steps, and 195–200 locals with escaping closures. Use `--dump SEED` to
 reproduce the source. The CI helper tests run seeds 0–59 and 500000–500089
 on the reference VM at all nine configs.
 `gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
+
+`fuzz_r5` cycles through nine families (`seed % 9`) aimed at behaviour the
+earlier generators rarely reach. Four observe call frames after O2 inlining
+(`debug.info` levels with `f`, `a`, `n`, `s`, stack depth, traceback line
+counts): small constant-range loops that O2 unrolls around an observer call,
+factories returning closures, recursion inlined one level, and helpers whose
+flag-guarded head folds away. Two observe table layout through `#t` with
+holes, `ipairs`, `next` and `pairs` order: constructors mixing array items,
+holes, explicit integer keys, records, computed keys and multret tails, then
+indexed stores; and empty or metatable-backed tables filled by constant-key
+stores, including `local z, t = 0, {}`. `pairs` order is printed on purpose:
+it is deterministic for a given layout, so a layout change is a mismatch.
+One family replaces builtins through `getfenv`/`setfenv`, calls them on
+constants and inlined results, and updates captured locals after their
+declaration, sometimes beside 150–196 extra locals. Two stress the 200-local
+and 255-register limits with inlined callees, parameter copies and 190–199
+parameters. All seeds use the same cycle; use `--dump SEED` to reproduce one.
+The CI helper tests run seeds 0–44 on the reference VM at all nine configs.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -358,7 +376,14 @@ Each family doubles its size parameter in O2g0 and O1g2. The base determines
 the last size (target 2–4 seconds, stopping before a projected overshoot or
 at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
-The five inline seeds are separate series. Each runner uses a separate VM
+The five inline seeds are separate series. To isolate expression growth,
+use `concat_calls`, `fields`, `methods`, `comparisons`, `interpolation` or
+`nested_tables`. `upvalues` grows the captures of one closure, `selects`
+repeats vararg selection, and `repeat_break`, `elseif_locals` and `returns`
+grow loops with exits, arms with scoped locals and early returns respectively.
+`nested_captures` grows the number of conditional breaks after a loop capture
+and the length of their shared tail together, keeping nesting depth fixed.
+Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
 stops), continue for six more rounds without another warm-up. The first
@@ -373,11 +398,15 @@ ratios for each doubling. JSON includes samples, byte counts and digests.
 `DIFF` reports nonidentical final output, not a correctness verdict.
 CPU p increasing by more than 0.15 with q above 1.05, or q above 1.10
 alone, is a regression. The 1.05 guard limits noise on fast inputs.
-When final output differs, a bytes p increase above 0.15 also fails,
-even on known exceptions. Linear
+When final output differs, a bytes p increase above 0.15 fails if the
+candidate adds more than 1.05 times as many bytes as the base over the
+last doubling (final size minus previous size). An increase in bytes p
+above 0.5 fails for differing output regardless of that increment. This
+avoids flagging constant savings as steeper growth while still catching
+quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #49, #64, #95–#102 and #108). They do not excuse new relative
+#41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. Do not promote with a relative regression.
@@ -427,6 +456,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
 | `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
+| `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

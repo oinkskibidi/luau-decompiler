@@ -10,21 +10,6 @@ fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O1g
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g0 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g1 # RD11 (issue 58)
 fbcount R082_R4A_NEW7b_one_shot_repeat_continue_past_tail_dropped_all_levels O2g2 # RD11 (issue 58)
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g0 # issue 86
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g1 # issue 86
-fbcount R097_CM_V3_normal_state_machine_fallback_after_24_ab14 O2g2 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g0 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g1 # issue 86
-fbcount R104_FGIJ_BAV3_big_else_part O2g2 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g0 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g1 # issue 86
-fbcount R104_R4A_NEW8b_AZ_continue_merge_hidden_via_empty_arm_jump_marks O2g2 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g0 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g1 # issue 86
-fbcount R104_R4A_NEW11_v4l_continueAt_reprints_copied_merge_return_continue_path_falls_into_it O2g2 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g0 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g1 # issue 86
-fbcount R104_R4A_NEW11_R1_seed927_shape O2g2 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g0 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g1 # issue 86
 fbcount R104_FGIJ_BA_r4h_seed38_latent_sched7 O1g2 # issue 86

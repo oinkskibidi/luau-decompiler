@@ -16,7 +16,7 @@ from typing import Callable
 
 import pluau
 import stress_r1 as stress
-from harness_r3 import compile_src
+from harness_r3 import compile_src, load_cases
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bundle.luaubc import Chunk
@@ -51,6 +51,19 @@ def dn(n):
 def dv(n):
     names = [f"g{i}" for i in range(n)]
     return "".join(f"{g} = {i}\n" for i, g in enumerate(names)) + "local x = " + " and ".join(names) + "\nprint(x)"
+
+
+def nested_captures(n):
+    # Keep CY's folded initializer but remove its final store: each break
+    # must exhaust the same tail. Separate guards to avoid one long or-chain.
+    path = Path(__file__).parent / "regress.d/0026-capture-lifetime.luau"
+    [(_, source)] = load_cases(path, "CY_loop_capture_after_folded_initializer")
+    marker = "\nend\nacc = {3, 2, 1}\n"
+    assert source.count(marker) == 1, "Expected one final store in CY_loop_capture_after_folded_initializer"
+    loop, suffix = source.split(marker)
+    guards = "G.n += 1\nif G.stop then break end\n" * n
+    tail = "G.n += 1\n" * n
+    return loop + "\n" + guards + "end\n" + tail + suffix
 
 
 def inline(n, seed=0):
@@ -108,6 +121,17 @@ def table(n, kind):
     return "local x = ...\nreturn {" + ",".join(items) + "}"
 
 
+def upvalues(n):
+    names = [f"x{i}" for i in range(n)]
+    return ("local " + ", ".join(names) + " = ...\nreturn function()\nreturn "
+            + " + ".join(names) + "\nend")
+
+
+def elseif_locals(n):
+    arms = [f"x == {i} then local y = f(x) r = y + y" for i in range(n)]
+    return "local x, f = ...\nlocal r = 0\nif " + "\nelseif ".join(arms) + "\nend\nreturn r"
+
+
 @dataclass(frozen=True)
 class Family:
     source: Callable[[int], str]
@@ -145,6 +169,22 @@ FAMILIES = {
     **{kind: Family(lambda n, k=kind: table(n, k), 256, 65536, 97 if kind == "mixed" else None)
        for kind in ("array", "hash", "mixed")},
     **{f"inline{seed}": Family(lambda n, s=seed: inline(n, s), 16, 128, 64) for seed in range(5)},
+    "concat_calls": Family(lambda n: "local f = ...\nreturn " + " .. ".join(f"f({i})" for i in range(n)), 12, 192),
+    "upvalues": Family(upvalues, 12, 192, 161),
+    "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 12, 192),
+    "methods": Family(lambda n: "local t = ...\nreturn t" + ":next()" * n, 6, 96),
+    "comparisons": Family(lambda n: "local x = ...\nreturn " + " and ".join(
+        f"x ~= {i}" for i in range(n)), 32, 512, 159),
+    "repeat_break": Family(lambda n: "local x, f = ...\n" +
+        "repeat x = f(x) if x < 0 then break end until x == 0\n" * n + "return x", 32, 512),
+    "interpolation": Family(lambda n: "local x = ...\nreturn `" + "a{x}" * n + "`", 12, 192),
+    # Stable takes over 25 seconds at depth 32, before adaptive stopping can react.
+    "nested_tables": Family(lambda n: "local x = ...\nreturn " + "{child=" * n + "x" + "}" * n, 6, 24, 160),
+    "selects": Family(lambda n: "local s = 0\n" + "s += select(1, ...)\n" * n + "return s", 64, 1024),
+    "elseif_locals": Family(elseif_locals, 32, 512),
+    "returns": Family(lambda n: "local x = ...\n" + "".join(
+        f"if x == {i} then return {i} end\n" for i in range(n)) + "return -1", 64, 1024),
+    "nested_captures": Family(nested_captures, 64, 1024),
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
 LIMIT = {"linear": 1.3}
@@ -254,7 +294,10 @@ def verdict(points, index, family, identical=False):
         failures.append("slope")
     if not identical and ratio > 1.10:
         failures.append("time")
-    if not last[index]["equal"] and output - base_output > 0.15:
+    previous = points[-2]["builds"]
+    base_inc, inc = (last[i]["bytes"] - previous[i]["bytes"] for i in (0, index))
+    delta = output - base_output
+    if not last[index]["equal"] and delta > 0.15 and (inc > 1.05 * base_inc or delta > 0.5):
         failures.append("bytes-slope")
     relative = bool(failures)
     if candidate > LIMIT[family.expected]:
