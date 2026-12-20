@@ -42,7 +42,7 @@ jobs:
           from harness_r3 import compile_src
           stable = Path(os.environ['BASE']).read_text()
           path = os.environ['CANDIDATE']
-          before = subprocess.check_output(['git','show','fcd05c3:'+path]).decode()
+          before = subprocess.check_output(['git','show','701984d:'+path]).decode()
           after = Path(path).read_text()
           bc = compile_src(many_closures(512), 2, 0)
           assert bc[0]
