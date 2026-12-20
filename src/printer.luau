@@ -564,8 +564,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			rs = self:expr(r, fctx, prec)
 		else
 			-- fixfFold stops at an empty left fold. Share that fact only up this left spine,
-			-- across plain register reads that cannot change bindings while printing the right side.
-			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*") and r.t == "reg" and not r.cqConst then
+			-- across plain register/upvalue reads that cannot change bindings while printing the right side.
+			if checkFold and l.t == "bin" and (l.op == "+" or l.op == "*")
+				and (r.t == "upval" or (r.t == "reg" and not r.cqConst)) then
 				foldChain = foldChain or {}
 				ls = self:expr(l, fctx, prec, foldChain)
 			else

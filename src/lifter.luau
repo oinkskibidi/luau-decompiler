@@ -586,15 +586,51 @@ end
 -- the original evaluation point, so behaviour is unchanged).
 local MAX_INLINE_DEPTH = 40
 
--- A returned chain of open calls can use its original register window: the loads push
--- operands, then each call consumes the top of the stack and feeds the next call or
--- RETURN directly. Splitting it at depth 40 would also spill every pending global
--- lookup, since each may run an environment getter and must precede the first call.
-function Lifter:checkCallStack(insns)
+-- A left-associated sum starts in R[n-1]. Each ADD consumes the previous result
+-- and one fresh upvalue read, descending to R0. Printing the same tree needs
+-- exactly the original n+1 registers, without moving reads across __add calls.
+local function isUpvalueSum(p, insns)
+	local n = p.maxstack - 1
+	if n <= MAX_INLINE_DEPTH or n > 200 or p.numparams ~= 0 or p.isvararg or p.nups > 200
+		or #insns ~= 2 * n or p.sizecode ~= #insns then
+		return false
+	end
+	local ret = insns[#insns]
+	if ret.pseudo or ret.op ~= OP.RETURN or ret.a ~= 0 or ret.b ~= 2 or ret.c ~= 0 then
+		return false
+	end
+	local function read(i, r)
+		return not i.pseudo and i.op == OP.GETUPVAL and i.a == r and i.b >= 0 and i.b < p.nups and i.c == 0
+	end
+	if not read(insns[1], n - 1) then
+		return false
+	end
+	for k = 2, #insns - 2, 2 do
+		local a = n - 1 - k // 2
+		local add = insns[k + 1]
+		if not read(insns[k], a + 2) or add.pseudo or add.op ~= OP.ADD
+			or add.a ~= a or add.b ~= a + 1 or add.c ~= a + 2 then
+			return false
+		end
+	end
+	return true
+end
+
+function Lifter:checkInlineStack(insns)
 	local p = self.p
 	if p.maxstack <= MAX_INLINE_DEPTH or p.maxstack > 240 or (p.locvars and #p.locvars > 0) then
 		return
 	end
+	if insns[1].op == OP.GETUPVAL then
+		if not self.chunk.csDispatchAll and isUpvalueSum(p, insns) then
+			self.inlineStack = "sum"
+		end
+		return
+	end
+	-- A returned chain of open calls can use its original register window: the loads push
+	-- operands, then each call consumes the top of the stack and feeds the next call or
+	-- RETURN directly. Splitting it at depth 40 would also spill every pending global
+	-- lookup, since each may run an environment getter and must precede the first call.
 	local top, open = p.numparams, false
 	for _, i in insns do
 		if i.pseudo then
@@ -602,7 +638,9 @@ function Lifter:checkCallStack(insns)
 		elseif i.op == OP.PREPVARARGS and i.pc == 0 then
 			continue
 		elseif i.op == OP.RETURN then
-			self.callStack = open and i.b == 0 and i.a == p.numparams and top == i.a + 1 and i.mr == i.a
+			if open and i.b == 0 and i.a == p.numparams and top == i.a + 1 and i.mr == i.a then
+				self.inlineStack = "calls"
+			end
 			return
 		elseif i.op == OP.CALL then
 			if i.c ~= 0 or i.a < p.numparams or i.a >= top
@@ -646,9 +684,9 @@ function Lifter.overInlineDepth(e)
 end
 
 function Lifter:set(i, r, e)
-	-- Until the first non-inlined value, this stack contains no register reads.
-	local callStack = self.callStack
-	if not callStack then
+	-- Until the first non-inlined value, the call stack contains no register reads.
+	local inlineStack = self.inlineStack
+	if inlineStack ~= "calls" then
 		self:clobber(r)
 	end
 	if self.mode == "region" and self.regionSet and self.regionSet(r, e) then
@@ -660,7 +698,7 @@ function Lifter:set(i, r, e)
 	-- opt4: depth bound from the inlined values this instruction consumed; the exact tree walk only runs when
 	-- the bound is already high or the value comes from a collapsed region (arbitrary tree)
 	local depth = (self.consumedDepth or 0) + 1
-	if self.mode == "main" and not callStack and (depth > MAX_INLINE_DEPTH // 2 or i.pseudo) then
+	if self.mode == "main" and not inlineStack and (depth > MAX_INLINE_DEPTH // 2 or i.pseudo) then
 		depth = math.max(depth, exprDepth(e))
 	end
 	-- v16j: the value's summary is computed once (canInline reads it too, and it is also the strict-order
@@ -668,7 +706,7 @@ function Lifter:set(i, r, e)
 	local known = self.known
 	local sum = summarize(e, nil, known)
 	-- v16i: strict-order lifting (fallback, see liftBlock) keeps every value that runs code or reads memory a statement
-	if self:canInline(i, r, e, sum) and (self.mode ~= "main" or depth <= MAX_INLINE_DEPTH or callStack)
+	if self:canInline(i, r, e, sum) and (self.mode ~= "main" or depth <= MAX_INLINE_DEPTH or inlineStack)
 		and not (self.strictOrder and (sum.side or sum.mem)) then
 		self.seq += 1
 		local et = e.t
@@ -677,8 +715,8 @@ function Lifter:set(i, r, e)
 			ctorEnd = et == "table" and i.ctorEnd or nil, depth = depth, exact = et ~= "table" and et ~= "iife" }
 		return
 	end
-	if callStack then
-		self.callStack = nil
+	if inlineStack then
+		self.inlineStack = nil
 	end
 	if e.t == "table" and i.ctorEnd and self.mode == "main" then
 		-- keep the table open until its constructor stores are folded in, then declare it
