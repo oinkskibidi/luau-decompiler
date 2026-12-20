@@ -47172,7 +47172,7 @@ print(1 / a.y, 1 / b.y, a.z, b.z, b.x ~= b.x)
 -- unchanged at the lead's request; k6: same-level 9/18 per mode for the pair (vector O1g0-O2g2, builtin O2g0-O2g2).
 -- VARIANT of a known ledger letter (AV = gen_r5c NEW1), NOT a new root cause -- for fix_f's AV acceptance set
 -- (the ledger's AV note: "verify against Luau's own folding").
--- Found: gen_r5c hand probe /tmp/probes/probes4.luau P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
+-- Found: gen_r5c hand probe P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
 -- Fails: k6 2aaf7690 normal, forced, roblox O2g0-O2g2 (O0/O1 do not fold builtin calls); mismatch.
 -- Luau's O2 builtin folding turns math.log(-1) and math.acos(2) into the POSITIVE NaN 7ff8000000000000; the
 -- decompiler prints the folded constant as `0/0`, which evaluates to the negative NaN fff8000000000000.
@@ -83550,3 +83550,108 @@ local named = debug.info(t[1], "n") == "control"
 for i, name in {"my__helper", "__private", "aVeryLongLocalFunctionNameBeyondFortyChars_x"} do
 	print(debug.info(t[i + 1], "n") == (if named then name else ""), t[i + 1]())
 end
+
+--== DJ_named_local_and_anonymous_control
+-- Dispatch assigned anonymous closures to registers, losing the original
+-- function name at g1/g2. An anonymous initializer must stay anonymous.
+local function hello()
+	return debug.info(1, "n")
+end
+local f = function() return 3 end
+print(debug.info(hello, "n"), hello(), debug.info(f, "n"), f())
+
+--== DJ_recursive_value_capture
+-- The wrapper must name the function it returns, including recursive calls.
+local function fact(n)
+	if n <= 1 then return 1 end
+	return n * fact(n - 1)
+end
+print(debug.info(fact, "n"), fact(5))
+
+--== DJ_reassigned_self
+-- A reference capture must still see a later assignment, not the named local.
+local function step(n)
+	if n == 0 then return 1 end
+	return step(n - 1)
+end
+local saved = step
+print(debug.info(saved, "n"), saved(1))
+step = function() return 2 end
+print(saved(1), debug.info(step, "n"))
+
+--== DJ_capture_parameter_collision
+-- A generated wrapper parameter called cap1 would hide the captured value.
+local function make(k)
+	local function cap1(x)
+		return k + x
+	end
+	return cap1
+end
+local add = make(3)
+print(debug.info(add, "n"), add(4))
+
+--== DK_repeated_constructor_key
+-- O0 uses a register key. Extracting the second function into a renamed local loses its debug name.
+-- A plain local is the control throughout: stripped code and pre-DJ dispatch lack names even for that local.
+local function control() end
+local A = {new = function() return debug.info(1, "n") end}
+local B = {new = function() return debug.info(1, "n") end}
+local unnamed = debug.info(control, "n") == ""
+print(unnamed or debug.info(A.new, "n") == "new", unnamed or debug.info(B.new, "n") == "new")
+print(unnamed or A.new() == "new", unnamed or B.new() == "new")
+
+--== DK_captured_key
+-- A parameter with the field's name must still supply the captured value.
+local function mk(init)
+	return {init = function() return debug.info(1, "n"), init end}
+end
+local o = mk(7)
+print(debug.info(o.init, "n"), o.init())
+
+--== DK_live_key
+-- The outer local is still read after the constructor.
+local function control() end
+local new = 5
+local A = {new = function() return debug.info(1, "n") end}
+print(debug.info(control, "n") == "" or A.new() == "new", new)
+
+--== DK_unrolled_names
+-- Unrolling puts two definitions of f in one scope; the second must keep its name and its own capture.
+local function control() end
+local L = {}
+for i = 1, 2 do
+	local function f() return i end
+	L[i] = f
+end
+print(debug.info(control, "n") == "" or debug.info(L[2], "n") == "f", L[1](), L[2]())
+
+--== DK_factory_names
+-- Two inlined copies of a factory can reuse the same register for get.
+local function control() end
+local function make(k)
+	local function get() return k end
+	return get
+end
+local a, b = make(1), make(2)
+print(debug.info(control, "n") == "" or debug.info(b, "n") == "get", a(), b())
+
+--== DK_sibling_names
+-- Flattened sibling blocks must not turn the later cb into an anonymous function.
+local function control() end
+do
+	local function cb() return 1 end
+	A = cb
+end
+do
+	local function cb() return 2 end
+	B = cb
+end
+print(debug.info(control, "n") == "" or debug.info(B, "n") == "cb", A(), B())
+
+--== DK_contextual_names
+-- Contextual keywords are valid function names, not a reason to add a numeric suffix.
+local function control() end
+local function export(x) return x + 1 end
+local function typeof(x) return x + 2 end
+local t = {export, typeof}
+print(debug.info(control, "n") == "" or (debug.info(t[1], "n") == "export" and debug.info(t[2], "n") == "typeof"), t[1](1), t[2](1))

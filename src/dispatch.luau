@@ -157,7 +157,37 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
+	-- DJ: check shadowing inside the closure, including the root of a box or packed field.
+	-- The wrapper gives captured registers in valRegs fresh names below.
+	local proto = self.chunk.protos[e.proto]
+	local djName = proto and proto.lines and proto.debugname
+	if djName then
+		local roots = {}
+		for n, c in e.caps do
+			local name
+			if c.kind ~= "reg" then
+				name = fctx.upNames[c.i]
+			elseif not seen[c.r] then
+				local v = fctx:lookup(c.r)
+				name = v and v.name
+			end
+			roots[n] = name and string.match(name, "^[^.]+")
+		end
+		if djName == "_" or not FuncCtx.new(self, proto, fctx, roots):canShadow(djName, true) then
+			djName = nil
+		end
+	end
 	if #valRegs == 0 then
+		-- Limit the extra local to this assignment and leave its target accessible.
+		local djTarget = djName and header and string.match(header, "^([A-Za-z_][A-Za-z0-9_%.]*) = function$")
+		if djTarget and string.match(djTarget, "^[A-Za-z_][A-Za-z0-9_]*") ~= djName and fctx.dispatchLocals
+			and fctx.dispatchLocals + 1 <= 200 then
+			local ind = string.rep("\t", fctx.indent)
+			fctx.indent += 1
+			local inner = baseClosure(self, e, fctx, "local function " .. djName, selfMethod)
+			fctx.indent -= 1
+			return "do\n" .. ind .. "\t" .. inner .. "\n" .. ind .. "\t" .. djTarget .. " = " .. djName .. "\n" .. ind .. "end"
+		end
 		return baseClosure(self, e, fctx, header, selfMethod)
 	end
 	if header and string.find(header, ":", 1, true) then
@@ -184,6 +214,11 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 	local selfName = nil
 	fctx:pushScope(true) -- v16k read2: these are wrapper parameters, not caller locals (R2).
 	fctx.indent += 1
+	if djName then
+		-- Reserve the name before allocating capN, capboxN or the packed record.
+		fctx.counts[djName] = (fctx.counts[djName] or 0) + 1
+		table.insert(fctx.scopes[#fctx.scopes].names, djName)
+	end
 	local capRecord = nil
 	if packed then
 		capRecord = fctx:uniqueName("_caps")
@@ -194,7 +229,7 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 		-- v16k fix_k (AP): only a closure made in r refers to itself through r; one made elsewhere and moved into r
 		-- (MOVE coalescing) captured r's previous value
 		if r == targetReg and not boxed[r] and (e.dest == nil or e.dest == r) then
-			selfName = fctx:uniqueName("self_fn")
+			selfName = djName or fctx:uniqueName("self_fn")
 			fctx:declare(r, selfName)
 		else
 			local outer = nil
@@ -226,12 +261,14 @@ function Printer:closure(e, fctx, header, selfMethod, rename)
 			end
 		end
 	end
-	local inner = baseClosure(self, e, fctx, nil, selfMethod)
+	local inner = baseClosure(self, e, fctx, djName and ("local function " .. djName) or nil, selfMethod)
 	fctx.indent -= 1
 	fctx:popScope()
 	local ind = string.rep("\t", fctx.indent)
 	local body
-	if selfName then
+	if djName then
+		body = ind .. "\t" .. inner .. "\n" .. ind .. "\treturn " .. djName
+	elseif selfName then
 		body = ind .. "\tlocal " .. selfName .. "\n" .. ind .. "\t" .. selfName .. " = " .. inner .. "\n" .. ind .. "\treturn " .. selfName
 	else
 		body = ind .. "\treturn " .. inner

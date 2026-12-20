@@ -73,7 +73,11 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 		end
 		return n
 	end
+	local hasSetlist = false
 	for _, st in list do
+		if st.setlist or (st.t == "callstmt" and st.call.setlistMulti) then
+			hasSetlist = true
+		end
 		for _, key in { "thenB", "elseB", "body" } do
 			if type(st[key]) == "table" then
 				rejoinCtors(st[key], nextTemp, p)
@@ -101,7 +105,8 @@ local rejoinItemTempsShared local function rejoinCtors(list, nextTemp, p) -- v16
 				local v1 = x.values and x.values[1]
 				if tg and tg.t == "index" and v1 and v1.t == "closure" and tg.key.t == "k" and DI_CHUNK
 					and DI_CHUNK.protos[v1.proto] and DI_CHUNK.protos[v1.proto].debugname == tg.key.v then
-					if not (tg.obj.t == "reg" and tg.obj.r == R) then
+					-- Only a SETLIST can undo namedAt. Rejoining can remove such stores, never add one.
+					if not hasSetlist or not (tg.obj.t == "reg" and tg.obj.r == R) then
 						break
 					end
 					namedAt = namedAt or #stores + 1
@@ -379,6 +384,8 @@ local function joinMultiAssign(list, p)
 			and not x.setlist and x.targets[1].r < 1000 and x.pc
 			-- v16j: retained functions must remain standalone declarations (regress RDI03_only_nested_uses)
 			and not x.values[1].bindPc
+			-- v16k fix_k (CR): so does a definition bound as a run-time value (Lifter:bindNonConst)
+			and not (p.nonConstDefs and p.nonConstDefs[x.pc])
 	end
 	-- a temporary: its value is read exactly once, by a later MOVE into a lower register (a local)
 	local function tempUse(x)
@@ -802,6 +809,23 @@ local function analyzeProto(chunk, p)
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			ast = retry:range(0, p.sizecode, {})
 		end
+		-- Only reconsider short-circuit boundaries that still failed after the ordinary recoveries.
+		if retry.errors > 0 and not deferRecovery and retry.failedBoundaries then
+			local boundaries = retry.failedBoundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries = boundaries
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.earlyExitWanted then
+			local boundaries = retry.boundaries
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = boundaries, true
+			ast = retry:range(0, p.sizecode, {})
+		end
 		if retry.errors == 0 then
 			st, p.ast = retry, ast
 		end
@@ -819,6 +843,7 @@ local function analyzeProto(chunk, p)
 		end
 		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
 		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
 	end
@@ -1065,308 +1090,12 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 		error(("%d unexpected trailing bytes after the chunk (strict mode)"):format(chunk.trailingBytes), 0)
 	end
 	DI_CHUNK = chunk
+	-- v16k fix_k (CS v11): every function printed as a state machine (boxes for captured variables): no CS late pass
+	chunk.csDispatchAll = options.forceDispatch == true and options.dispatchFallback ~= false
 	ENV_DYNAMIC = false
 	for _, str in chunk.strings or EMPTY_LIST do
 		if str == "getfenv" or str == "setfenv" then
 			ENV_DYNAMIC = true
-		end
-	end
-	-- v16k fix-r4a Z: standard global names whose (imported) read cannot run code, see GLOBAL_PURE; library members as
-	-- of Luau 0.686 (a member missing from the list is only ordered: no wrong output)
-	Decompiler.GLOBAL_PURE = {}
-	if not ENV_DYNAMIC then
-		for _, n in { "assert", "error", "gcinfo", "getmetatable", "ipairs", "newproxy", "next", "pairs", "pcall", "print",
-			"rawequal", "rawget", "rawlen", "rawset", "select", "setmetatable", "tonumber", "tostring", "type", "typeof",
-			"unpack", "xpcall", "_G", "_VERSION" } do
-			Decompiler.GLOBAL_PURE[n] = true
-		end
-		for lib, names in {
-			bit32 = "arshift band bnot bor btest bxor byteswap countlz countrz extract lrotate lshift replace rrotate rshift",
-			buffer = "copy create fill fromstring len readbits readf32 readf64 readi16 readi32 readi8 readstring readu16 "
-				.. "readu32 readu8 tostring writebits writef32 writef64 writei16 writei32 writei8 writestring writeu16 "
-				.. "writeu32 writeu8",
-			coroutine = "close create isyieldable resume running status wrap yield",
-			debug = "info traceback",
-			math = "abs acos asin atan atan2 ceil clamp cos cosh deg exp floor fmod frexp huge ldexp lerp log log10 map max "
-				.. "min modf noise pi pow rad random randomseed round sign sin sinh sqrt tan tanh",
-			os = "clock date difftime time",
-			string = "byte char find format gmatch gsub len lower match pack packsize rep reverse split sub unpack upper",
-			table = "clear clone concat create find foreach foreachi freeze getn insert isfrozen maxn move pack remove sort "
-				.. "unpack",
-			utf8 = "char charpattern codepoint codes len offset",
-			vector = "abs angle ceil clamp create cross dot floor magnitude max min normalize one sign zero",
-		} do
-			local set = {}
-			for m in string.gmatch(names, "%S+") do
-				set[m] = true
-			end
-			Decompiler.GLOBAL_PURE[lib] = set
-		end
-		-- a name the chunk may assign is not pure: its value can change while the chunk runs. Conservative (no
-		-- aliasing analysis): SETGLOBAL, a constant-key store into ANY table (`_G.tonumber = f`, `math.pi = 3`,
-		-- `lib.reverse = f` with lib = string) and a string constant used as a value (`rawset(_G, "rawlen", f)`,
-		-- `bit32[k] = f`) remove the name from GLOBAL_PURE and from every library's members (R4A_Z8 - Z11)
-		local assigned = {}
-		for id = 0, #chunk.protos do
-			local P = chunk.protos[id]
-			for _, i in P.code do
-				local op, kk = i.op, nil
-				if op == OP.SETGLOBAL or op == OP.SETTABLEKS or op == OP.LOADKX then
-					kk = P.k[i.aux]
-				elseif op == OP.LOADK then
-					kk = P.k[i.d]
-				end
-				if kk and kk.type == "string" then
-					assigned[kk.value] = true
-				end
-			end
-		end
-		for n, v in Decompiler.GLOBAL_PURE do
-			if assigned[n] then
-				Decompiler.GLOBAL_PURE[n] = nil
-			elseif type(v) == "table" then
-				for m in v do
-					if assigned[m] then
-						v[m] = nil
-					end
-				end
-			end
-		end
-		-- v16k fix-r4a Z (R4, lead's rule): only the external host is trusted to leave the standard library alone;
-		-- every write of the program itself is honoured. A write whose key is not a constant (constants: above) may
-		-- reach a standard name; then no global read is exempt in this chunk. Such writes: a SETTABLE unless its table
-		-- or its key is provably harmless -- every value the register can hold (each instruction that writes it,
-		-- through copies and upvalues captured by value; not a parameter, not captured by reference) is a table the
-		-- chunk created (NEWTABLE / DUPTABLE), a closure, or a constant / boolean / nil / numeric-for value: such a
-		-- table is no library table or environment, the other values cannot be stored into, and such a key is no
-		-- standard name (a string constant is in `assigned`); and the builtins that store a computed key (rawset,
-		-- table.clear, loadstring = new code; any use of the name). Integer-key writers (table.insert / remove / move
-		-- / sort) and setmetatable cannot change a present string-keyed member (regress R4A_Z12 - Z15)
-		local creation, writers, byRef = {}, {}, {}
-		for id = 0, #chunk.protos do
-			local X = chunk.protos[id]
-			for pc, i in X.code do
-				if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
-					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
-					local C = pid and chunk.protos[pid]
-					if C then
-						local caps = {}
-						local x = pc + i.size
-						while X.code[x] and X.code[x].op == OP.CAPTURE do
-							table.insert(caps, X.code[x])
-							x += 1
-						end
-						creation[C] = creation[C] == nil and { X = X, caps = caps, pc = pc } or false
-					end
-				elseif i.op == OP.CAPTURE and i.a == 1 then
-					byRef[X] = byRef[X] or {}
-					byRef[X][i.b] = true
-				end
-			end
-		end
-		local harmless = { [OP.NEWTABLE] = true, [OP.DUPTABLE] = true, [OP.NEWCLOSURE] = true, [OP.DUPCLOSURE] = true,
-			[OP.LOADK] = true, [OP.LOADKX] = true, [OP.LOADN] = true, [OP.LOADB] = true, [OP.LOADNIL] = true,
-			[OP.NOT] = true, [OP.FORNPREP] = true, [OP.FORNLOOP] = true }
-		local freshReg, freshUp
-		function freshReg(P, r, depth)
-			if depth > 8 or r < P.numparams or (byRef[P] and byRef[P][r]) then
-				return false
-			end
-			local w = writers[P]
-			if not w then
-				w = {}
-				for _, i in P.code do
-					for _, x in writesOf(i) do
-						w[x] = w[x] or {}
-						table.insert(w[x], i)
-					end
-				end
-				writers[P] = w
-			end
-			if not w[r] then
-				return false
-			end
-			for _, i in w[r] do
-				local op = i.op
-				if not (harmless[op] or (op == OP.MOVE and freshReg(P, i.b, depth + 1))
-					or (op == OP.GETUPVAL and freshUp(P, i.b, depth + 1))) then
-					return false
-				end
-			end
-			return true
-		end
-		-- instruction starts of P in order, their index, and the jump targets (where other paths enter)
-		local layout = {}
-		local function lay(P)
-			local L = layout[P]
-			if not L then
-				L = { list = {}, at = {}, tgt = {} }
-				for pc, i in P.code do
-					table.insert(L.list, pc)
-					local t = jumpTarget(i)
-					if t then
-						L.tgt[t] = true
-					end
-				end
-				table.sort(L.list)
-				for n, pc in L.list do
-					L.at[pc] = n
-				end
-				layout[P] = L
-			end
-			return L
-		end
-		local function noFallthrough(i)
-			local op = i.op
-			return op == OP.JUMP or op == OP.JUMPBACK or op == OP.JUMPX or op == OP.RETURN or op == OP.FORGPREP
-				or op == OP.FORGPREP_NEXT or op == OP.FORGPREP_INEXT or (op == OP.LOADB and i.c ~= 0)
-		end
-		-- Only index protos that actually need a long walk. A block starts at a target or after a non-fallthrough.
-		local function indexWrites(P, L)
-			local defs, starts = {}, table.create(#L.list)
-			local first = 1
-			for n, pc in L.list do
-				local i = P.code[pc]
-				if L.tgt[pc] then
-					first = n
-				end
-				starts[n] = first
-				if noFallthrough(i) then
-					first = n + 1
-				else
-					for _, r in writesOf(i) do
-						defs[r] = defs[r] or {}
-						table.insert(defs[r], n)
-					end
-				end
-			end
-			L.defs, L.starts = defs, starts
-		end
-		-- Resume the walk just after the last strictly earlier write, or at the block start.
-		local function resumeAt(L, r, n)
-			local defs = L.defs[r]
-			local first = L.starts[n]
-			if not defs then
-				return first
-			end
-			local a, b = 1, #defs + 1
-			while a < b do
-				local mid = (a + b) // 2
-				if defs[mid] < n then
-					a = mid + 1
-				else
-					b = mid
-				end
-			end
-			return a > 1 and math.max(first, defs[a - 1] + 1) or first
-		end
-		-- register r just before the n-th instruction of P holds a harmless value: the definition that reaches it on
-		-- straight-line code (back to the nearest jump target; there, every write of r: freshReg)
-		local function harmlessAt(P, r, n, depth)
-			if depth > 8 or (byRef[P] and byRef[P][r]) then
-				return false
-			end
-			local L = lay(P)
-			local limit = n - 64
-			while true do
-				if L.defs then
-					n = resumeAt(L, r, n)
-				elseif n == limit then
-					indexWrites(P, L)
-					n = resumeAt(L, r, n)
-				end
-				if L.tgt[L.list[n]] then
-					return freshReg(P, r, depth + 1)
-				end
-				n -= 1
-				if n < 1 then
-					return r >= P.numparams -- nil until written
-				end
-				local i = P.code[L.list[n]]
-				local op = i.op
-				if noFallthrough(i) then
-					return true -- no fallthrough: the code after it is reached only through a jump target (none): dead
-				end
-				for _, w in writesOf(i) do
-					if w == r then
-						if harmless[op] then
-							return true
-						elseif op == OP.MOVE then
-							return harmlessAt(P, i.b, n, depth + 1)
-						elseif op == OP.GETUPVAL then
-							return freshUp(P, i.b, depth + 1)
-						end
-						return false
-					end
-				end
-			end
-		end
-		function freshUp(P, u, depth)
-			local c = creation[P]
-			local cap = c and c.caps[u + 1]
-			if not cap or depth > 8 then
-				return false
-			elseif cap.a == 0 then
-				return harmlessAt(c.X, cap.b, lay(c.X).at[c.pc], depth + 1)
-			elseif cap.a == 2 then
-				return freshUp(c.X, cap.b, depth + 1)
-			end
-			return false
-		end
-		local writesStd, clear, tbl = false, false, false
-		for id = 0, #chunk.protos do
-			local P = chunk.protos[id]
-			for _, k in P.k do
-				local v = k.type == "string" and k.value
-				if v == "rawset" or v == "loadstring" then
-					writesStd = true
-				end
-				clear = clear or v == "clear"
-				tbl = tbl or v == "table"
-				writesStd = writesStd or (clear and tbl)
-			end
-			for pc, i in P.code do
-				if writesStd then
-					break
-				elseif i.op == OP.SETTABLE then
-					local n = lay(P).at[pc]
-					if not harmlessAt(P, i.b, n, 0) and not harmlessAt(P, i.c, n, 0) then
-						writesStd = true
-					end
-				end
-			end
-		end
-		-- v16k fix-r4a AM (the trust rule shared with fix_f, Printer:fixfLibUse): a library whose table the program
-		-- uses as a value (`local m = math`, `math.floor = f`, `rawset(math, ..)`, `math:f()`: GETIMPORT / GETGLOBAL of
-		-- the bare name) keeps no member; reading `_G` keeps nothing; getmetatable (getmetatable("").__index is the
-		-- string library) keeps no string member (regress R4A_AM1, R4A_AM2)
-		for id = 0, #chunk.protos do
-			local P = chunk.protos[id]
-			for _, i in P.code do
-				local name
-				if i.op == OP.GETIMPORT then
-					local k = P.k[i.d]
-					local path = k and k.type == "import" and importPath(P, k.id)
-					if path and path[1] == "_G" then
-						writesStd = true
-					elseif path and #path == 1 then
-						name = path[1]
-					end
-				elseif i.op == OP.GETGLOBAL then
-					local k = P.k[i.aux]
-					name = k and k.value
-					writesStd = writesStd or name == "_G"
-				end
-				if name == "getmetatable" then
-					name = "string"
-				end
-				if name and type(Decompiler.GLOBAL_PURE[name]) == "table" then
-					Decompiler.GLOBAL_PURE[name] = {}
-				end
-			end
-		end
-		if writesStd then
-			Decompiler.GLOBAL_PURE = {}
 		end
 	end
 	-- v16: original code of every function, before analysis changes it (de-inlining compares against it)
@@ -1917,7 +1646,9 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip)
 					end
 				end
 				if loops then
-					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table" } do
+					-- DK2: exact function names may otherwise shadow type / typeof in dispatch loop checks.
+					for _, n in { "tonumber", "getmetatable", "setmetatable", "rawget", "pcall", "error", "coroutine", "table",
+						"type", "typeof" } do
 						printer.globals[n] = true
 					end
 					break

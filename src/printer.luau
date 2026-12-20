@@ -91,16 +91,34 @@ function Printer:singleResultBoundary(e, text)
 	return "\6" .. id .. "\7" .. text .. "\8" .. id .. "\7"
 end
 
-function Printer:resolveSingleResults(body)
-	local function boundary(id, paren)
-		return self:libraryIsTrusted(self.singleResultSites[tonumber(id)]) and "" or paren
+-- Jump between marker starts with a plain search. A pattern scan over the whole
+-- body would also visit every byte of every string literal twice.
+local function resolveBoundary(printer, body, marker, paren)
+	local pos = string.find(body, marker, 1, true)
+	if not pos then
+		return body
 	end
-	body = string.gsub(body, "\6(%d+)\7", function(id)
-		return boundary(id, "(")
-	end)
-	return (string.gsub(body, "\8(%d+)\7", function(id)
-		return boundary(id, ")")
-	end))
+	local pattern = marker .. "(%d+)\7"
+	local parts, start = {}, 1
+	while pos do
+		local first, last, id = string.find(body, pattern, pos)
+		if not first then
+			break
+		end
+		table.insert(parts, string.sub(body, start, first - 1))
+		if not printer:libraryIsTrusted(printer.singleResultSites[tonumber(id)]) then
+			table.insert(parts, paren)
+		end
+		start = last + 1
+		pos = string.find(body, marker, start, true)
+	end
+	table.insert(parts, string.sub(body, start))
+	return table.concat(parts)
+end
+
+function Printer:resolveSingleResults(body)
+	body = resolveBoundary(self, body, "\6", "(")
+	return resolveBoundary(self, body, "\8", ")")
 end
 
 -- v16k fix-r4a: the printed code's helpers (a stored multi-value result: table.pack / table.unpack; a SETLIST that
@@ -398,6 +416,14 @@ function Printer:expr(e, fctx, ctxPrec)
 		return "nil"
 	elseif t == "reg" then
 		local v = fctx:lookup(e.r)
+		-- v16k fix_k (CQ): a constant `^` base of O0 code (Lifter:lift1): a dispatch variable is no compile-time
+		-- constant, its constant expression is
+		if e.cqConst and fctx.dispatch then
+			if v then
+				v.lastUse = fctx.seq
+			end
+			return self:expr(e.cqConst, fctx, ctxPrec)
+		end
 		if v then
 			v.lastUse = fctx.seq -- v13b: name printed (scope wrapping)
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
@@ -444,7 +470,22 @@ function Printer:expr(e, fctx, ctxPrec)
 				x = x.parent
 			end
 		end
-		if v and table.find(c.scopes, v.scope) and not hidden then
+		-- v16k read1 (DK2): nor may the owner itself have declared the name again after v (Printer:assign keeps a named
+		-- function's debug name for a new local of the same register: FuncCtx:canShadow with reg)
+		local at = v and not hidden and table.find(c.scopes, v.scope)
+		if at and (c.counts[v.name] or 0) > 1 then
+			local after = false
+			for n = at, #c.scopes do
+				for _, w in c.scopes[n].list or EMPTY_LIST do
+					if w == v then
+						after = true
+					elseif w.name == v.name and (after or n > at) then
+						hidden = true
+					end
+				end
+			end
+		end
+		if at and not hidden then
 			v.lastUse = c.seq
 			fctx:noteRef(v.name) -- v16k fix_scopes D1
 			return v.name
@@ -483,7 +524,11 @@ function Printer:expr(e, fctx, ctxPrec)
 			self.errors += 1
 			return obj .. "[" .. fmtString(e.method) .. "](--[[self]] " .. self:exprList(e.args, fctx) .. ")"
 		end
-		return self:prefix(e.fn, fctx) .. "(" .. self:exprList(e.args, fctx) .. ")"
+		local fn = self:prefix(e.fn, fctx)
+		if e.fastcall then
+			fn = self:runtimeBuiltin(e, fn, fctx)
+		end
+		return fn .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "vararg" then
 		return "..."
 	elseif t == "helper" then
@@ -703,6 +748,30 @@ function Printer:expr(e, fctx, ctxPrec)
 		if #items == 0 and pad == 0 and hpad == 0 then
 			return "{}"
 		end
+		-- DK: a bracketed field forces sequential NEWTABLE insertion, but also removes a
+		-- function's debug name. Padding or more than 32 fields already rule out DUPTABLE.
+		local bracket
+		if keepNewTable and hpad == 0 and #items <= 32 then
+			for n, it in items do
+				if it.v.t ~= "closure" or self.chunk.protos[it.v.proto].debugname ~= it.k.v then
+					bracket = n
+					break
+				end
+			end
+			if not bracket then
+				-- Every field needs its name. Retry with the first closure bound to a local.
+				local pc = items[1].v.ctorStore
+				if pc then
+					local skip = self.chunk.ctorSkip
+					skip[fctx.p.id] = skip[fctx.p.id] or {}
+					if not skip[fctx.p.id][pc] then
+						skip[fctx.p.id][pc] = true
+						self.retryCtor = true
+					end
+				end
+				bracket = 1
+			end
+		end
 		local out = {}
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
@@ -729,7 +798,7 @@ function Printer:expr(e, fctx, ctxPrec)
 					vs = self:singleResultBoundary(it.v, vs) -- v16k fix_wx: use the same chunk-wide proof.
 				end
 				table.insert(out, vs)
-			elseif not (keepNewTable and n == 1) and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
+			elseif n ~= bracket and it.k.t == "k" and it.k.kind == "string" and isIdent(it.k.v)
 				-- v16k read1 (CP): `name = function` names the function name; an anonymous one keeps `["name"] =`, which
 				-- names nothing (`t.b = function` absorbed into the constructor at -O1+)
 				and not (it.v.t == "closure" and not self:namedDef(self.chunk.protos[it.v.proto], it.k.v)) then
@@ -759,6 +828,11 @@ function Printer:expr(e, fctx, ctxPrec)
 		local visibleLength = #flat
 		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
 			visibleLength -= #marker - 1
+		end
+		if self.runtimeCalls then
+			for marker in string.gmatch(flat, "\14%d+\15") do
+				visibleLength -= #marker - 1
+			end
 		end
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
@@ -831,9 +905,12 @@ function Printer:capNames(e, fctx, rename)
 				fctx:noteRef(v.name) -- v16k fix_scopes D1
 				names[n - 1] = v.name
 				vars[n - 1] = v
-				if not c.ref then
-					-- captured by value => never reassigned in source; a later write is a new local
+				if not c.ref and not v.capturedVal then
+					-- Only a later write on the same path needs a new local. Log new marks, not inherited ones.
 					v.capturedVal = true
+					if fctx.capLog then
+						table.insert(fctx.capLog, v)
+					end
 				end
 			else
 				names[n - 1] = "__R" .. c.r
@@ -1130,27 +1207,50 @@ function Printer:functionBody(p, fctx)
 		stmts = table.clone(stmts)
 		table.remove(stmts)
 	end
+	-- A lone return has no stores to predict, declarations to wrap or child statement blocks.
+	if #stmts == 1 and stmts[1].t == "return" then
+		local out = {}
+		self:stmt(stmts[1], fctx, out, true)
+		fctx.seq += 1 -- end of the block, as in Printer:block
+		return out[1] .. "\n"
+	end
 	-- v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later in the function. Record
 	-- what the printed code will let it predict, so constructor padding is only added when still needed.
 	do
-		local flat = {}
-		local function walk(list)
+		local flat, lastStore, uncertainStore = {}, {}, {}
+		local function walk(list, loop)
 			for _, st in list do
 				table.insert(flat, st)
+				if st.t == "assign" then
+					for _, target in st.targets do
+						if target.t == "index" and target.obj.r ~= nil then
+							local r = target.obj.r
+							lastStore[r] = #flat
+							-- A loop index may predict a range. The padding scan also
+							-- skips parallel assignments and non-register receivers.
+							if loop or #st.targets > 1 or target.obj.t ~= "reg" then
+								uncertainStore[r] = #flat
+							end
+						end
+					end
+				end
 				for _, k in { "thenB", "elseB", "body" } do
 					if type(st[k]) == "table" then
-						walk(st[k])
+						walk(st[k], loop or st.t == "fornum" or st.t == "forin")
 					end
 				end
 			end
 		end
 		walk(stmts)
+		local captured
 		for n, st in flat do
 			local tv = st.t == "assign" and #st.targets == 1 and st.targets[1].t == "reg" and #st.values == 1 and st.values[1]
 			-- v16k read2: Luau also predicts later fields through the builtin setmetatable
-			-- initializer. A local/shadowed/dynamic callee does not establish that identity (RD7).
+			-- initializer. Only trust imports for sized tables (RD7). For an unsized
+			-- argument we also need to know if the emitted syntax could enable prediction.
 			if tv and tv.t == "call" and tv.fn and tv.fn.t == "global" and tv.fn.name == "setmetatable"
-				and tv.fn.import and not ENV_DYNAMIC and #tv.args == 2 and tv.args[1].t == "table" then
+				and #tv.args == 2 and tv.args[1].t == "table"
+				and ((tv.fn.import and not ENV_DYNAMIC) or (tv.args[1].ntB == 0 and tv.args[1].ntAux == 0)) then
 				tv = tv.args[1]
 			end
 			if tv and tv.t == "table" and (tv.ntB or tv.ntAux) then
@@ -1162,6 +1262,18 @@ function Printer:functionBody(p, fctx)
 					end
 				end
 				local nk = 0
+				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
+				-- TableShape also visits nested functions. A capture by value or
+				-- reference makes this register's local-only count inconclusive.
+				if unsized and not captured then
+					captured = {}
+					for _, i in p.origCode or p.code do
+						if i.op == OP.CAPTURE and i.a ~= 2 then
+							captured[i.b] = true
+						end
+					end
+				end
+				local incomplete = unsized and (captured[r] or n + 400 < #flat or (uncertainStore[r] or 0) > n)
 				for m = n + 1, math.min(#flat, n + 400) do
 					local x = flat[m]
 					local stop = false
@@ -1171,6 +1283,8 @@ function Printer:functionBody(p, fctx)
 						end
 					end
 					if stop then
+						-- A register write need not end the printed local's lifetime.
+						incomplete = incomplete or (lastStore[r] or 0) >= m
 						break
 					end
 					local tg = x.t == "assign" and #x.targets == 1 and x.targets[1]
@@ -1190,6 +1304,11 @@ function Printer:functionBody(p, fctx)
 					na += 1
 				end
 				tv.predHash, tv.predArr = nk, na
+				if unsized then
+					-- One hash node has no collision chain. Even one array slot
+					-- changes the sizearray+1 rehash trigger for a write to t[2].
+					tv.dgBare = not incomplete and na == 0 and nk <= 1
+				end
 			end
 		end
 	end
@@ -1240,10 +1359,20 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	local frame = { stmts = stmts, index = 0, scope = sc }
 	fctx.blockStack = fctx.blockStack or {}
 	table.insert(fctx.blockStack, frame)
+	local consumed = 0
 	for n, s in stmts do
 		frame.index = n
 		lineAt[n], seqAt[n] = #out, fctx.seq or 0
 		node.cur = n
+		if n <= consumed then
+			continue
+		end
+		if s.t == "assign" and #s.targets == 2 and #s.values == 1 and s.values[1].t == "call" then
+			local joined = self:joinResultMoves(fctx, stmts, n)
+			if joined then
+				s, consumed = joined, n + 2
+			end
+		end
 		-- a close right before an exit only ends the variables on that exit path
 		local nx = s.t == "close" and stmts[n + 1]
 		if not (nx and (nx.t == "return" or nx.t == "break" or nx.t == "continue")) then
@@ -1340,7 +1469,9 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	local prefix = string.rep("\t", fctx.indent) .. "local " .. text .. " = "
 	local k = #out
 	-- v16k fix-f (k-line port): F's declaration markers ("\1id\2" after a name, Printer:fixfMark) are no source text
-	if string.sub((string.gsub(out[k] or "", "\1%d+\2", "")), 1, #prefix) ~= prefix then
+	local line = out[k] or ""
+	local _, last = string.find(line, " = ", fctx.indent + 7, true)
+	if not last or string.gsub(string.sub(line, 1, last), "\1%d+\2", "") ~= prefix then
 		return
 	end
 	local rec = { out = out, line = k, tabs = fctx.indent, names = text, list = names, n = #vars }
@@ -1359,6 +1490,14 @@ end
 -- tree uses plan B only when plan A (the choice of every earlier version) exceeds the limit (Printer:placeWraps).
 function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local N, lineAt = node.N, node.lineAt
+	local own = active + #sc.list - list0
+	-- A leaf with no declarations cannot lower its inherited peak, even above the limit.
+	if #node.kids == 0 and (own <= WRAP_LIMIT or own == active) then
+		local opts = { { wraps = {}, peak = own } }
+		node.peak, node.hpeak, node.cpeak, node.dpeak = own, own, own, own
+		node.opts, node.optsB, node.optsC, node.optsD = opts, opts, opts, opts
+		return
+	end
 	-- peakAt[m] = the most locals active inside the blocks nested in statement m (counted as above)
 	local peakAt, nestedPeak = {}, 0
 	local peakAtB, nestedB, kidsDiffer = {}, 0, false
@@ -1394,7 +1533,6 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 			dDiffA = true
 		end
 	end
-	local own = active + #sc.list - list0
 	-- also when a nested block exceeds Luau's limit: ending this block's earlier locals before it can bring it down
 	-- (regress R4B_wrap_nested_block_over_limit)
 	if own <= WRAP_LIMIT and nestedPeak <= LOCAL_LIMIT then
@@ -1434,7 +1572,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 		return lo
 	end
 	-- v16k integ (read2 R2 x fix_scopes): placeWraps ends the printed locals of the wraps it picks (bookkeeping).
-	node.sc, node.seqAt, node.stmtOf = sc, seqAt, stmtOf
+	node.sc, node.seqAt = sc, seqAt
 	local reach, decls = {}, {}
 	for k = list0 + 1, #sc.list do
 		local v = sc.list[k]
@@ -2071,16 +2209,28 @@ function Printer:placeWraps(root)
 				for _, rec in w.recs or EMPTY_LIST do
 					hoisted[rec] = true
 				end
-				for _, v in node.sc.printedLocals do
-					local d = node.stmtOf(v.declSeq)
-					-- v16k integ (#30 read2 f69ec510 R2, port into the D1 x read2 R2 loop): parameters and enclosing
-					-- declarations (declSeq <= seqAt[1]) are not ended by this block's first wrap
-					if v.declSeq > node.seqAt[1] and d >= w[1] and d <= w[2] then
-						if v.hoist and hoisted[v.hoist] then
-							v.localStart = math.min(v.localStart or math.huge, node.seqAt[w[1]] + 0.5)
-						else
-							v.localEnd = math.min(v.localEnd or math.huge, node.seqAt[w[2] + 1] + 0.5)
-						end
+				-- trackLocal appends in sequence order. A wrap covers (lo, hi], excluding parameters
+				-- and enclosing declarations even when it starts at the first statement.
+				local locals = node.sc.printedLocals
+				local lo, hi = node.seqAt[w[1]], node.seqAt[w[2] + 1]
+				local a, b = 1, #locals + 1
+				while a < b do
+					local mid = (a + b) // 2
+					if locals[mid].declSeq <= lo then
+						a = mid + 1
+					else
+						b = mid
+					end
+				end
+				for i = a, #locals do
+					local v = locals[i]
+					if v.declSeq > hi then
+						break
+					end
+					if v.hoist and hoisted[v.hoist] then
+						v.localStart = math.min(v.localStart or math.huge, lo + 0.5)
+					else
+						v.localEnd = math.min(v.localEnd or math.huge, hi + 0.5)
 					end
 				end
 				endsAt[w[2]] = endsAt[w[2]] or {}
@@ -2454,7 +2604,7 @@ end
 -- statements may not start with '(' (ambiguous with the previous line)
 local function guardLine(s)
 	local c = string.sub(s, 1, 1)
-	if c == "(" or c == "`" or c == '"' or c == "{" then
+	if c == "(" or c == "`" or c == '"' or c == "{" or c == "\14" then
 		return "do " .. s .. " end"
 	end
 	return s
@@ -2472,6 +2622,22 @@ local function constTruth(e)
 	end
 	return nil
 end
+-- A sibling can run after this capture on a later iteration only if the same
+-- local survives the back edge. Locals declared inside the loop are fresh.
+local function survivesIteration(frames, scope)
+	for n = #frames, 2, -1 do
+		if frames[n].scope == scope then
+			break
+		end
+		local parent = frames[n - 1]
+		local t = parent.stmts[parent.index].t
+		if t == "while" or t == "repeat" or t == "fornum" or t == "forin" then
+			return true
+		end
+	end
+	return false
+end
+
 -- exits of if / loop statements, computed once per node (every nested `if` asks for its branches: linear, not
 -- quadratic in the nesting depth); the printed AST does not change while it is printed
 local EXITS = setmetatable({}, { __mode = "k" })
@@ -2658,11 +2824,40 @@ function Printer:stmt(s, fctx, out, isLast)
 		local log = fctx.closeLog
 		local mark = #log
 		local ended = {}
+		-- DY: a capture in a copied return tail must not split sibling writes.
+		-- Conditions run before their arms, so keep their captures outside the rollback.
+		fctx.capLog = fctx.capLog or {}
+		local caps = fctx.capLog
+		self:line(out, fctx, "if " .. self:expr(s.cond, fctx, 0) .. " then")
+		local capMark = #caps
+		local joinedCaps
 		local function undoBranch(branch)
-			if #log <= mark then
-				return -- v16k fix_close: the branch closed nothing (the common case): no exit analysis needed
+			local captured = #caps > capMark
+			if #log <= mark and not captured then
+				return -- No exit analysis for branches without closes or captures.
 			end
 			local ex = listExits(branch)
+			if captured then
+				local later = bit32.band(ex, EXIT_NORMAL + EXIT_BREAK + EXIT_CONTINUE) ~= 0
+				local last = #caps
+				-- Compact loop-carried marks in place so an enclosing if can still undo them.
+				for k = capMark + 1, last do
+					local v = caps[k]
+					if later and survivesIteration(fctx.blockStack, v.scope) then
+						capMark += 1
+						caps[capMark] = v
+					else
+						v.capturedVal = false
+						if later then
+							joinedCaps = joinedCaps or {}
+							table.insert(joinedCaps, v)
+						end
+					end
+				end
+				for k = capMark + 1, last do
+					caps[k] = nil
+				end
+			end
 			local carry = bit32.band(ex, EXIT_BREAK + EXIT_CONTINUE) ~= 0 and fctx.loopCarry
 			local reaches = bit32.band(ex, EXIT_NORMAL) ~= 0 or (bit32.band(ex, EXIT_BREAK + EXIT_CONTINUE) ~= 0 and not carry)
 			for k = #log, mark + 1, -1 do
@@ -2677,7 +2872,6 @@ function Printer:stmt(s, fctx, out, isLast)
 				log[k] = nil
 			end
 		end
-		self:line(out, fctx, "if " .. self:expr(s.cond, fctx, 0) .. " then")
 		-- v16k fix_scopes D2b: the pc range of the if-statement for the branches (otherWeb; nil without one)
 		local rng = s.s and s.m and { s.s, s.m } or nil
 		fctx.loopRange = rng
@@ -2698,6 +2892,7 @@ function Printer:stmt(s, fctx, out, isLast)
 		while elseB and #elseB == 1 and elseB[1].t == "if" and declaresNothing(elseB[1]) do
 			local e2 = elseB[1]
 			self:line(out, fctx, "elseif " .. self:expr(e2.cond, fctx, 0) .. " then")
+			capMark = #caps
 			rng = e2.s and e2.m and { e2.s, e2.m } or nil
 			fctx.loopRange = rng
 			self:nested(e2.thenB, fctx, out)
@@ -2709,6 +2904,14 @@ function Printer:stmt(s, fctx, out, isLast)
 			fctx.loopRange = rng
 			self:nested(elseB, fctx, out)
 			undoBranch(elseB)
+		end
+		if joinedCaps then
+			for _, v in joinedCaps do
+				if not v.capturedVal then
+					v.capturedVal = true
+					table.insert(caps, v)
+				end
+			end
 		end
 		for _, v in ended do
 			if not v.dead then
@@ -3051,7 +3254,10 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
 	-- `cap` captured by the first closure, then that closure moved into the same register; regress RAP1)
-	if values and MENTIONS_REG and MENTIONS_REG(values, r) and not capturesByValue(values, r) then
+	-- Lifting records every by-value register capture, including closures inside value regions.
+	-- A discarded lift can only leave an extra candidate for the exact expression check.
+	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
+	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
 		return false
 	end
 	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
@@ -3066,7 +3272,7 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- re-decompiled: gen_r5d's forced -> normal round trip)
 	-- v16k fix_scopes D2b: second result -- the new local is declared in a block nested in var's scope (var stays
 	-- alive after that block, review R6); also for the capture-by-value return (port)
-	if values and capturesByValue(values, r) then
+	if captured then
 		return w ~= nil and w ~= var.web, nested
 	end
 	return w ~= nil and w ~= var.web and p.websSequential(var.web, w), nested
@@ -3152,6 +3358,87 @@ local function carriesOut(fctx, var, r)
 		end
 	end
 	return false
+end
+
+-- DG: only optimized bytecode tells us that a zero-sized NEWTABLE was not
+-- predicted. At O0 even a single local has zero operands. In particular R19's
+-- folded key and its second table must both follow the target optimization.
+-- Use positive evidence, not the absence of imports or integer literals.
+local optimizedOps = {}
+for _, name in { "GETIMPORT", "GETTABLEN", "SETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK", "POWK", "IDIVK",
+	"ANDK", "ORK", "SUBRK", "DIVRK", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FASTCALL", "FASTCALL1",
+	"FASTCALL2", "FASTCALL2K", "FASTCALL3", "FORGPREP_NEXT", "FORGPREP_INEXT", "DUPCLOSURE" } do
+	optimizedOps[OP[name]] = true
+end
+
+local function optimizedInput(chunk)
+	if chunk.dgOptimized ~= nil then
+		return chunk.dgOptimized
+	end
+	for _, p in chunk.protos do
+		local code = p.origCode or p.code
+		for _, i in code do
+			local optimized = optimizedOps[i.op]
+			if i.op == OP.LOADN then
+				-- O0 also emits LOADN 1 for a numeric for's default step.
+				local nextOp = code[i.pc + i.size]
+				optimized = not (i.d == 1 and nextOp and nextOp.op == OP.FORNPREP and nextOp.a == i.a - 1)
+			end
+			if optimized then
+				chunk.dgOptimized = true
+				return true
+			end
+		end
+	end
+	chunk.dgOptimized = false
+	return false
+end
+
+-- At the local limit, print `a, b = f()` instead of declaring two result slots
+-- and moving them into existing locals. Keep each destination's own definition pc.
+function Printer:joinResultMoves(fctx, stmts, n)
+	local s, p = stmts[n], fctx.p
+	local call = p.code[s.pc]
+	if fctx.dispatch or not (call and call.op == OP.CALL and call.c == 3 and call.defUses and stmts[n + 2]) then
+		return nil
+	end
+	local active = 0
+	for _, scope in fctx.scopes do
+		active += #(scope.list or EMPTY_LIST)
+	end
+	if active + 2 <= LOCAL_LIMIT then
+		return nil
+	end
+	local targets, pcs = {}, {}
+	local pc = s.pc + call.size
+	for k = 1, 2 do
+		local st, move = stmts[n + k], p.code[pc]
+		if not (move and move.op == OP.MOVE and st.pc == pc and st.t == "assign"
+			and #st.targets == 1 and st.targets[1].t == "reg" and st.targets[1].r == move.a
+			and #st.values == 1 and st.values[1].t == "reg" and st.values[1].r == move.b) then
+			return nil
+		end
+		local r, dest = move.b, move.a
+		local slot = r - call.a + 1
+		local uses, defs = call.defUses[r], move.useDefs and move.useDefs[r]
+		if not (s.targets[slot] and s.targets[slot].t == "reg" and s.targets[slot].r == r
+			and uses and #uses == 1 and uses[1] == pc and defs and #defs == 1 and defs[1] == s.pc)
+			or targets[slot] or fctx:activeVar(r) or liveLocvar(p, r, pc)
+			or (p.captureOpenAt and p.captureOpenAt(r, s.pc)) then
+			return nil
+		end
+		local var = fctx:activeVar(dest)
+		if dest >= call.a or not var or fctx:freshDebugLocal(dest, pc, var)
+			or otherWeb(fctx, var, dest, pc, st.values) then
+			return nil
+		end
+		targets[slot], pcs[slot] = st.targets[1], pc
+		pc += move.size
+	end
+	if targets[1].r == targets[2].r then
+		return nil
+	end
+	return { t = "assign", targets = targets, values = s.values, pc = s.pc, movePcs = pcs }
 end
 
 function Printer:assign(s, fctx, out)
@@ -3272,7 +3559,12 @@ function Printer:assign(s, fctx, out)
 			end
 			local p = self.chunk.protos[v.proto]
 			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			name = fctx:uniqueName(name or "fn", name == nil)
+			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
+			-- only when the declaration cannot hide a binding still needed by the body or later code.
+			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
+				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
+				name = fctx:uniqueName(name or "fn", name == nil)
+			end
 			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
 			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
 			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
@@ -3343,10 +3635,34 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local str = self:expr(v, fctx, 0)
+		-- TableShape counts later stores only for a single bare initializer.
+		-- Group the RHS rather than rejoining unrelated locals or changing scope.
+		-- functionBody records prediction on the table, including setmetatable's
+		-- first argument. At O0 a shared debug start proves either local order.
+		local tbl = v
+		if v.t == "call" and v.fn and v.fn.t == "global" and v.fn.name == "setmetatable" and #v.args == 2 then
+			tbl = v.args[1]
+		end
+		if not fctx.dispatch and tbl.t == "table" and tbl.ntB == 0 and tbl.ntAux == 0 and #tbl.items == 0 and not tbl.dgBare then
+			local p = fctx.p
+			local i = s.pc and p.code[s.pc]
+			if optimizedInput(self.chunk) or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				str = "(" .. str .. ")"
+			end
+		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
 		noteWeb(fctx, r, s.pc, v)
+		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
+		-- declaration, the local is no compile-time constant the recompiler could fold
+		local nc = fctx.p.nonConstDefs
+		if nc and s.pc and nc[s.pc] and Lifter.mayFold(v) then
+			self:line(out, fctx, "local " .. name)
+			fctx:noteRef(name)
+			self:line(out, fctx, name .. " = " .. str)
+			return
+		end
 		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
@@ -3404,12 +3720,12 @@ function Printer:assign(s, fctx, out)
 	-- A nested target needs a declaration even though its enclosing variable stays active.
 	-- Keep these target keys separate from the register-keyed `fresh` variables below.
 	local nestedNew = {}
-	for _, tg in targets do
+	for n, tg in targets do
 		local av = tg.t == "reg" and fctx:activeVar(tg.r)
 		if av then
 			local other, nested = false, false
 			if not av.capturedVal then
-				other, nested = otherWeb(fctx, av, tg.r, s.pc, s.values)
+				other, nested = otherWeb(fctx, av, tg.r, s.movePcs and s.movePcs[n] or s.pc, s.values)
 			end
 			if av.capturedVal or other then
 				if nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides av in its block
@@ -3471,7 +3787,7 @@ function Printer:assign(s, fctx, out)
 				end
 				var.lastUse = fctx.seq
 				if var.web and fctx.p.webOf and s.pc then
-					var.web = fctx.p.webOf(s.pc, tg.r)
+					var.web = fctx.p.webOf(s.movePcs and s.movePcs[n] or s.pc, tg.r)
 				end
 				self:fixfAssign(var, values[n], fctx) -- v16k fix-f (past the values: nil or more results)
 			end
@@ -4091,12 +4407,105 @@ do
 			var.fixfDirty = true
 		end
 	end
+	-- A FASTCALL survived folding in the input. Inlining or combining assignments can expose
+	-- constant arguments on the second compile, replacing a runtime lookup with a builtin result.
+	-- Grouping just the callee disables builtin recognition without using another local (DD, BV).
+	-- It also moves the lookup before the arguments: only group inert values, never another call,
+	-- a field read, or arithmetic that could invoke a metamethod.
+	function Printer:runtimeBuiltin(e, fn, fctx)
+		-- Only scalar builtins. Vector constants print as constructor calls themselves;
+		-- keep those on the existing vector typing/constructor path (S021_SY03).
+		local kind = FIXF_FOLD[fixfPath(e.fn, fctx)]
+		if not kind or kind == "V" or #e.args == 0 then
+			return fn
+		end
+		local c = FIXF_ALWAYS
+		for _, a in e.args do
+			if a.t == "reg" or a.t == "upval" then
+				local v = fixfVar(a, fctx)
+				-- A parameter alone isn't evidence of a constant in the printed program.
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM then
+					return fn
+				end
+				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
+			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+				return fn
+			end
+		end
+		if c == FIXF_ALWAYS then
+			return "(" .. fn .. ")"
+		end
+		-- A later assignment (including in another closure) rules out constant propagation.
+		local calls = self.runtimeCalls or {}
+		self.runtimeCalls = calls
+		table.insert(calls, c)
+		return "\14" .. #calls .. "\15" .. fn .. "\16"
+	end
 	-- v16k fix-f: after the whole chunk is printed: `: any` / `(k :: any)` where Luau would swap a printed `k + e` /
 	-- `k * e` whose e may be something else than a number at run time (see FIXF_BUILTIN); other markers vanish
 	function Printer:fixfResolve(body)
 		local vars, sites = self.fixfVars, self.fixfSites
+		-- An operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
+		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
+		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
+		-- limit; a cycle (impossible for printed initializers) answers "may fold"
+		local function constant(root)
+			local stack = { root }
+			while #stack > 0 do
+				local n = stack[#stack]
+				if n.fixfHv ~= nil then
+					table.remove(stack)
+				else
+					local value, pending
+					if n.w then
+						value = not n.w.fixfWritten
+					else
+						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
+						for _, d in n.all or n.any do
+							local dv = d.fixfHv
+							if dv == nil and (d == n or d.fixfOpen) then
+								dv = true
+							end
+							if dv == nil then
+								pending = pending or d
+							elseif dv ~= value then
+								value, pending = dv, nil
+								break
+							end
+						end
+					end
+					if pending then
+						n.fixfOpen = true
+						table.insert(stack, pending)
+					else
+						n.fixfHv, n.fixfOpen = value, nil
+						table.remove(stack)
+					end
+				end
+			end
+			return root.fixfHv
+		end
+		if self.runtimeCalls then
+			body = string.gsub(body, "\14(%d+)\15([^\16]+)\16", function(id, fn)
+				return constant(self.runtimeCalls[tonumber(id)]) and "(" .. fn .. ")" or fn
+			end)
+		end
 		if #sites == 0 then
 			return #vars == 0 and body or (string.gsub(body, "\1%d+\2", ""))
+		end
+		-- A fixed type (string node) has no unsound dependencies in eval. Unless a NaN pair
+		-- needs a cast, such a right operand can trigger neither untype nor a cast. Keep the
+		-- markers through layout, but skip type propagation when every site is inert.
+		local needsTypes = false
+		for _, s in sites do
+			if type(s.tree.r) ~= "string" or s.knan then
+				needsTypes = true
+				break
+			end
+		end
+		if not needsTypes then
+			body = string.gsub(body, "\1%d+\2", "")
+			return (string.gsub(body, "[\3\5]%d+\4", ""))
 		end
 		local eval
 		-- type of local v with the annotations chosen so far (memo cleared by retype; an initializer names earlier locals)
@@ -4234,46 +4643,6 @@ do
 			end
 			v.fixfAny = true
 			return true
-		end
-		-- a left operand folds when the condition of one of its alternatives holds (fixfFold, review R6): a formula DAG
-		-- over "local never written" leaves (an initializer names earlier locals only), evaluated iteratively with
-		-- memoization (node.fixfHv). Review R4 / lead rule: no analysis limit may prove "not constant" -- no depth
-		-- limit; a cycle (impossible for printed initializers) answers "may fold"
-		local function constant(root)
-			local stack = { root }
-			while #stack > 0 do
-				local n = stack[#stack]
-				if n.fixfHv ~= nil then
-					table.remove(stack)
-				else
-					local value, pending
-					if n.w then
-						value = not n.w.fixfWritten
-					else
-						value = n.all ~= nil -- `all`: true until a false part; `any`: false until a true part
-						for _, d in n.all or n.any do
-							local dv = d.fixfHv
-							if dv == nil and (d == n or d.fixfOpen) then
-								dv = true
-							end
-							if dv == nil then
-								pending = pending or d
-							elseif dv ~= value then
-								value, pending = dv, nil
-								break
-							end
-						end
-					end
-					if pending then
-						n.fixfOpen = true
-						table.insert(stack, pending)
-					else
-						n.fixfHv, n.fixfOpen = value, nil
-						table.remove(stack)
-					end
-				end
-			end
-			return root.fixfHv
 		end
 		-- v16k fix-f BY: a site's guard depends on its RIGHT operand e only. Luau constant-folds through a type
 		-- assertion, so a guard never changes whether k folds; a folded k is a compile-time number and an unfolded k is

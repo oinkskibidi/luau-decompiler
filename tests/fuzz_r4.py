@@ -12,6 +12,7 @@ from fuzz_r3a2 import run
 def proxy(r):
     target = r.choice(["base().x", "base()[key()]", "current[key()]", "current.x"])
     op = r.choice(["+", "-", "*", "//", "%", ".."])
+    # An absent base/key hook makes both pcalls succeed, observing two successive updates.
     failure = r.choice(["base", "key", "read", "rhs", "write"])
     return f"""\
     local value = {r.randint(-25, -2)}
@@ -148,13 +149,90 @@ def registers(r):
     """
 
 
-FAMILIES = (proxy, resume, interpolation, holes, constants, registers)
+def nested_break(r):
+    stop = r.randint(2, 5)
+    return f"""\
+    local saved = {{}}
+    local total = 0
+    for i = 1, {stop + 2} do
+        local row = 0
+        for j = 1, {r.randint(5, 9)} do
+            local cell = i * 10 + j
+            table.insert(saved, function(delta)
+                cell += delta
+                return i, j, row, cell
+            end)
+            if j == i + {r.randint(0, 2)} then break end
+            if (i + j) % {r.randint(2, 4)} == 0 then continue end
+            row += cell
+        end
+        total += row
+        if i == {stop} then break end
+        row += {r.randint(1, 7)}
+    end
+    for k, f in saved do print(k, f(total)) end
+    return total, #saved
+    """
+
+
+def numbers(r):
+    step = r.choice([0.125, 0.25, 0.5, 0.75])
+    divisor = r.randint(2, 8)
+    return f"""\
+    local function observe(x, d)
+        print(x, 1 / x, x ~= x, x + 1, x - 1, x // d, x % d)
+    end
+    local values = {{math.huge, -math.huge, 0/0, -0.0, 2^53, -{r.randint(9, 49)}}}
+    for _, x in values do
+        observe(x, {divisor})
+        observe(x, -{divisor})
+    end
+    for i = -1.5, 1.5, {step} do
+        for j = 1.5, -1.5, -{step} do
+            if j < i then break end
+            print(i, j, (i - j) // {divisor}, (i - j) % {divisor})
+        end
+    end
+    """
+
+
+def locals_limit(r):
+    # Parameter, accumulator and closure use three of the 200 local slots.
+    count = r.randint(192, 197)
+    groups = [range(i, min(i + 8, count)) for i in range(0, count, 8)]
+    lines = ["local function crowded(x)", "    local sum = 0"]
+    for group in groups:
+        names = ", ".join(f"v{i}" for i in group)
+        values = ", ".join(f"x + {r.randint(1, 99)}" for _ in group)
+        lines.append(f"    local {names} = {values}")
+    first, last = r.sample(range(count), 2)
+    lines.extend([
+        "    local function adjust(delta)",
+        f"        v{first} += delta",
+        f"        return v{first}, v{last}",
+        "    end",
+        f"    if x < 0 then v{last}, v{first} = adjust(x) else adjust(-x) end",
+    ])
+    for group in groups:
+        lines.append("    sum += " + " + ".join(f"v{i}" for i in group))
+    lines.extend(["    return sum, adjust", "end", "local a, f = crowded(-3)",
+                  "local b, g = crowded(7)", "print(a, f(1))", "print(b, g(-2))", "print(f(0))"])
+    return "\n".join(lines) + "\n"
+
+
+ORIGINAL = (proxy, resume, interpolation, holes, constants, registers)
+FAMILIES = ORIGINAL + (nested_break, numbers, locals_limit)
+EXTENDED_START = 500000
+
+
+def family_for(seed):
+    families = ORIGINAL if seed < EXTENDED_START else FAMILIES
+    return families[seed % len(families)]
 
 
 def gen(seed):
-    family = FAMILIES[seed % len(FAMILIES)]
-    return dedent(family(random.Random(seed)))
+    return dedent(family_for(seed)(random.Random(seed)))
 
 
 if __name__ == "__main__":
-    run(gen, "fuzz_r4", [f.__name__ for f in FAMILIES], 0)
+    run(gen, "fuzz_r4", lambda seed: family_for(seed).__name__, 0)
