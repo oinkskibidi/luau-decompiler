@@ -123,7 +123,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -161,19 +161,28 @@ Each group uses four workers and uploads `gate-<tag>-g<id>`. The verdict
 job merges groups, publishes the summary and uploads the log even on failure.
 `ci.yml` runs on pull requests and pushes to `main`, cancelling superseded
 runs per ref. Those runs use v17_wip and `tests/known/v17_wip.txt`; manual
-CI dispatch is strict unless `known` is supplied. The `pr` profile uses five groups, eight suite shards, fuzz
+CI dispatch is strict unless `known` is supplied. The full `pr` profile
+uses five groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
-Before the gate, lint checks the workflows, tracked Python, shell syntax,
+Draft PRs use two groups with all eight suite shards, seeds, style and
+fallback counts against the same known file. They skip fuzz, robustness,
+stress and the speed screen. Marking a draft ready for review triggers
+the full PR profile, including the 15-round screen for changed builds.
+Pushes to `main` and manual CI runs retain the full gate without the screen.
+Before the gate, lint checks the workflows, tracked Python, Bash syntax
+and ShellCheck findings in `.github/gate.sh`,
 changed lines, workflow helpers and bundle tests. The bundle job verifies
 the generated file, globals and loading in all nine configurations.
 
 ## CI capacity
 
-The Free plan allows 20 concurrent jobs per account. **Always reserve at
-least three slots for speed jobs.** A PR-profile run uses at most five jobs
-at once, and a full gate uses at most eight. Run at most three PR profiles
-at once, or one full gate plus one PR profile. Count pushes to `main` as
-PR profiles. Postpone additional runs and allow for other repositories.
+The Free plan allows 20 concurrent jobs per account, but in practice only
+about 8-10 jobs run at once. Both capacity tools default to 20 slots;
+we recommend `export CI_SLOTS=10` to plan against observed capacity.
+**Always reserve at least three slots for speed jobs.** A PR profile
+(including pushes to `main`) uses up to five jobs. With ten slots, limit
+a full gate to `max_parallel=7` instead of eight and request seven slots
+from the waiter. Postpone additional runs and allow for other repositories.
 
 From a checkout with authenticated `gh`, run `python tools/ci_jobs.py` to
 see running and queued jobs and estimated free slots. The script only reads
@@ -184,7 +193,7 @@ run; they cannot enforce the account-wide reserve across independent runs.
 
 From the repository root, run `python3 tools/ci_jobs.py` and then
 `python3 tools/ci_wait.py N --timeout 3600` before starting CI. Use the
-maximum simultaneous job count for N: 5 for PRs, 8 for a full gate, up to
+maximum simultaneous job count for N: 2 for drafts, 5 for ready PRs, 8 for a full gate, up to
 8 for a hunt, or 1 for a reduction. The waiter polls `gh` every 60 seconds
 until at least N + 3 slots are free. Timeout is in seconds (default 3600);
 zero checks once. A timeout or API error exits nonzero: do not dispatch.
@@ -193,7 +202,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b` or `fuzz_r3a2`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2` or `fuzz_r4`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -207,6 +216,13 @@ for all keys (`generator [mode] seed config kind`); the step summary shows
 up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
+
+`fuzz_r4` cycles through six families: compound proxy writes with protected
+errors, coroutine resume/yield with nil-bearing tuples, interpolation with
+effectful conversions, overlapping moves in sparse arrays, more than 256
+constants and wide vararg calls. Use `--dump SEED` to reproduce the source.
+The CI helper tests run seeds 0–59 on the reference VM at all nine configs.
+`gate_r1.py --fuzz4 START:COUNT` opts in; no gate profile enables it.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -235,6 +251,22 @@ default `builds/LuauDecompiler_v16k_wip.luau`), `rounds` (45), `aa` (true),
 `frozen` (`tests/frozen/v16j3_suite`) and `fuzz` (40). The job runs `lscpu`,
 then a single, single-threaded Python process alone on its VM. It publishes
 the table in the summary and the text and JSON in the `speed` artifact.
+Successful comparisons also publish one row per run in the public
+[speed ledger](https://github.com/oinkskibidi/luau-decompiler/blob/speed-results/SPEED.md)
+and raw output in `runs/<run_id>.txt` on `speed-results`, never on `main`.
+
+For the base and each candidate, use a repository path at the dispatched
+commit or `REF:PATH` to fetch a branch, tag or full commit SHA from `origin`.
+Use slash-separated components beginning with a letter, digit or underscore
+and containing only ASCII letters, digits, underscores, dots and hyphens.
+The summary maps each input to its resolved commit and file SHA-256.
+
+```sh
+gh workflow run speed.yml --ref main \
+  -f base=main:builds/LuauDecompiler_v16j_verified.luau \
+  -f candidates='builds/LuauDecompiler_v16k_wip.luau modsplit:builds/LuauDecompiler_v17_wip.luau'
+```
+
 Equivalent command from `tests/` on the dedicated runner:
 
 ```sh
@@ -310,6 +342,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a.py BUILD S N MODES` | Control flow, joins, lifetime and register pressure. |
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
+| `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

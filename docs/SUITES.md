@@ -12,6 +12,9 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `open_bugs.luau` | 222 | Open/signed ledger reproducers; not a passing gate |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
+The counts above describe the import. The live `regress.luau` also retains
+the two DP cases added on main after the snapshot.
+
 ## Running the extra gates
 
 From the repository root, using the same Python environment as the other tests:
