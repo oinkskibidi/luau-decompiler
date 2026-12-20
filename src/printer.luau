@@ -203,7 +203,7 @@ end
 -- actual printed peak. Retry only constructor rewrites whose temporaries are active above 200 (R2).
 function Printer:checkCtorLocals(fctx)
 	local p = fctx.p
-	if not p.ctorTempOwners or not next(p.ctorTempOwners) then
+	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable) then
 		return
 	end
 	local roots = {}
@@ -247,6 +247,13 @@ function Printer:checkCtorLocals(fctx)
 				end
 			end
 		end
+	end
+	-- Only reconsider table splits if the chosen wraps still exceed the local limit.
+	if peak > 200 and fctx.splitTable then
+		local skip = self.chunk.ctorSkip
+		skip[p.id] = skip[p.id] or {}
+		skip[p.id].reuseTables = true
+		self.retryCtor = true
 	end
 	p.printedLocalPeak = math.max(p.printedLocalPeak or 0, peak)
 end
@@ -920,6 +927,10 @@ function Printer:capNames(e, fctx, rename)
 				fctx:noteRef(v.name) -- v16k fix_scopes D1
 				names[n - 1] = v.name
 				vars[n - 1] = v
+				-- Even after a close, an escaping closure can still observe this binding.
+				if v.reusableTable then
+					v.reusableTable = nil
+				end
 				if not c.ref and not v.capturedVal then
 					-- Only a later write on the same path needs a new local. Log new marks, not inherited ones.
 					v.capturedVal = true
@@ -3483,6 +3494,17 @@ function Printer:assign(s, fctx, out)
 		end
 		if var then
 			local other, nested = otherWeb(fctx, var, r, s.pc, s.values)
+			-- Sequential unsized tables before the first capture can share one local.
+			-- Never hoist an empty constructor or merge across a branch or loop.
+			if other and not nested and var.reusableTable and v.t == "table" and #v.items == 0
+				and v.ntB == 0 and v.ntAux == 0 and fctx.p.blockOf[s.pc] == fctx.p.blocks[1]
+				and #fctx.p.blocks[1].preds == 0 then
+				if fctx.p.ctorSkip and fctx.p.ctorSkip.reuseTables then
+					other = false
+				else
+					fctx.splitTable = true
+				end
+			end
 			if other then
 				if not nested then -- v16k fix_scopes D2b (review R6): a nested new local only hides var in its block
 					var.dead = true
@@ -3680,6 +3702,10 @@ function Printer:assign(s, fctx, out)
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
 		local name = self:newLocalName(fctx, r, s.pc, v)
 		local declared = fctx:declare(r, name)
+		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
+			and not fctx.p.locvars and fctx.p.refCaptured[r] then
+			declared.reusableTable = true
+		end
 		noteWeb(fctx, r, s.pc, v)
 		-- v16k fix_k (CR): a definition read by a power as a run-time value (Lifter:bindNonConst): written after its
 		-- declaration, the local is no compile-time constant the recompiler could fold

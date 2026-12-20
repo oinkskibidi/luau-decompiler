@@ -607,6 +607,11 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					if state.assigned and sharedCell(T) then
 						error({ regionFail = "captured target store" })
 					end
+					-- A region keeps T outside pending, so repeated updates can grow past
+					-- the main lifter's register budget. Keep the branch as statements instead.
+					if state.assigned and state.uses > 0 and Lifter.overInlineDepth(e) then
+						error({ regionFail = "target depth" })
+					end
 					state.cur = e
 					state.sum = sum
 					state.assigned = true
