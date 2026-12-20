@@ -47172,7 +47172,7 @@ print(1 / a.y, 1 / b.y, a.z, b.z, b.x ~= b.x)
 -- unchanged at the lead's request; k6: same-level 9/18 per mode for the pair (vector O1g0-O2g2, builtin O2g0-O2g2).
 -- VARIANT of a known ledger letter (AV = gen_r5c NEW1), NOT a new root cause -- for fix_f's AV acceptance set
 -- (the ledger's AV note: "verify against Luau's own folding").
--- Found: gen_r5c hand probe /tmp/probes/probes4.luau P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
+-- Found: gen_r5c hand probe P_BUILTIN_FOLD_SPECIAL (2026-11-03 15:12 UTC), reduced by hand.
 -- Fails: k6 2aaf7690 normal, forced, roblox O2g0-O2g2 (O0/O1 do not fold builtin calls); mismatch.
 -- Luau's O2 builtin folding turns math.log(-1) and math.acos(2) into the POSITIVE NaN 7ff8000000000000; the
 -- decompiler prints the folded constant as `0/0`, which evaluates to the negative NaN fff8000000000000.
