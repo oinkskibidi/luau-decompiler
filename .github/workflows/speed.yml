@@ -41,10 +41,6 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Recover modsplit build
-        run: |
-          git fetch --depth=1 origin de5f9b74170968fa46343c24c9fe3364781cfa87
-          git show FETCH_HEAD:builds/LuauDecompiler_v17_wip.luau > modsplit.luau
       - name: Time all builds in one process
         shell: bash
         env:
@@ -60,7 +56,6 @@ jobs:
           if [[ "$AA" == true ]]; then opts+=(--aa); fi
           lscpu
           python tests/cpugate_r1.py "${opts[@]}" -- "$BASE" "${candidates[@]}" > speed.txt
-          cat speed.txt
           {
             echo '```text'
             cat speed.txt
@@ -74,6 +69,3 @@ jobs:
             speed.txt
             speed.json
           overwrite: true
-      - name: Compare backward child chains at doubling depths
-        if: always()
-        run: python -u du_scale.py
