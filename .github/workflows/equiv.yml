@@ -1,0 +1,137 @@
+name: Output equivalence
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Reference build path
+        type: string
+        default: builds/LuauDecompiler_v16k55.luau
+      new:
+        description: Candidate build path
+        type: string
+        default: builds/LuauDecompiler_v17_wip.luau
+      tests:
+        description: Suite path (tests/all.luau assembles the full live suite)
+        type: string
+        default: tests/all.luau
+      fuzz:
+        description: fuzz_r1 seed count
+        type: string
+        default: '300'
+      fuzz2:
+        description: fuzz_r2 seed count
+        type: string
+        default: '100'
+      fuzz3:
+        description: fuzz_r3b seed count
+        type: string
+        default: '100'
+      malformed:
+        description: Truncations and corruptions per suite case (each)
+        type: string
+        default: '30'
+      shards:
+        description: Number of shards (1–256)
+        type: string
+        default: '8'
+
+permissions:
+  contents: read
+
+env:
+  REF: ${{ inputs.ref }}
+  NEW: ${{ inputs.new }}
+  TESTS: ${{ inputs.tests }}
+  FUZZ: ${{ inputs.fuzz }}
+  FUZZ2: ${{ inputs.fuzz2 }}
+  FUZZ3: ${{ inputs.fuzz3 }}
+  MALFORMED: ${{ inputs.malformed }}
+  SHARDS: ${{ inputs.shards }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      indices: ${{ steps.plan.outputs.indices }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          [[ "$SHARDS" =~ ^[1-9][0-9]{0,2}$ && "$SHARDS" -le 256 ]] || exit 2
+          for count in "$FUZZ" "$FUZZ2" "$FUZZ3" "$MALFORMED"; do
+            [[ "$count" =~ ^[0-9]+$ ]] || exit 2
+          done
+          echo "indices=$(jq -cn --argjson n "$SHARDS" '[range($n)]')" >> "$GITHUB_OUTPUT"
+
+  compare:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.indices) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Compare observable results
+        env:
+          K: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          if [[ "$TESTS" == tests/all.luau ]]; then
+            cat tests/hand_r1.luau tests/hand_r2.luau tests/regress.luau > tests/all.luau
+          fi
+          grep -q '^--== .' -- "$TESTS"
+          python tests/equiv_r2.py "$REF" "$NEW" "$TESTS" \
+            --fuzz "$FUZZ" --fuzz2 "$FUZZ2" --fuzz3 "$FUZZ3" \
+            --malformed "$MALFORMED" --shard "$K/$SHARDS" | tee "equiv-$K.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: equiv-${{ matrix.shard }}
+          path: equiv-${{ matrix.shard }}.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verdict:
+    needs: [plan, compare]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: equiv-*
+          merge-multiple: true
+          path: results
+      - name: Require complete shards and zero differences
+        env:
+          STATUS: ${{ needs.compare.result }}
+        shell: bash
+        run: |
+          python - "$SHARDS" "$STATUS" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import re, sys
+          from pathlib import Path
+
+          total = different = 0
+          for k in range(int(sys.argv[1])):
+              log = Path(f"results/equiv-{k}.txt").read_text()
+              counts = re.findall(r"^compared (\d+) results, (\d+) differ\n# COMPLETE$", log, re.M)
+              if len(counts) != 1:
+                  raise SystemExit(f"Missing or ambiguous completion for shard {k}")
+              n, d = map(int, counts[0])
+              if d != len(re.findall(r"^DIFF ", log, re.M)):
+                  raise SystemExit(f"Inconsistent DIFF count for shard {k}")
+              total += n
+              different += d
+          print(f"Compared {total} results, {different} differ.")
+          sys.exit(0 if total and not different and sys.argv[2] == "success" else 1)
+          PY
