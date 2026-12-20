@@ -2920,17 +2920,19 @@ function Lifter:tryCtorBuffer(s, must, cinfo)
 			if tg.t == "reg" then
 				-- O2 still loads unused inlined arguments. A dead upvalue read
 				-- has no effects, but a global lookup can run a getter or fail.
-				local i = self.p.code[self.curPc]
+				local p = self.p
+				local i = p.code[self.curPc]
 				if not (i and not i.pseudo and (i.op == OP.GETUPVAL or i.op == OP.GETIMPORT) and i.a == tg.r
 					and not REF_CAPTURED[tg.r] and i.defUses and i.defUses[tg.r] and #i.defUses[tg.r] == 0) then
 					return false
 				end
 				if i.op == OP.GETUPVAL then
-					return true
+					return true -- Drop the dead upvalue read instead of buffering it.
 				end
-				local value = self.p.code[i.pc + i.size]
-				local store = value and self.p.code[value.pc + value.size]
+				local value = p.code[i.pc + i.size]
+				local store = value and p.code[value.pc + value.size]
 				if pe.ctorBuf or not (store and not store.dead and not value.dead and not value.pseudo
+					and p.blockOf[value.pc] == p.blockOf[i.pc] and p.blockOf[store.pc] == p.blockOf[i.pc]
 					and store.ctor and store.b == must[1] and store.a == value.a
 					and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
 					and (value.op == OP.LOADN or value.op == OP.LOADK or value.op == OP.LOADKX
@@ -8556,8 +8558,8 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 			if i.op ~= OP.GETUPVAL or u ~= i.pc + i.size then
 				return false
 			end
-			local store = ui.op == OP.MOVE and p.code[u + ui.size] or ui
-			local tbl = store.ctor and pending[store.b]
+			local store = if ui.op == OP.MOVE then p.code[u + ui.size] else ui
+			local tbl = store and store.ctor and blockOf[store.pc] == blockOf[i.pc] and pending[store.b]
 			if not (tbl and tbl.e.t == "table" and tbl.pc < i.pc and not store.dead
 				and (store.op == OP.SETTABLEN or store.op == OP.SETTABLEKS)
 				and store.a == (ui.op == OP.MOVE and ui.a or r)) then
