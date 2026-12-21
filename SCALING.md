@@ -3741,3 +3741,49 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | nested_captures | O2g0 | 1024 | 2.070 | 2.076 | 1.980 | 1.980 |
 
 </details>
+
+## [Run 50702784276 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50702784276/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `90022645c1b6585103cf69b281a15b9ae44a6c27` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `90022645c1b6585103cf69b281a15b9ae44a6c27` (sha256 `f3ef440cb934`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dn #41 | O1g2 | 32 | 1.031 | 1.013 | 0.995 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 0.935 | 1.089 | 0.677 | 0.911 | 1.087 | DIFF | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dn | O1g2 | 8 | 1.790 | 1.736 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 2.022 | 1.988 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.066 | 2.049 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.351 | 2.264 | 2.812 | 3.618 |
+| dn | O2g0 | 16 | 1.947 | 2.221 | 1.700 | 1.976 |
+| dn | O2g0 | 32 | 1.878 | 2.038 | 2.078 | 2.284 |
+
+</details>
+
+## [Run 50702798481 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/50702798481/attempts/1)
+
+- Base: `991c4fecda69f7bed40ffe5cdef0f00cdf06a727:builds/LuauDecompiler_v17_wip.luau` @ `991c4fecda69f7bed40ffe5cdef0f00cdf06a727` (sha256 `18ceb438e862`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `90022645c1b6585103cf69b281a15b9ae44a6c27` (sha256 `f3ef440cb934`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dn #41 | O1g2 | 32 | 1.047 | 1.008 | 0.941 | 1.268 | 1.268 | same | XPASS  |
+| dn #41 | O2g0 | 32 | 1.086 | 1.095 | 0.998 | 1.087 | 1.087 | same | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dn | O1g2 | 8 | 1.768 | 1.732 | 2.022 | 2.022 |
+| dn | O1g2 | 16 | 1.959 | 1.916 | 2.294 | 2.294 |
+| dn | O1g2 | 32 | 2.178 | 2.111 | 2.528 | 2.528 |
+| dn | O2g0 | 8 | 2.204 | 2.195 | 3.618 | 3.618 |
+| dn | O2g0 | 16 | 2.192 | 2.219 | 1.976 | 1.976 |
+| dn | O2g0 | 32 | 2.056 | 2.055 | 2.284 | 2.284 |
+
+</details>
