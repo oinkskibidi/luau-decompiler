@@ -9,11 +9,12 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 193 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 155 | Open/signed ledger reproducers; not a passing gate |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
+| `regress.d/NNNN-ledger-*.luau` from the 32b99c7 refresh | 38 | BV, CH, CI, CQ, CS, CY, DD, DJ, DO, DP, DT, DW and DY |
 | `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
 | `regress.d/0058-rd11-r9.luau` | 1 | Gated inlined early return (RD11) |
 | `regress.d/0152-cr-cross-level-power.luau` | 2 | Cross-level power base constness (CR, #152) |
@@ -27,6 +28,9 @@ Another three moved with the cross-level table-order fix for #69.
 One CR case moved with the #152 fix, alongside a new regression case.
 Seven moved after the [wide register-window comparison](https://github.com/oinksmodels/luau-decompiler/actions/runs/50680896945).
 The RD11 inlined early return moved after the [#58 diagnostic](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684798026).
+The [32b99c7 refresh](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690835061)
+moved 38 cases from closed issues. Twelve names have a `_LEDGER` suffix
+to distinguish them from existing focused regressions.
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
