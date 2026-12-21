@@ -303,6 +303,28 @@ even if earlier lines are removed. A non-reproducing input, including an
 `address_only` difference, fails the job. Copy the
 Luau source from the summary or download `reduced-case/reduced.luau`.
 
+## Coverage map (`equiv.yml`, `coverage=true`)
+
+`tests/coverage_r1.py` shows which decompiler code the suites and generators
+never execute. It inserts counter statements into a copy of the build on the
+same lines, so build line numbers do not change. Counters go at function
+entries, statement-level `then`/`elseif`/`else` arms, loop, `repeat` and `do`
+bodies, and the missing `else` of an if statement. If-expressions are left
+unchanged. Each of 4 shards decompiles its inputs with both the plain and the
+instrumented build, in normal and forced mode at all nine configs. Any
+difference between the two outputs fails the run. Inputs are the live suite
+(hand, regress, regress.d), `style`, `style_forced`, the module cases and
+fixtures, and about 300 seeds of each generator. `fuzz` scales the generator
+seed counts in percent (100 = the defaults in `GENERATOR_SEEDS`). The
+`coverage-report` artifact maps every counter to `src/` module and line. It
+lists uncovered functions and uncovered branches inside functions that ran,
+and the code only generators reach. Short `error(`/`assert(` bodies are
+skipped. `new` must be a repository path generated from the current `src/`.
+
+```sh
+ci_dispatch.sh equiv.yml BRANCH -f coverage=true -f new=builds/LuauDecompiler_v17_wip.luau -f fuzz=100
+```
+
 ## Relative speed
 
 Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
@@ -493,6 +515,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
 | `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
+| `coverage_r1.py run BUILD --shard K/N --out F.json` | Statement coverage of a build over suites and generators; `report` maps it to `src/`. |
 | `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
 | `fuzz_r6.py BUILD S N MODES` | Literal round trips, assignment order and iteration. |
 | `fuzz_r7.py BUILD S N MODES` | Proxy operators, floating-point conditions, interpolation and fractional loops. |
