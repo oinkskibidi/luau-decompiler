@@ -150,7 +150,8 @@ def main():
         _keep, offs = H.code_offsets(open(build).read())
     tally = {}
     t0 = time.time()
-    print(f"# stress_r1 build={build} configs={cfgs} modes={modes}", flush=True)
+    config_label = cfgs or f"{defaults} (source_nesting_locals: +O1g2)"
+    print(f"# stress_r1 build={build} configs={config_label} modes={modes}", flush=True)
     for fam, (gen, sizes) in FAMILIES.items():
         if fams and fam not in fams:
             continue

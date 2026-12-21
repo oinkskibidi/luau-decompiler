@@ -14681,6 +14681,12 @@ function Printer:hoistChoice(node, fctx, sc, list0, seqAt, stmtOf, reach, decls,
 	return wraps, p, adjAt
 end
 
+-- An if arm already supplies this entire scope. Keep the planned local ends, but omit the extra do/end.
+local function redundantArmWrap(node, opts, pick, w)
+	return node.ifArm and pick == opts[1] and #pick.wraps == 1 and w[1] == 1 and w[2] == node.N
+		and not node.tightWraps and not w.recs and not pick.adjAt
+end
+
 -- v16k fix_scopes: choose the wraps of every block of the tree, outermost first, and insert them into out in one pass.
 -- A block keeps the v13b choice (opts[1]: the output of earlier versions) whenever it stays within Luau's limit once
 -- the enclosing blocks' chosen wraps have ended their locals (`closedAbove`); otherwise it takes its best choice, which
@@ -14753,10 +14759,7 @@ function Printer:placeWraps(root)
 					endsAt[w[2]] = endsAt[w[2]] or {}
 					table.insert(endsAt[w[2]], w[1])
 				end
-				-- An if arm already supplies this entire scope. Keep the planned local ends, but omit the extra do/end.
-				local armScope = node.ifArm and pick == opts[1] and #pick.wraps == 1 and w[1] == 1 and w[2] == node.N
-					and not w.recs and not pick.adjAt
-				if not armScope then
+				if not redundantArmWrap(node, opts, pick, w) then
 					table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
 						recs = w.recs })
 				end
