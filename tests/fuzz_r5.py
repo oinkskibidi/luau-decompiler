@@ -19,7 +19,9 @@ Families (seed % 9):
 From seed 1000000 the cycle is eight tuned families (seed % 8): frames_head2, tables_ctor2, tables_stores2,
 folding_env2, multret_observe (select("#") and table.pack().n through inlined calls), identity_observe
 (getmetatable, rawequal and rawlen), coroutine_observe (coroutine.running/isyieldable inside inlined helpers) and
-xpcall_observe (a message handler reading debug.info frames). Earlier seeds keep their programs.
+xpcall_observe (a message handler reading debug.info frames). From seed 2000000 the five tuned families that found
+nothing are replaced by frames_contexts, multret_inlined, closure_sharing, coroutine_frames and xpcall_inlined.
+Earlier seeds keep their programs.
 
 Observations are printed: debug.info frames (f, a, n, s), stack depth, traceback line counts, #t with holes,
 pairs/next order (deterministic for a given table layout), ipairs counts and environment-replaced builtin
@@ -698,13 +700,190 @@ FAMILIES = (frames_unrolled, frames_factory, frames_recursion, frames_head, tabl
             folding_env, pressure_locals, pressure_params)
 
 
+OBSERVE2 = [
+    "function OBS(tag)",
+    "    local d = 0",
+    '    while debug.info(d + 1, "f") do',
+    "        d += 1",
+    "    end",
+    '    print(tag, who(debug.info(2, "f")), d)',
+    "end",
+]
+
+
+def inlinable_helpers(r):
+    """Small local functions that O2 inlines into fixed-result call sites; each reports its caller."""
+    return [
+        "local function h1(x)", '    OBS("h1")', f"    return x + {r.randint(1, 5)}", "end",
+        "local function h2(x, y)", "    if x > y then", '        OBS("h2a")', "        return x", "    end",
+        '    OBS("h2b")', "    return y", "end",
+        "local function h3(x)", "    return h1(x) * 2", "end",
+        "local function h4(x, y)", f"    local z = x * {r.randint(2, 4)}", '    OBS("h4")', "    return z - y", "end",
+    ]
+
+
+def call_contexts(r):
+    calls = ["h1(v)", "h2(v, 2)", "h3(v)", "h4(v, 1)", "h1(h2(v, 0))", "h2(h1(v), h3(v))"]
+
+    def c():
+        return r.choice(calls)
+
+    pool = [
+        lambda: f"local a = {c()}\n    print(a)",
+        lambda: f"local t = {{{c()}, k = {c()}, [{c()}] = 1}}\n    print(#t, t.k)",
+        lambda: f'if {c()} > {r.randint(1, 6)} then\n        OBS("then")\n    end',
+        lambda: f"acc += {c()}",
+        lambda: f"print(`<{{{c()}}}>`)",
+        lambda: f"print({c()}, {c()})",
+        lambda: f"local b = {c()} and {c()} or {c()}\n    print(b)",
+        lambda: f"for i = 1, {r.randint(1, 3)} do\n        acc += h2(i, v)\n    end",
+        lambda: f"box.n = {c()}\n    box.n += {c()}",
+        lambda: f"local s = {{n = 1}}\n    s.n *= {c()}\n    print(s.n)",
+        lambda: f"local q, w = {c()}, {c()}\n    print(q - w)",
+        lambda: f"print(-{c()}, not {c()}, #tostring({c()}))",
+    ]
+    body = ["local acc = 0", "local box = {n = 0}"]
+    for _ in range(r.randint(3, 7)):
+        body += r.choice(pool)().split("\n    ")
+    body.append(r.choice(["return acc + box.n", f"return {c()}", "return h1(acc)"]))
+    return body
+
+
+def frames_contexts(r):
+    lines = [*REPORT, *WHO, *OBSERVE2, *inlinable_helpers(r)]
+    lines += ["local function m(v)", *block(call_contexts(r), 4), "end"]
+    if r.random() < 0.5:
+        lines += ["local function outer(v)", "    local function inner(w)", "        return m(w) + h1(w)", "    end",
+                  "    return inner(v)", "end"]
+    else:
+        lines += ["local function outer(v)", "    return m(v)", "end"]
+    lines += known(["h1", "h2", "h3", "h4", "m", "outer"])
+    lines += [f"report(pcall(outer, {r.randint(-2, 4)}))", f"print(m({r.randint(-3, 5)}))"]
+    return lines
+
+
+def multret_inlined(r):
+    lines = [*REPORT,
+             "local function pair(x)", "    return x, x + 1", "end",
+             "local function maybe(x)", "    if x > 0 then", "        return x, nil, 3", "    end",
+             "    return nil, nil, nil", "end",
+             "local function one(x)", "    return x", "end",
+             "local function none(x)", "    x += 1", "end",
+             "local function swap(a, b)", "    return b, a", "end"]
+    producers = ["pair(v)", "maybe(v)", "one(v)", "none(v)", "swap(v, nil)", "swap(nil, v)", "pair(one(v))",
+                 "maybe(pair(v))"]
+
+    def p():
+        return r.choice(producers)
+
+    pool = [
+        lambda: f"local a, b, c = {p()}\n    print(a, b, c)",
+        lambda: f"local a, b = {p()}, {p()}\n    print(a, b)",
+        lambda: f'print(select("#", {p()}), select("#", ({p()})))',
+        lambda: f"print(table.pack({p()}).n, table.pack({p()}, {p()}).n)",
+        lambda: f"local t = {{{p()}, {p()}}}\n    print(#t, rawlen(t), t[1], t[2], t[3])",
+        lambda: f"print({p()})",
+        lambda: f"print(({p()}))",
+        lambda: f"local x = ({p()} or 0) + 1\n    print(x)",
+        lambda: f"local a, b = swap({p()})\n    print(a, b)",
+        lambda: f'print(select("#", swap({p()})), select("#", one({p()})))',
+        lambda: f"do\n        local a, b, c, d = {p()}, {p()}\n        print(a, b, c, d)\n    end",
+    ]
+    body = []
+    for _ in range(r.randint(5, 10)):
+        body += r.choice(pool)().split("\n    ")
+    return lines + ["local function m(v)", *block(body, 4), "end", "m(1)", "m(-1)", "m(0)"]
+
+
+def closure_sharing(r):
+    """Closures that capture only never-reassigned locals may be shared (DUPCLOSURE); others are fresh."""
+    decls = [
+        ("local k = {v}", True),
+        ("local k\n    k = {v}", False),
+        ("local k = {v}\n    k = k", False),
+        ("local k = nil\n    if flag then\n        k = {v}\n    else\n        k = -{v}\n    end", False),
+        ("local k = if flag then {v} else -{v}", True),
+        ("local j, k = 0, {v}", True),
+        ("local k = {v}\n    k += 0", False),
+        ("local k = one({v})", True),
+        ("local k\n    do\n        k = {v}\n    end", False),
+        ("local k = {v}\n    if false then\n        k = 1\n    end", False),
+        ("local k = {v}\n    local function set(x)\n        k = x\n    end", False),
+    ]
+    decl, _ = r.choice(decls)
+    decl = decl.replace("{v}", str(r.randint(1, 9)))
+    shape = r.choice(["loop", "factory", "twice"])
+    lines = [*REPORT, "local function one(x)", "    return x", "end"]
+    body = decl.split("\n    ")
+    if shape == "loop":
+        body += ["local fs = {}", f"for i = 1, {r.randint(2, 4)} do",
+                 r.choice(["    fs[i] = function() return k end", "    fs[i] = function() return k + 1 end",
+                           "    local c = k\n        fs[i] = function() return c end",
+                           "    local c = i // 9\n        fs[i] = function() return c, k end"]), "end",
+                 "print(rawequal(fs[1], fs[2]), fs[1]() == fs[2](), #fs)"]
+    elif shape == "factory":
+        body += ["local function make()", "    return function()", "        return k", "    end", "end",
+                 "local a, b = make(), make()", "print(rawequal(a, b), a(), b())"]
+    else:
+        body += ["local got = {}", "for i = 1, 2 do", "    got[i] = function(x)", "        return x + k", "    end",
+                 "end", "print(rawequal(got[1], got[2]), got[1](1), got[2](2))"]
+    lines += ["local function run(flag)", *block([x for line in body for x in line.split("\n    ")], 4), "end",
+              "run(true)", "run(false)", "print(rawequal(run, run))"]
+    return lines
+
+
+def coroutine_frames(r):
+    lines = [*REPORT, *WHO, *OBSERVE2, *inlinable_helpers(r)]
+    steps = r.sample(["v = h1(v)", "v = h2(v, 2)", "v = h3(v)", "v = h4(v, 1)", 'OBS("body")',
+                      "v = coroutine.yield(h1(v)) or v", "v = coroutine.yield(h2(v, 0), v) or v"], r.randint(3, 5))
+    lines += ["local function body(v)", *block(steps, 4), "    return v, h1(v)", "end"]
+    lines += known(["h1", "h2", "h3", "h4", "body"])
+    lines += ["local co = coroutine.create(body)"]
+    lines += [f"report(coroutine.resume(co, {r.randint(-2, 4)}))" for _ in range(4)]
+    lines += ["local w = coroutine.wrap(function(v)", "    local a = h1(v)", "    coroutine.yield(a)",
+              "    return h2(a, v)", "end)", f"print(w({r.randint(0, 3)}), w())"]
+    return lines
+
+
+def xpcall_inlined(r):
+    lines = [*REPORT, *WHO,
+             "local function handler(e)", "    local parts = {}",
+             f"    for lv = 1, {r.randint(3, 5)} do", '        parts[#parts + 1] = who(debug.info(lv, "f"))', "    end",
+             '    return table.concat(parts, ",") .. "|" .. (if type(e) == "string" then strip(e) else type(e))',
+             "end",
+             "local function check(x)", "    if x < 0 then", '        error("neg", 0)', "    end", "    return x",
+             "end",
+             "local function plus(x)", "    return check(x) + 1", "end",
+             "local function idx(t)", "    return t.x", "end",
+             "local function lvl(x)", "    if x > 1 then", '        error("big", 2)', "    end", "    return x",
+             "end"]
+    calls = ["check(v)", "plus(v)", "idx(v > 0 and {x = v} or nil)", "lvl(v)", "plus(plus(v))", "check(lvl(v))"]
+    body = [f"local r{i} = {r.choice(calls)}" for i in range(r.randint(1, 3))]
+    body.append(f"return r0 + {r.randint(1, 4)}")
+    lines += ["local function run(v)", *block(body, 4), "end",
+              "local function wrap(v)", "    return run(v)", "end"]
+    lines += known(["check", "plus", "idx", "lvl", "run", "wrap", "handler", "xpcall", "error"])
+    for v in r.sample(range(-2, 4), 3):
+        lines.append(r.choice([f"print(xpcall(wrap, handler, {v}))", f"print(xpcall(run, handler, {v}))",
+                               f"print(xpcall(function() return run({v}) end, handler))"]))
+    return lines
+
+
 # Seeds from TUNED_START use tuned and new families; earlier seeds keep their original programs.
 TUNED_START = 1_000_000
 TUNED = (frames_head2, tables_ctor2, tables_stores2, folding_env2, multret_observe, identity_observe,
          coroutine_observe, xpcall_observe)
 
 
+# Round 2 keeps the productive tuned families and replaces those that found nothing on main.
+ROUND2_START = 2_000_000
+ROUND2 = (frames_contexts, tables_ctor2, tables_stores2, folding_env2, multret_inlined, closure_sharing,
+          coroutine_frames, xpcall_inlined)
+
+
 def family_for(seed):
+    if seed >= ROUND2_START:
+        return ROUND2[seed % len(ROUND2)]
     if seed >= TUNED_START:
         return TUNED[seed % len(TUNED)]
     return FAMILIES[seed % len(FAMILIES)]

@@ -151,7 +151,8 @@ class WorkflowTools(unittest.TestCase):
 
     def test_r5_reference(self):
         tuned = fuzz_r5.TUNED_START
-        seeds = [*range(5 * len(fuzz_r5.FAMILIES)), *range(tuned, tuned + 8 * len(fuzz_r5.TUNED))]
+        seeds = [*range(5 * len(fuzz_r5.FAMILIES)), *range(tuned, tuned + 8 * len(fuzz_r5.TUNED)),
+                 *range(fuzz_r5.ROUND2_START, fuzz_r5.ROUND2_START + 8 * len(fuzz_r5.ROUND2))]
         for seed in seeds:
             src = source_for("", "", "fuzz_r5", seed)
             self.assertEqual(src, fuzz_r5.gen(seed))

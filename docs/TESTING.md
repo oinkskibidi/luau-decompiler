@@ -257,9 +257,14 @@ with hand-written copies, long, reassigned, nested and multi-local constructors,
 `setfenv`. They also add new observers: `select("#", ...)` and `table.pack(...).n`
 through inlined calls, `getmetatable`/`rawequal`/`rawlen` identity,
 `coroutine.running`/`isyieldable` inside inlined helpers, and `xpcall` handlers
-that read `debug.info` frames. Use `--dump SEED` to reproduce one. The CI
-helper tests run seeds 0–44 and 1000000–1000063 on the reference VM at all
-nine configs.
+that read `debug.info` frames. From 2000000 onward, the five tuned families
+that found nothing on main are replaced. The new ones call small inlinable
+helpers that report their caller and stack depth from varied expression contexts,
+call multret helpers in truncating and expanding positions, compare closures with
+`rawequal` (shared versus fresh closures), and observe frames from inside coroutines
+and `xpcall` handlers. Use `--dump SEED` to reproduce one. The CI helper tests run
+seeds 0–44, 1000000–1000063 and 2000000–2000063 on the reference VM at all nine
+configs.
 
 `fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
 floats and constant folding, compound proxy updates, iterator mutation and
