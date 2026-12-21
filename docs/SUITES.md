@@ -9,18 +9,22 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 164 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 118 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `regress.d/0027-ledger-long-loops.luau` | 6 | Gated generic-for jump trampoline reproducers (CZ) |
 | `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
+| `regress.d/NNNN-ledger-*.luau` from the 32b99c7 refresh | 38 | BV, CH, CI, CQ, CS, CY, DD, DJ, DO, DP, DT, DW and DY |
 | `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
-| `regress.d/0152-cr-cross-level-power.luau` | 2 | Cross-level power base constness (CR, #152) |
+| `regress.d/0058-rd11-r9.luau` | 1 | Gated inlined early return (RD11) |
+| `regress.d/0152-cr-cross-level-power.luau` | 1 | Gated power base constness case (CR, #152), plus one new regression not counted here |
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
-The counts above track the imported sections. Six of the original 222 ledger
+The counts above track the imported sections. Of the original 222 ledger cases,
+104 are now gated and 118 remain in `open_bugs.luau`. Six
 cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after [the constructor, loop and vararg triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684183071).
@@ -28,9 +32,15 @@ Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
 Six long-loop cases moved after [k64–70 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682240176).
-The DA comparison-chain reproducer for #28 moved to `style.luau` to gate its no-state-machine directive.
 CZ04 and CZ05 also pass behavior checks but remain in the ledger because
 [both still use the state machine](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685992865) in all nine configurations.
+The DA comparison-chain reproducer for #28 moved to `style.luau` to gate its no-state-machine directive.
+One CR case moved with the #152 fix, alongside a new regression case.
+Seven moved after the [wide register-window comparison](https://github.com/oinksmodels/luau-decompiler/actions/runs/50680896945).
+The RD11 inlined early return moved after the [#58 diagnostic](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684798026).
+The [32b99c7 refresh](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690835061)
+moved 38 cases from closed issues. Twelve names have a `_LEDGER` suffix
+to distinguish them from existing focused regressions.
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 
