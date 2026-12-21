@@ -4689,6 +4689,48 @@ do
 		if not kind or kind == "V" or #e.args == 0 then
 			return fn
 		end
+		local pureMemo = {}
+		local function pureNumTree(tr)
+			if tr == "N" then
+				return true
+			elseif type(tr) ~= "table" or tr.lib then
+				return false
+			elseif tr.v then
+				local cached = pureMemo[tr.v]
+				if cached ~= nil then
+					return cached
+				end
+				pureMemo[tr.v] = false
+				local ok = not tr.v.fixfWritten and pureNumTree(tr.v.fixfTree)
+				pureMemo[tr.v] = ok
+				return ok
+			elseif tr.op == "neg" then
+				return pureNumTree(tr.x)
+			elseif tr.op == "arith" then
+				return pureNumTree(tr.l) and pureNumTree(tr.r)
+			end
+			return false
+		end
+		local function inertNum(a)
+			local t = a.t
+			if t == "k" then
+				return a.kind == "number" and FIXF_ALWAYS or nil
+			elseif t == "reg" or t == "upval" then
+				local v = fixfVar(a, fctx)
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM
+					or not pureNumTree(v.fixfTree) then
+					return nil
+				end
+				return fixfNumber(fixfFold(a, fctx))
+			elseif t == "un" and a.op == "-" then
+				return inertNum(a.e)
+			elseif t == "bin" and FIXF_ARITH[a.op] then
+				local l = inertNum(a.l)
+				local r = l and inertNum(a.r)
+				return r and fixfAll(l, r) or nil
+			end
+			return nil
+		end
 		local c = FIXF_ALWAYS
 		for _, a in e.args do
 			if a.t == "reg" or a.t == "upval" then
@@ -4698,8 +4740,14 @@ do
 					return fn
 				end
 				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
-			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+			elseif a.kind == "vector" then
 				return fn
+			elseif a.t ~= "k" and not Lifter.constTree(a) then
+				local ac = inertNum(a)
+				if not ac then
+					return fn
+				end
+				c = fixfAll(c, ac)
 			end
 		end
 		if c == FIXF_ALWAYS then
