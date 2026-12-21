@@ -1,9 +1,8 @@
 # Testing the decompiler
 
-**Project agents: no local tests on the owner's laptop.** Reserve its CPU
-for agents. Use Git, `gh`, file editing and the read-only capacity helpers
-locally. Run every check on GitHub Actions, including actionlint, Python
-compilation, bundle tests, gates, hunts, reductions and benchmarks. Push a
+Run every check on GitHub Actions, including actionlint, Python compilation,
+bundle tests, gates, hunts, reductions and benchmarks. Locally, use only Git,
+`gh`, file editing and the read-only capacity helpers. Push a
 branch, open a PR and inspect `gh pr checks` and `gh run view --log-failed`.
 The Python examples below describe commands on a runner, not local validation.
 Runners use Python 3.12 and `python -m pip install -r requirements.txt` from
