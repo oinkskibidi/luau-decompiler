@@ -120,7 +120,7 @@ for kind in LOOPS:
     FAMILIES[f"guards_plain_{kind}"] = (lambda n, kind=kind: guards_plain(kind, n), [3, 6, 1000])
     FAMILIES[f"guards_alternating_{kind}"] = (lambda n, kind=kind: guards_alternating(kind, n), [10, 400])
 FAMILIES.update({
-    "source_nesting_locals": (source_nesting_locals, [50, 190]),
+    "source_nesting_locals": (source_nesting_locals, [50, 118, 119, 120, 190]),
     "do_blocks": (do_blocks, [100, 400]),
     "do_blocks_nested_if": (do_blocks_nested_if, [110, 150]),
     "elseif_chain": (elseif_chain, [300, 900]),
@@ -144,7 +144,7 @@ def main():
     if "--modes" in args:
         i = args.index("--modes"); modes = args[i + 1].split(","); del args[i:i + 2]
     build = args[0]
-    cfgs = cfgs or [(0, 0), (1, 1), (2, 2), (2, 0), (0, 2)]
+    defaults = [(0, 0), (1, 1), (2, 2), (2, 0), (0, 2)]
     decs = {m: H.Decompiler(build, ", forceDispatch=true" if m == "forced" else "") for m in modes}
     if "roblox" in modes:
         _keep, offs = H.code_offsets(open(build).read())
@@ -154,9 +154,10 @@ def main():
     for fam, (gen, sizes) in FAMILIES.items():
         if fams and fam not in fams:
             continue
+        configs = cfgs or (defaults + [(1, 2)] if gen is source_nesting_locals else defaults)
         for n in sizes:
             src = gen(n)
-            for O, g in cfgs:
+            for O, g in configs:
                 bc = H.compile_src(src, O, g)
                 if bc[:1] == b"\x00":
                     tally["badtest"] = tally.get("badtest", 0) + 1
@@ -166,6 +167,10 @@ def main():
                     t1 = time.time()
                     inp = H.roblox_encode(bc, offs(bc)) if m == "roblox" else None
                     st, det, text = H.check(d, src, O, g, bc=bc, decomp_input=inp)
+                    if st == "pass" and gen is source_nesting_locals and (O, g) == (1, 2) and m == "normal":
+                        lines = [line.strip() for line in text.splitlines()]
+                        if "do" in lines or sum(line.startswith("if ") for line in lines) != n:
+                            st, det = "shape", f"expected {n} nested ifs without extra do blocks"
                     tally[st] = tally.get(st, 0) + 1
                     fb = " state-machine" if text and "state machine" in text else ""
                     print(f"{'ok  ' if st == 'pass' else 'FAIL'} [{m}] {fam} n={n} O{O}g{g} {st}{fb} "

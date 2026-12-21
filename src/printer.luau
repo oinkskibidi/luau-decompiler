@@ -1545,6 +1545,9 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	if isRoot then
 		self:placeWraps(node)
+	elseif node.sc then
+		local parent = fctx.blockStack[#fctx.blockStack]
+		node.ifArm = parent.stmts[parent.index].t == "if"
 	end
 	if not noScope then
 		fctx:popScope()
@@ -2430,8 +2433,13 @@ function Printer:placeWraps(root)
 					endsAt[w[2]] = endsAt[w[2]] or {}
 					table.insert(endsAt[w[2]], w[1])
 				end
-				table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
-					recs = w.recs })
+				-- An if arm already supplies this entire scope. Keep the planned local ends, but omit the extra do/end.
+				local armScope = node.ifArm and pick == opts[1] and #pick.wraps == 1 and w[1] == 1 and w[2] == node.N
+					and not w.recs and not pick.adjAt
+				if not armScope then
+					table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
+						recs = w.recs })
+				end
 			end
 			if not pick.adjAt then
 				local gone, closed, decls = {}, 0, node.decls
