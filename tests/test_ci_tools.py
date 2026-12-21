@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import fuzz_r4
 import fuzz_r5
 import fuzz_r6
+import fuzz_r7
 import harness_r3 as H
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
@@ -17,6 +18,19 @@ from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_r7_reference(self):
+        seeds = range(20 * len(fuzz_r7.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r7", seed)
+            self.assertEqual(src, fuzz_r7.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertTrue(trace.endswith("\nmain\ttrue\n=> RET 0: "), trace[-200:])
+                    self.assertNotRegex(trace, r"(?:table|function): 0x[0-9a-fA-F]+")
+        print(f"fuzz_r7 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs", flush=True)
+
     def test_r6_reference(self):
         seeds = range(20 * len(fuzz_r6.FAMILIES))
         for seed in seeds:
