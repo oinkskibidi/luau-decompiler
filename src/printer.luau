@@ -3803,7 +3803,7 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
-		local name = self:newLocalName(fctx, r, s.pc, v)
+		local name = self:newLocalName(fctx, r, s.pc, v, s.localHint)
 		local declared = fctx:declare(r, name)
 		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
 			and not fctx.p.locvars and fctx.p.refCaptured[r] then

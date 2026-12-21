@@ -10554,6 +10554,9 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	self:appendStmts(thenB, tail.stmts)
 	local branch = table.clone(tail)
 	branch.cond, branch.stmts = Reg(r), {}
+	if self.forwardRecovery then
+		branch.prefixPreds = ch.inChain
+	end
 	local rest = {}
 	local nextPc = self:conditional(rest, branch, e, ctx)
 	-- v16j: orient a staged flag toward its actual consumer, not the bytecode's taken edge (regress R047-R053).
@@ -10796,6 +10799,148 @@ function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
 	return t
 end
 
+-- An inlined operand can branch around another operand *and* its test.
+-- Restrict staging to a forward, single-entry prefix with two normal exits.
+-- A fresh hoisted local starts nil; only the edge entering its block sets it.
+function Structurer:stageForward(out, ch, ft, other, e, ctx)
+	local s = ch.nodes[1].term.pc
+	if not self.forwardRecovery[s] or not ch.inChain or ft <= s or ft >= other or other >= e or other - ft > 200 then
+		return nil
+	end
+	local prefixPreds = ch.nodes[1].prefixPreds
+	local p, blocks, far = self.p, {}, nil
+	local pc = ft
+	while pc < other do
+		local b = p.blockAt[pc]
+		if not b or b.endPc <= pc or b.endPc > other then return nil end
+		pc = b.endPc
+		if not self.reachable[b] then continue end
+		if #blocks >= 24 or #b.succ ~= (b.cond and 2 or 1) then return nil end
+		for _, pred in b.preds do
+			if self.reachable[pred] then
+				if b.start == ft then
+					if not ch.inChain[pred.start] and not (prefixPreds and prefixPreds[pred.start])
+						and not (isJumpOnly(pred) and pred.start == ch.ft
+						and #pred.preds == 1 and ch.inChain[pred.preds[1].start]) then return nil end
+				elseif pred.start < ft or pred.start >= b.start then
+					return nil
+				end
+			end
+		end
+		for _, i in b.insns do
+			if i.deinlined or i.capRefs or i.capVals or i.op == OP.CLOSEUPVALS or i.op == OP.NEWCLOSURE
+				or i.op == OP.DUPCLOSURE or i.op == OP.CAPTURE or (i.op == OP.CALL and i.c == 0)
+				or (i.op == OP.GETVARARGS and i.b == 0) or (i.op == OP.CALL and i.b == 0)
+				or (i.op == OP.SETLIST and i.c == 0) then return nil end
+		end
+		if b.term and not (b.cond and COND_JUMPS[b.term.op] or b.term.op == OP.JUMP or b.term.op == OP.JUMPX) then
+			return nil
+		end
+		for _, dest in b.succ do
+			local t = dest.start
+			if t <= b.start or t > e then return nil end
+			if t > other then
+				if far and t ~= far then return nil end
+				far = t
+			end
+		end
+		table.insert(blocks, b)
+	end
+	if not far or #blocks < 2 then return nil end
+	local hoist, flags, body = self:hoistInfo(ft, other), {}, {}
+	local function flag(t)
+		if not flags[t] then
+			flags[t] = p.nextTemp()
+			table.insert(hoist, { r = flags[t], pc = s, name = "cond" })
+		end
+		return flags[t]
+	end
+	local function edge(t, at)
+		if t == other then return {} end
+		return { { t = "assign", targets = { Reg(flag(t)) }, values = { K(true, "boolean") }, pc = at } }
+	end
+	for _, b in blocks do
+		local stmts = table.clone(b.stmts)
+		if b.cond then
+			local at = b.term.pc
+			table.insert(stmts, { t = "if", cond = b.cond, thenB = edge(jumpTarget(b.term), at),
+				elseB = edge(b.endPc, at), pc = at, s = at, m = b.endPc, hoist = {} })
+		else
+			self:appendStmts(stmts, edge(b.succ[1].start, b.start))
+		end
+		if b.start == ft then
+			self:appendStmts(body, stmts)
+		else
+			table.insert(body, { t = "if", cond = Reg(flag(b.start)), thenB = stmts, pc = b.start,
+				s = b.start, m = b.endPc, hoist = self:hoistInfo(b.start, b.endPc) })
+		end
+	end
+	table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = body, pc = s, s = s, m = other, hoist = hoist })
+	-- The synthetic test represents the exits of the entire prefix. Keep
+	-- that information local to this branch, never on the original CFG.
+	local incoming = table.clone(ch.inChain)
+	for _, b in blocks do incoming[b.start] = true end
+	local branch = { start = other - 1, endPc = other, stmts = {}, cond = Reg(flag(far)), prefixPreds = incoming,
+		term = { op = OP.JUMPIF, pc = other - 1, size = 1, jt = far } }
+	return self:conditional(out, branch, e, ctx)
+end
+
+-- A dead end jump after a returning arm marks a shared one-block tail.
+-- One intervening sibling jumps over it; the siblings on both sides need it.
+function Structurer:siblingTail(out, b, ch, ft, other, e, ctx)
+	if ft >= other or other >= e then return nil end
+	local last = self:blockEndingAt(other)
+	if not last or not last.term or (last.term.op ~= OP.JUMP and last.term.op ~= OP.JUMPX) then return nil end
+	local x, s = jumpTarget(last.term), b.term.pc
+	local fl = self.sibling
+	if fl then
+		if e ~= fl.tail or x ~= fl.join or not self.reachable[last] or last.start < ft or ctx.cont ~= fl.cont
+			or fl.left >= ft or fl.right < other or fl.used then return nil end
+		-- Only the final jump may leave the arm: the assignment below must
+		-- not also run on a path reaching the shared tail directly.
+		local pc = ft
+		while pc < other do
+			local bb = self.p.blockAt[pc]
+			if not bb or bb.endPc <= pc or bb.endPc > other then return nil end
+			for _, dest in bb.succ do
+				if bb ~= last and (dest.start <= pc or dest.start >= other) then return nil end
+			end
+			pc = bb.endPc
+		end
+		fl.used = true
+		local sub = table.clone(ctx)
+		sub.depth = (ctx.depth or 0) + 1
+		local arm = self:range(ft, last.term.pc, sub)
+		table.insert(arm, { t = "assign", targets = { Reg(fl.r) }, values = { K(true, "boolean") }, pc = last.term.pc })
+		table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = arm, elseB = self:range(other, e, ctx),
+			pc = s, s = s, m = e, hoist = self:hoistInfo(s, e) })
+		return e
+	end
+	local tail = self.p.blockAt[x]
+	if not self.forwardRecovery[s] or self.reachable[last] or not ctx.cont or not tail or tail.term
+		or x <= other or tail.endPc ~= e or not self.reachable[tail] then return nil end
+	local left, right = x, other
+	for _, pred in tail.preds do
+		if self.reachable[pred] then
+			if pred.start < other or pred.start >= x then return nil end
+			left, right = math.min(left, pred.start), math.max(right, pred.start)
+		end
+	end
+	if left >= right then return nil end
+	fl = { r = self.p.nextTemp(), tail = x, join = e, left = left, right = right, cont = ctx.cont }
+	self.sibling = fl
+	table.insert(out, { t = "assign", targets = { Reg(fl.r) }, values = { K(false, "boolean") }, pc = s, localHint = "exited" })
+	local merge = self:conditionalBody(out, b, e, ctx)
+	self.sibling = nil
+	if merge ~= x or not fl.used then
+		self:unstructured(out, "unconfirmed shared tail", s)
+		return e
+	end
+	table.insert(out, { t = "if", cond = Un("not", Reg(fl.r)), thenB = table.clone(tail.stmts),
+		pc = x, s = x, m = e, hoist = self:hoistInfo(x, e) })
+	return e
+end
+
 function Structurer:conditionalBody(out, b, e, ctx)
 	local p = self.p
 	local ch = self:chain(b, e)
@@ -10933,6 +11078,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	local staged = self:stageCondition(out, ch, ft, other, e, s, ctx)
 	if staged then
 		return staged
+	end
+	if self.forwardRecovery then
+		local recovered = self:siblingTail(out, b, ch, ft, other, e, ctx) or self:stageForward(out, ch, ft, other, e, ctx)
+		if recovered then return recovered end
 	end
 	if other > ft and other <= e then
 		local thenEnd, merge = other, other
@@ -15908,7 +16057,7 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
-		local name = self:newLocalName(fctx, r, s.pc, v)
+		local name = self:newLocalName(fctx, r, s.pc, v, s.localHint)
 		local declared = fctx:declare(r, name)
 		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
 			and not fctx.p.locvars and fctx.p.refCaptured[r] then
@@ -17862,6 +18011,15 @@ local function analyzeProto(chunk, p)
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
 			retry.sharedElse = previous.sharedElseWanted
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.failedConditions then
+			local previous = retry
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
+			retry.sharedElse, retry.forwardRecovery = previous.sharedElse, previous.failedConditions
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then
