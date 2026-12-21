@@ -9,7 +9,8 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 201 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 194 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
@@ -22,6 +23,7 @@ cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/lu
 Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50661985011).
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
+Seven moved after the [wide register-window comparison](https://github.com/oinksmodels/luau-decompiler/actions/runs/50680896945).
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 

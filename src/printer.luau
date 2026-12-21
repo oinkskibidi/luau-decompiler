@@ -199,11 +199,24 @@ function Printer:rtPrelude()
 	return table.concat(lines, "\n") .. "\n"
 end
 
+-- Only wide windows can exhaust 255 registers alongside at most 200 locals.
+-- Use print sequences, not PCs: a copied exit can occur at two different depths.
+function Printer:noteWindow(fctx, width)
+	if width > 55 and not fctx.dispatch and fctx.blockNode then
+		local seq = fctx.seq
+		fctx.windows = fctx.windows or {}
+		local prior = fctx.windows[seq]
+		if not prior or prior.width < width then
+			fctx.windows[seq] = { at = seq, change = 0, width = width, root = fctx.localRoot }
+		end
+	end
+end
+
 -- v16k read2: the same declaration/sequence boundaries used by scope wrapping give the
 -- actual printed peak. Retry only constructor rewrites whose temporaries are active above 200 (R2).
 function Printer:checkCtorLocals(fctx)
 	local p = fctx.p
-	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable) then
+	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable and not fctx.windows) then
 		return
 	end
 	local roots = {}
@@ -220,6 +233,16 @@ function Printer:checkCtorLocals(fctx)
 			table.insert(events, { at = v.localEnd or ((fctx.seq or 0) + 0.5), change = -1, var = v })
 		end
 	end
+	-- A zero-change sample sees the locals before the statement declares its
+	-- results. Window widths never contribute to the local peak or owner checks.
+	local pressure
+	if fctx.windows then
+		for _, site in fctx.windows do
+			if roots[site.root] then
+				table.insert(roots[site.root], site)
+			end
+		end
+	end
 	local peak = 0
 	for _, events in roots do
 		table.sort(events, function(a, b)
@@ -227,6 +250,13 @@ function Printer:checkCtorLocals(fctx)
 		end)
 		local active, count = {}, 0
 		for _, event in events do
+			if event.width then
+				if count + event.width > 255 then
+					pressure = pressure or {}
+					pressure[event.at] = event.width
+				end
+				continue
+			end
 			count += event.change
 			active[event.var] = event.change == 1 or nil
 			peak = math.max(peak, count)
@@ -256,6 +286,20 @@ function Printer:checkCtorLocals(fctx)
 		self.retryCtor = true
 	end
 	p.printedLocalPeak = math.max(p.printedLocalPeak or 0, peak)
+	if fctx.windows then
+		local skip = self.chunk.ctorSkip[p.id]
+		if skip and skip.tightWrap then
+			-- A later chunk-wide retry can change the printed body and raise its peak independently of these cuts.
+			if peak > skip.tightWrap.peak then
+				skip.tightWrap.peak = peak
+			end
+		elseif pressure and peak <= 200 then
+			skip = skip or {}
+			self.chunk.ctorSkip[p.id] = skip
+			skip.tightWrap = { peak = peak, sites = pressure }
+			self.retryCtor = true
+		end
+	end
 end
 
 -- v16k fix-r4a R3b: the most locals active at one point of a printed function (root = its fctx.localRoot), counted on
@@ -568,6 +612,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		return obj .. "[" .. self:expr(key, fctx, 0) .. "]"
 	elseif t == "call" then
+		if #e.args >= 54 then
+			self:noteWindow(fctx, #e.args + (e.method and 2 or 1))
+		end
 		if e.method then
 			local s = self:interp(e, fctx)
 			if s then
@@ -615,6 +662,16 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local ls, rs
 		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
+			if op == ".." and ctxPrec ~= prec and fctx.p.maxstack > 55 then
+				-- Luau reserves the right spine together, then evaluates calls
+				-- into scratch registers above it. Never reassociate its operands.
+				local width, part = 2, r
+				while part.t == "bin" and part.op == ".." do
+					width += 1
+					part = part.r
+				end
+				self:noteWindow(fctx, width + 2)
+			end
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
@@ -1571,6 +1628,47 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	end
 end
 
+-- Refine only a selected plain wrap, never the local-limit plans.
+function Printer:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
+	local tight = fctx.p.ctorSkip and fctx.p.ctorSkip.tightWrap
+	if not (tight and fctx.windows and #wraps > 0) then
+		return
+	end
+	-- A window inside a nested block cuts before its enclosing statement.
+	local seqAt, lineAt = node.seqAt, node.lineAt
+	local cuts = {}
+	for seq, width in tight.sites do
+		local site = fctx.windows[seq]
+		if site and site.root == fctx.localRoot and site.width == width
+			and seq > seqAt[1] and seq <= seqAt[node.N + 1] then
+			cuts[stmtOf(seq)] = true
+		end
+	end
+	for _, w in wraps do
+		local lo = w[1]
+		for m = lo + 1, w[2] do
+			if not cuts[m] then
+				continue
+			end
+			-- Keep every declaration used at or beyond the cut outside,
+			-- including closure captures and repeat's until condition.
+			local first, stop = nil, m
+			for n = m - 1, lo - 1, -1 do
+				if n == lo - 1 or (reach[n] and reach[n] >= stop) then
+					if first and lineAt[first] < lineAt[stop] then
+						node.tightWraps = node.tightWraps or table.clone(wraps)
+						table.insert(node.tightWraps, { first, stop - 1, tight = true })
+					end
+					first, stop = nil, n
+				elseif node.decls[n] then
+					first = n
+				end
+			end
+			lo = m
+		end
+	end
+end
+
 -- v16k fix_scopes: the candidate wraps of one block, as node.opts = { { wraps = { {a, b}, ... }, peak = P }, ... }:
 -- opts[1] is the v13b choice (no wraps when the block declares at most WRAP_LIMIT locals), opts[2] (only when
 -- opts[1] exceeds Luau's limit and opts[2] does better) the exact choice. peak = the most locals active at any point
@@ -1778,6 +1876,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local wraps = {}
 	if own > WRAP_LIMIT then
 		choose(1, N, active, 0, false, wraps)
+		self:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
 	end
 	-- the exact choice (computed only where the given choice exceeds the limit)
 	local function exactChoice()
@@ -2291,7 +2390,8 @@ function Printer:placeWraps(root)
 		local closedAt = pick.adjAt or {}
 		if #pick.wraps > 0 then
 			local endsAt = {}
-			for _, w in pick.wraps do
+			local wraps = if node.tightWraps and pick.wraps == node.opts[1].wraps then node.tightWraps else pick.wraps
+			for _, w in wraps do
 				-- v16k integ: read2's R2 bookkeeping (k12 did this in wrapScopes for its chosen wraps): a picked wrap
 				-- ends the printed locals declared inside it; wrap choice and emitted text unchanged.
 				-- v16k integ (D1 x read2 R2): a hoisting wrap's own hoisted locals (w.recs) are declared before its `do`:
@@ -2324,8 +2424,12 @@ function Printer:placeWraps(root)
 						v.localEnd = math.min(v.localEnd or math.huge, hi + 0.5)
 					end
 				end
-				endsAt[w[2]] = endsAt[w[2]] or {}
-				table.insert(endsAt[w[2]], w[1])
+				-- The extra ends count in checkCtorLocals, but must not change
+				-- which plan an inner block selects.
+				if not w.tight then
+					endsAt[w[2]] = endsAt[w[2]] or {}
+					table.insert(endsAt[w[2]], w[1])
+				end
 				table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
 					recs = w.recs })
 			end
