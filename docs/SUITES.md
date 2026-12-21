@@ -5,11 +5,11 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | File under `tests/` | Cases | Use |
 |---|---:|---|
 | `regress.luau` | 1,884 | Ordinary behavior suite with mode and option directives |
-| `style.luau` | 100 | Normal readability and behavior |
+| `style.luau` | 101 | Normal readability and behavior, including the DA ledger case |
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 165 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 164 | Open/signed ledger reproducers; not a passing gate |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
@@ -28,6 +28,7 @@ Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
 Six long-loop cases moved after [k64–70 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682240176).
+The DA comparison-chain reproducer for #28 moved to `style.luau` to gate its no-state-machine directive.
 CZ04 and CZ05 also pass behavior checks but remain in the ledger because
 [both still use the state machine](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685992865) in all nine configurations.
 The live `regress.luau` also retains

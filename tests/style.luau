@@ -2971,3 +2971,35 @@ local function connect(flag)
 	return conn
 end
 print(fib(10), connect(true), connect(false))
+
+--== DA_RD11_CF1_and_or_condition_with_else_then_any_loop_whole_function_state_machine
+-- fix_close close hunt (2026-11-04), readability, NOT close family (no capture in it): found by gen/mut_close.py seed 89
+-- (base FC_AX06 + the mutant's dump loop), reduced by line delta-debugging. An if/else whose condition is
+-- `(A and B) or C` with CALL operands, followed by ANY loop (for-in, numeric for, while; anywhere after it), turns the
+-- WHOLE function into a normal-mode state machine at O0 and O1 (g0-g2); O2 is structured. Correct output (behaviour
+-- passes), unreadable. Every build: v16j 9f81ae72, k16 789eb582, k28+sl3+a7 6fba9dc5, k43'' f273b9e4. Not triggered by
+-- `A or C`, `A and B`, local-variable operands, no else arm, or no loop after it. Structurer messages (diagnostic copy
+-- logging Structurer:unstructured) at O0g0: `conditional jump to 25 at pc 17` (the `and` arm's true edge into the
+-- then-block), `conditional jump to 27 at pc 23`, `unexpected jump to pc 28 at pc 26` (the then-arm's jump to the merge,
+-- which is the loop's setup). ROOT CAUSE (instrumented copy, Structurer:chain / conditionalBody logging): the middle
+-- operand `N(2) >= N(9)` compiles to `JUMPIFLE R(N(9)), R(N(2))` with N(2) evaluated first; the decompiler prints it in
+-- bytecode operand order `fn1(9) <= v3` and so must hoist `local v3 = fn1(2)` to keep the evaluation order. That
+-- statement makes the block fail Structurer:isCondOnly (`#b.stmts == 0`), so Structurer:chain stops at the first test
+-- (exits 11,19 instead of one 3-test chain with exits 25,27); the split chain is only structured by staging a `cond`
+-- flag AND duplicating the merge tail (without the loop the output is `cond = ...; if cond then if 6 == fn1(1) then
+-- v1 = 5 print(v1) return end else v1 = 5 print(v1) return end v1 = 10 print(v1)`), and a tail holding a loop is not
+-- duplicable -> state machine. Variants: the same condition written in bytecode order `(N(10) < N(3)) and (N(9) <=
+-- N(2))` or with only the FIRST operand swapped is structured at all levels; `A or (B > C)` / `A and (B > C)` too.
+-- Suggested fix direction (not implemented): print a comparison whose right operand was evaluated first as the swapped
+-- comparison (`N(2) >= N(9)`; Luau compiles `x >= y` to `LE y, x` with x evaluated first: same bytecode, no hoist).
+-- Ledger: an RD11 trigger (normal-mode state-machine fallbacks; fix_gij) or a lifter readability row -- lead decides.
+--@ absent: state machine
+local function N(i) return i end
+local a
+if ((N(3) > N(10)) and (N(2) >= N(9))) or (6 == N(1)) then
+	a = 5
+else
+	a = 10
+end
+for _, f in ipairs({}) do print("x", f()) end
+print(a)
