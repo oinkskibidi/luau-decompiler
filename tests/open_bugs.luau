@@ -12847,27 +12847,6 @@ local function adder(k)
 end
 print(adder(2)(3))
 
---== RD11_r9_inlined_early_return
--- readability case (no behaviour bug: the probe passes all configs; judge the printed code).
--- RD11: O2 inlines `find`; its `return i` inside the loop made the structurer give up and print `check` with the
--- normal-mode state-machine fallback (`_pc` dispatch) at O2g2 (seed-22 class; see also fix_s22, merged k3).
--- Source: gen_r4b REPORT section 6 (AG/gen_r4b/REPORT.md) probe rd/p5/r9_inlined_early_return.luau (shipped as extra/gen_r4b_rd/p5/r9_inlined_early_return.luau).
--- Readability backlog.
-local function find(t, x)
-	for i, v in ipairs(t) do
-		if v == x then
-			return i
-		end
-	end
-	return nil
-end
-local function check(list)
-	local a = find(list, 3)
-	local b = find(list, 9)
-	return a, b
-end
-print(check({1, 2, 3}))
-
 --== RD13_RD10_RD13_r_underscore
 -- readability case (no behaviour bug: the probe passes all configs; judge the printed code).
 -- RD10: `local _, n = string.gsub(...)` is printed `local v1, n = ...` (all O at g2);
