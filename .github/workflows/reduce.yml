@@ -17,14 +17,14 @@ on:
       generator:
         description: Source of the test case
         type: choice
-        options: [suite, fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4, fuzz_r5, fuzz_r6]
+        options: [suite, fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4, fuzz_r5, fuzz_r6, fuzz_r7]
         default: suite
       seed:
         description: Numeric seed for the generator
         type: string
         default: ''
       config:
-        description: Optimization and debug levels, e.g. O2g0
+        description: Optimization and debug levels, e.g. O2g0 or O1g1->O2g1
         type: string
         required: true
       mode:

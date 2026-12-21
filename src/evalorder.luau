@@ -32,6 +32,32 @@ local function isCopyLeaf(x)
 	end
 	return false
 end
+-- closureWrittenSet follows transitive SETUPVALs. Also require a completed,
+-- structured analysis for each capturing child; decline forwarded cells and
+-- restored inline bodies rather than relying on incomplete write information.
+local function readOnlyFastcallCopy(a)
+	local cs = Lifter.csLate
+	if not cs or not CLOSURE_WRITTEN or a.t ~= "reg" or not a.seq or CLOSURE_WRITTEN[a.r] then
+		return false
+	end
+	if not cs.knownCaptors then
+		local chunk = cs.chunk
+		local sites = Lifter.closureSites(chunk).byParent
+		local known = {}
+		for _, site in sites[cs.p.id] do
+			local q = chunk.protos[site.child]
+			for _, cap in site.caps do
+				if cap.a == 1 then
+					known[cap.b] = known[cap.b] ~= false and q ~= nil and not q.failed and q.structErrors == 0
+						and #site.caps == q.nups and not chunk.inlineCallers[q.id] and #sites[q.id] == 0
+				end
+			end
+		end
+		cs.knownCaptors = known
+	end
+	return cs.knownCaptors[a.r] == true
+end
+
 -- v16i: `parent` = nearest enclosing value that has an evaluation order (seq); recorded as e.orderParent so a
 -- violation can write out the outermost late value instead of a piece of it (findOrderViolation)
 local function evalOrder(e, list, parent)
@@ -57,8 +83,14 @@ local function evalOrder(e, list, parent)
 			if Lifter.csLate and Lifter.fastcallLike(e) then
 				Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can reorder these arguments
 			end
-			for _, a in e.args do
-				evalOrder(a, list, me)
+			if e.lateCopy and readOnlyFastcallCopy(e.args[1]) then
+				-- The first argument is a read-only REF copy. Keep its real
+				-- position in the FASTCALL replay below, not a second, earlier read.
+				evalOrder(e.args[2], list, me)
+			else
+				for _, a in e.args do
+					evalOrder(a, list, me)
+				end
 			end
 		elseif not Lifter.fastcallLike(e) then
 			for _, a in e.args do

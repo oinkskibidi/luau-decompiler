@@ -1,0 +1,94 @@
+# Coverage map: v17_wip at main 32b99c7
+
+Source: `equiv.yml` with `coverage=true`, run
+[50690806039](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690806039), artifact `coverage-report`
+(full per-branch list). Inputs were:
+- suite: 2,066 cases
+- style: 102 cases; style_forced: 10 cases
+- modules: 35 cases and fixtures
+- 300 seeds each of fuzz_r1, r2, r3a, r3a2, r3b, r4, r5 and r6
+
+That made 82,719 decompiles in normal and forced mode at nine configs. Instrumented and plain output were identical in
+all of them.
+
+Counter coverage: 6,576/7,657 (85.9%). That is 556/593 functions and 6,020/7,064 branches. Of the counters never
+reached in functions that did run, 398 are `then` arms and 225 are ifs whose condition was never false.
+
+The report treats short bodies that only raise an error as defensive and leaves them out of the lists: 37 such
+branches, mostly bytecode-reader bounds checks and dispatch limits. The list below was checked against the report
+after that filter. All its entries remain.
+
+## Ten uncovered areas most likely to hide wrong-output bugs
+
+Ranked by how directly the code decides printed behaviour, and by how plausibly ordinary programs reach it. Each entry
+gives the `src/` location, what never ran, and a source shape that should reach it.
+
+1. **`repeat ... until` closed by a conditional back jump**: `structurer.luau:1792`, 40 lines of
+   `Structurer:loop`, never ran.
+   - The `until` chain search, the continue target and `checkRepeatContinue` for this form have no input.
+   - Shape: a `repeat` body ending in a compound `until a and b or f(x)`, with `continue` inside the body and locals
+     captured in the body and read by the condition. Vary it at O0 and O1/O2, where the compiler may fold the
+     condition into the back edge.
+2. **Writes after `continue` to captured locals in `repeat` bodies**: `structurer.luau:259-270` (12 lines). The
+   conflict checks never fired. This is a known class of scope bugs (an until-condition reading a local declared in
+   the body).
+   - Shape: `repeat local v = ...; if c then continue end; v = ...; fs[#fs+1] = function() return v end until v > n`.
+3. **Constant reverse arithmetic (`SUBRK`/`DIVRK`)**: `lifter.luau:220, 237, 1241, 1416, 1539`. Five chains never
+   ran: the constant-number walk, `constValue` and `constExprOf` for `k - x` and `k / x`. Their `ADDK` and `SUBK`
+   counterparts are covered, so `1 - x` and `2 / x` inside folded or captured-constant expressions are untested.
+   - Shape: `local x = 3; local y = 10 - x; local z = 1 / (2 - y)`, with captured constants and `^` exponents fed by
+     `k - x` (the CR family), at O2.
+4. **Constructor template values (`NEWTABLE` with a constant table template whose values are known)**:
+   `lifter.luau:2028`, 7 lines, never ran. Luau 0.6xx emits table constants with values in bytecode version 6+.
+   `bytecode.luau:322` and `:333` (`K_TABLECONST` and `K_CLASSSHAPE`) also never ran.
+   - Shape: record-only literals with constant values (`{a = 1, b = "x", c = true}`), compiled by a compiler version
+     that emits them. If pluau 0.1.2 never emits them, this needs a newer compiler, or hand-assembled bytecode via the
+     robust tests.
+5. **Dispatch-mode constructor moves near the local budget**: `dispatch.luau:759-897`.
+   - `moveDispatchCtors` undoes moves over budget (17 lines) and has a fill-at budget path (10 lines).
+   - `splitNeed` (70 lines) and `dispatchUsedCount` (50 lines) never ran at all.
+   - Forced mode never hit the case where a constructor move does not fit without spilling.
+   - Shape: forced mode, a function with 150–190 live locals and a multi-item table constructor whose items are
+     split by calls, with the table used after a branch.
+6. **The generic-for iterator helper in dispatch output**: `dispatch.luau:1865`, 78 lines, plus `:2136-2153`.
+   - The `_iter` helper (`__iter`, `pairs`/`next` normalization) and the packed (>100 variables) form never ran.
+   - It is only emitted for multi-entry generic loops, which none of the inputs produced.
+   - Shape: a forced-mode `for k, v in t do` whose body is entered from two places, e.g. the loop inside a
+     `goto`-like structure produced by `break` out of a nested loop plus a `continue` into the outer generic loop,
+     with tables carrying `__iter`.
+7. **Multret values stored before use and read back**: `lifter.luau:107` and `:732` (`__rt.pack`), `:359`
+   (`__rt.unpack`) and `:100` (grouped pending assignment).
+   - The pack/unpack round trip for a multret call or `...` that the lifter must keep in a register never ran.
+   - Shape: `local t = f(...)` where `f` returns several values and the register is then passed to a multret
+     position after an intervening side effect, e.g. `local a = g() ; h(a, ...)` patterns at O2 that keep a vararg
+     alive across a call. A wrong round trip would drop or add values.
+8. **Captured-local liveness in the lazy def-use mode**: `analysis.luau:1047-1112` and `driver.luau:639-690`.
+   - The lazy mode never ran (budget > 8 × instructions + 4096 uses), so neither did `defUsesOf`, `reachingDefs`,
+     `webs` and the other functions at `analysis.luau:1112-1590`, about 500 lines.
+   - That path replaces the eager def-use lists for large functions, and every later analysis reads it.
+   - Shape: one function with 300+ instructions that is straight-line or nearly so (single-successor blocks) and has
+     many reads, e.g. 400 `x = x + t[i]` statements with a few captured locals and a loop at the end. Use O0 and O2.
+9. **Value regions and evaluation order around method calls**:
+   - `valueregions.luau:149` (7 lines): a method call on a copied object whose arguments run code. Never ran.
+   - `evalorder.luau:248` (8 lines): a table constructor inside an expression whose call content decides the order.
+     Only one generator (r3b) reaches the neighbouring branches.
+   - Shape: `local o = obj; local v = if c then o:m(f()) else {g(), k = h()}`, with a later write to `obj` between,
+     so order matters.
+10. **Self/receiver naming and shadowing in the printer**: `printer.luau:538-548` (12 lines), `1121-1130` (10),
+    `3719-3726` (7), `947`, and `598` (11, `rawcall`).
+    - The checks that a later declaration hides an outer variable of the same name never ran.
+    - So did the outer-local `self` detection and the `self2` rename for closures that de-inlined calls reach.
+    - These choose printed names, so a miss changes which variable an expression reads.
+    - Shape: methods (`function T:m()`) that create closures capturing `self`, an outer local named `self` in a
+      non-method function, and the same name redeclared in nested scopes after a closure captures the first one, at
+      O2 with g2 debug names.
+
+## Not ranked (likely unreachable with pluau 0.1.2 output, or diagnostics)
+
+- `bytecode.luau` `disassembleProto`, `fmtConst`, `Decompiler.disassemble` and `readVar64`. These are debugging
+  helpers, and 64-bit integer constants are never emitted by this compiler (`expr.luau:35`, `printer.luau:469`,
+  `int64`).
+- `driver.luau` `parseAuto` branches (opcode-key detection with explicit options), `Decompiler._profile` and
+  `lap` with `PROFILE`. The harness always passes the same options.
+- `deinline.luau:1772` (error rebuild after a failure inside the de-inline loop) and `blocks.luau:1174`/`1245`
+  (retry after an ordering violation in batch mode). These are recovery paths.

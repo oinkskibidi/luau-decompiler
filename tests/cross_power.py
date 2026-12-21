@@ -1,6 +1,7 @@
 """Cross-optimization regressions: the whole trace must match one original endpoint."""
 from collections import Counter
 from pathlib import Path
+import re
 import sys
 
 from harness_r3 import CONFIGS, Decompiler, code_offsets, load_cases, roblox_encode, run_program
@@ -15,6 +16,8 @@ def compare(build):
     cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
     cases.extend(load_cases("tests/regress.d/0069-stripped-table-order.luau"))
     cases.extend(load_cases("tests/regress.d/0126-buffered-table-stores.luau"))
+    fastcalls = load_cases("tests/regress.d/0005-fastcall-captured-argument.luau")
+    cases.extend(case for case in fastcalls if case[0] != "AO_S384_LOCAL_LIMIT")
     keep, offsets = code_offsets(Path(build).read_text())
     plain = Decompiler(build)
     forced = Decompiler(build, ", forceDispatch=true")
@@ -24,11 +27,18 @@ def compare(build):
         before = failures.total()
         originals = {cfg: run_program(src, *cfg) for cfg in CONFIGS}
         assert all(ok for ok, _, _ in originals.values()), name
+        if name.startswith("AO_S384_"):
+            assert all("=> RET " in trace for _, trace, _ in originals.values()), name
+            if name.endswith("_WRITER"):
+                assert originals[0, 0][1] != originals[2, 0][1], name
         for source, (_, expected, bc) in originals.items():
             for mode, dec, data in (("normal", plain, bc), ("forced", forced, bc),
                                     ("roblox", plain, roblox_encode(bc, offsets(bc)))):
                 ok, text, errors = dec.decompile(data)
                 assert ok and not errors, (name, mode, source, text)
+                if name.startswith("AO_S384_") and source[0] == 2 and mode != "forced":
+                    inline = re.search(r"math\.max\(\w+, \(\w+\(4\)\)\)", text)
+                    assert bool(inline) == (not name.endswith("_WRITER")), (name, mode, source, text)
                 if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.

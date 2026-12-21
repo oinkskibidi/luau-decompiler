@@ -21,8 +21,17 @@ def exclusion(path, name, src):
         return "scaling"
 
 
-def cross_levels(build, cases):
+def cross_check(text, target, g, expected, alternate):
     """As in cross_power, accept either complete original trace, never a mix."""
+    ran, got, bc = H.run_program(text, target, g)
+    if not ran:
+        if bc[:1] == b"\0":
+            return "recompile", got
+        return ("timeout" if got == "TIMEOUT" else "harness"), got
+    return ("pass" if got in (expected, alternate) else "mismatch"), got
+
+
+def cross_levels(build, cases):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
@@ -43,9 +52,9 @@ def cross_levels(build, cases):
                     valid, alternate, _ = originals[target, g]
                     if target == o or not valid:
                         continue
-                    ran, got, _ = H.run_program(text, target, g)
-                    if not ran or got not in (expected, alternate):
-                        reason = "mismatch" if ran else "execution/compile error"
+                    status, got = cross_check(text, target, g, expected, alternate)
+                    if status != "pass":
+                        reason = "mismatch" if status == "mismatch" else "execution/compile error"
                         print(f"FAIL [{mode}] {name} O{o}g{g}->O{target}g{g} {reason}: "
                               f"{expected[:100]!r} or {alternate[:100]!r}, got {got[:100]!r}")
 
