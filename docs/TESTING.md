@@ -224,6 +224,15 @@ up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
 
+Set `cross=true` to run cross-level comparisons **instead** of the default
+same-level checks. Use `normal`, `roblox` or both; `forced` is ignored and
+cannot be the only mode. At each debug level, check O1 to O2 and O2 to O1.
+At g2 only, also check O0 to O1 and O0 to O2. The original must run at both
+levels. Decompile the first level's bytecode and compile the result at the
+second level. Its whole trace must match one of the two original traces.
+Cross runs ignore `known` and report keys like
+`cross:fuzz_r1 [normal] 80001 O1g1->O2g1 mismatch`.
+
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
@@ -301,6 +310,11 @@ verifies the result again. For `mismatch`, it ignores hexadecimal addresses
 even if earlier lines are removed. A non-reproducing input, including an
 `address_only` difference, fails the job. Copy the
 Luau source from the summary or download `reduced-case/reduced.luau`.
+
+For the example cross key, use the same build and `-f generator=fuzz_r1
+-f seed=80001 -f 'config=O1g1->O2g1' -f mode=normal -f kind=mismatch`.
+The reducer checks the full trace against both endpoints, rejects address-only
+differences from either and preserves the first differing line pair for each.
 
 ## Coverage map (`equiv.yml`, `coverage=true`)
 

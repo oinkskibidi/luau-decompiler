@@ -1,5 +1,7 @@
 """Small hosted checks for the manual workflow helpers."""
 import argparse
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
@@ -11,6 +13,7 @@ import fuzz_r5
 import fuzz_r6
 import fuzz_r7
 import harness_r3 as H
+import hunt_r1
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
@@ -219,6 +222,46 @@ class WorkflowTools(unittest.TestCase):
                 repo_file(path)
         with self.assertRaises(ValueError):
             source_for("tests/hand_r1.luau", "basic_arith", "fuzz_r1", 0)
+
+    def test_cross_hunt_and_collection(self):
+        build = "builds/LuauDecompiler_v17_wip.luau"
+        args = ["hunt_r1.py", "run-cross", "--generator", "fuzz_r1", "--build", build,
+                "--seeds", "7:1", "--shards", "1", "--modes", "normal,forced,roblox"]
+        with (patch("sys.argv", args), patch("fuzz_r1.gen", return_value="return 7"),
+              patch.object(H, "Decompiler") as dec, redirect_stdout(StringIO()) as log):
+            dec.return_value.decompile.return_value = (True, 'print("different")', 0)
+            hunt_r1.main()
+        configs = ["O0g2->O1g2", "O0g2->O2g2"] + [
+            f"O{o}g{g}->O{3-o}g{g}" for o in (1, 2) for g in range(3)]
+        keys = sorted(f"cross:fuzz_r1 [{mode}] 7 {cfg} mismatch"
+                      for mode in ("normal", "roblox") for cfg in configs)
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "hunt-0.txt").write_text(log.getvalue())
+            groups = partition("7:1", 1)
+            self.assertEqual(collect(directory, "fuzz_r1", groups, set(keys), cross=True), (keys, []))
+            self.assertTrue(collect(directory, "fuzz_r1", groups, set())[1])
+
+    def test_cross_reduction_requires_one_whole_endpoint(self):
+        tail = "\n" + "x" * 250
+        with patch.object(H, "Decompiler") as dec, patch.object(H, "run_program") as run:
+            dec.return_value.decompile.return_value = (True, "output", 0)
+            status = oracle(None, "o1g1->o2g1", "normal", "mismatch")
+            left, right = "A\nB", "C\n0x123"
+
+            def check(got):
+                run.side_effect = [(True, trace + tail, b"bc") for trace in (left, right, got)]
+                return status("source")
+
+            self.assertEqual(check(left), "pass")
+            self.assertEqual(check(right), "pass")
+            self.assertEqual(check("C\n0xabc"), "address_only")
+            self.assertEqual(check("A\n0x123"), "mismatch")
+            self.assertEqual(check("C\nB"), "different_mismatch")
+            with self.assertRaises(ValueError):
+                oracle(None, "O0g1->O2g1", "normal", "mismatch")
+            with self.assertRaises(ValueError):
+                oracle(None, "O1g1->O2g1", "forced", "mismatch")
 
     def test_reduce_preserves_first_non_address_difference(self):
         with patch.object(H, "Decompiler") as decompiler:

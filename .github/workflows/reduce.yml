@@ -24,7 +24,7 @@ on:
         type: string
         default: ''
       config:
-        description: Optimization and debug levels, e.g. O2g0
+        description: Optimization and debug levels, e.g. O2g0 or O1g1->O2g1
         type: string
         required: true
       mode:
