@@ -12,6 +12,7 @@ import fuzz_r4
 import fuzz_r5
 import fuzz_r6
 import fuzz_r7
+import fuzz_r8
 import harness_r3 as H
 import hunt_r1
 from hunt_r1 import collect, partition
@@ -173,6 +174,20 @@ class WorkflowTools(unittest.TestCase):
                     ok, trace, _ = H.run_program(src, o, g)
                     self.assertTrue(ok, trace)
                     self.assertIn("\n=> RET ", trace)
+
+    def test_r8_reference(self):
+        seeds = range(6 * len(fuzz_r8.FAMILIES))
+        for seed in seeds:
+            src = source_for("", "", "fuzz_r8", seed)
+            self.assertEqual(src, fuzz_r8.gen(seed))
+            for o, g in H.CONFIGS:
+                with self.subTest(seed=seed, O=o, g=g):
+                    ok, trace, _ = H.run_program(src, o, g)
+                    self.assertTrue(ok, trace)
+                    self.assertIn("\n=> RET ", trace)
+                    self.assertFalse(trace.startswith("\n=>"), trace)
+                    self.assertNotRegex(trace, r"(?:table|function|thread): 0x[0-9a-fA-F]+")
+        print(f"fuzz_r8 reference: {len(seeds)} seeds x {len(H.CONFIGS)} configs", flush=True)
 
     def test_r4_detects_wrong_addition(self):
         build = Path("builds/LuauDecompiler_v17_wip.luau")
