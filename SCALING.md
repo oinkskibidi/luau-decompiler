@@ -7505,3 +7505,46 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | returns | O2g0 | 4096 | 2.505 | 2.482 | 2.031 | 2.031 |
 
 </details>
+
+## [Run 51591009429 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/51591009429/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `96376c5022d9a4b44be4da4290615bdafd8f402f` (sha256 `9f81ae725d84`)
+- Candidate: `96376c5022d9a4b44be4da4290615bdafd8f402f:builds/LuauDecompiler_v17_wip.luau` @ `96376c5022d9a4b44be4da4290615bdafd8f402f` (sha256 `178df74af4c2`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| dv #49 | O1g2 | 512 | 1.852 | 1.042 | 0.064 | 2.006 | 1.072 | DIFF | XPASS  |
+| dv #49 | O2g0 | 512 | 1.811 | 1.008 | 0.062 | 1.996 | 1.072 | DIFF | XPASS  |
+| logic #99 | O1g2 | 128 | 2.397 | 0.869 | 0.011 | 1.937 | 0.927 | DIFF | XPASS  |
+| logic #99 | O2g0 | 512 | 0.458 | 0.977 | 0.021 | 2.119 | 1.020 | DIFF | XPASS  |
+| nested_if #102 | O1g2 | 192 | 1.810 | 0.771 | 0.270 | 2.107 | 1.774 | DIFF | XFAIL bytes |
+| nested_if #102 | O2g0 | 192 | 1.686 | 0.769 | 0.311 | 0.987 | 0.987 | same | XPASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| dv | O1g2 | 64 | 2.473 | 1.783 | 4.072 | 2.028 |
+| dv | O1g2 | 128 | 2.846 | 1.949 | 4.058 | 2.092 |
+| dv | O1g2 | 256 | 3.604 | 2.144 | 4.029 | 2.140 |
+| dv | O1g2 | 512 | 3.616 | 1.978 | 4.006 | 2.066 |
+| dv | O2g0 | 64 | 2.485 | 1.552 | 3.981 | 2.024 |
+| dv | O2g0 | 128 | 2.970 | 1.989 | 3.993 | 2.090 |
+| dv | O2g0 | 256 | 3.382 | 2.133 | 3.993 | 2.139 |
+| dv | O2g0 | 512 | 3.641 | 1.897 | 3.987 | 2.065 |
+| logic | O1g2 | 64 | 4.127 | 1.692 | 3.064 | 1.846 |
+| logic | O1g2 | 128 | 6.719 | 1.970 | 4.783 | 1.959 |
+| logic | O2g0 | 64 | 4.186 | 1.388 | 2.991 | 1.878 |
+| logic | O2g0 | 128 | 6.668 | 1.975 | 4.700 | 1.974 |
+| logic | O2g0 | 256 | 1.189 | 2.007 | 4.456 | 2.038 |
+| logic | O2g0 | 512 | 1.587 | 1.930 | 4.237 | 2.019 |
+| nested_if | O1g2 | 24 | 2.191 | 2.069 | 2.562 | 2.562 |
+| nested_if | O1g2 | 48 | 2.477 | 2.512 | 2.916 | 2.916 |
+| nested_if | O1g2 | 96 | 2.922 | 1.720 | 3.270 | 3.270 |
+| nested_if | O1g2 | 192 | 4.210 | 1.694 | 5.675 | 3.578 |
+| nested_if | O2g0 | 24 | 2.137 | 1.999 | 1.720 | 1.720 |
+| nested_if | O2g0 | 48 | 2.746 | 2.845 | 1.837 | 1.837 |
+| nested_if | O2g0 | 96 | 3.031 | 1.700 | 1.911 | 1.911 |
+| nested_if | O2g0 | 192 | 3.414 | 1.708 | 2.055 | 2.055 |
+
+</details>
