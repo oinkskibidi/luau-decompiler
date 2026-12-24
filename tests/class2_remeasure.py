@@ -15,8 +15,11 @@ classifies the rows of one list. Each listed row is decompiled with all three bu
              makes, names or call shapes differ, or a decompile error
 The same pass decompiles every other O2 program-config with REF and CAND and reports those where CAND falls below
 REF on either metric (new rows). MAIN and CAND also decompile every input at the other six configs, and a test-only
-probe of their build text counts decompileOnce calls per decompile (attempts; 1 = no discarded retry). The report
-lists attempts per row and per config. The report also checks that REF and MAIN still give the listed values, and splits
+probe of their build text counts decompileOnce calls per decompile (attempts; 1 = no discarded retry) and classifies
+each retry: "inline" when the attempt before it changed the de-inlining retry state (outerSkip.noInline, inlinePlan,
+the site refusals in outerSkip.inline, or the per-call-site refusals keyed by caller), which covers BQ4.1's coverage
+and printed-binding retries; "other" otherwise (constructor, btTargetOnly, runtime helper, tail guards). The report
+lists both per config and per row. The report also checks that REF and MAIN still give the listed values, and splits
 real gaps into "g0 only" (no real gap at O2g1 or O2g2 for the same input, where debug names are available) and the rest.
 Inputs and options are those of readability_r1.py compare at seed scale 100 (coverage_r1.corpora, normal mode).
 """
@@ -100,23 +103,51 @@ def gap_diff(ref_text, cand_text, limit=30):
 ATTEMPT_ANCHOR = "local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)\n"
 
 
+# At each decompileOnce entry: a signature of the de-inlining retry state; a retry whose signature differs from the
+# previous attempt's was caused by de-inlining (BQ4.1 coverage, printed-binding or site refusals).
+INLINE_PROBE = """\tDecompiler.probeAttempts = (Decompiler.probeAttempts or 0) + 1
+\tdo
+\t\tlocal n = 0
+\t\tfor key, sites in outerSkip do
+\t\t\tif type(key) == "number" and type(sites) == "table" then
+\t\t\t\tfor _ in sites do
+\t\t\t\t\tn += 1
+\t\t\t\tend
+\t\t\telseif key == "inline" and type(sites) == "table" then
+\t\t\t\tfor _, pcs in sites do
+\t\t\t\t\tfor _ in pcs do
+\t\t\t\t\t\tn += 1
+\t\t\t\t\tend
+\t\t\t\tend
+\t\t\tend
+\t\tend
+\t\tlocal sig = (outerSkip.noInline and "N" or "") .. (outerSkip.inlinePlan ~= nil and "P" or "") .. n
+\t\tif Decompiler.probeSig ~= nil and sig ~= Decompiler.probeSig then
+\t\t\tDecompiler.probeInline = (Decompiler.probeInline or 0) + 1
+\t\tend
+\t\tDecompiler.probeSig = sig
+\tend
+"""
+
+
 def counted(build, tag):
-    """decompile(bc, *opts) -> (ok, text, attempts); attempts is None when the build has no decompileOnce anchor."""
+    """decompile(bc, *opts) -> (ok, text, (attempts, inline retries)), or None for a build without the anchor."""
     text = Path(build).read_text()
     if text.count(ATTEMPT_ANCHOR) != 1:
         dec = H.Decompiler(build)
         return lambda bc, *opts: (*dec.decompile(bc, *opts)[:2], None)
     path = Path(".scratch") / f"class2_attempts_{tag}.luau"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(text.replace(ATTEMPT_ANCHOR, ATTEMPT_ANCHOR
-                                 + "\tDecompiler.probeAttempts = (Decompiler.probeAttempts or 0) + 1\n", 1))
+    path.write_text(text.replace(ATTEMPT_ANCHOR, ATTEMPT_ANCHOR + INLINE_PROBE, 1))
     dec = H.Decompiler(str(path))
-    reset, count = dec.L.load_chunk("DEC.probeAttempts = 0"), dec.L.load_chunk("return DEC.probeAttempts")
+    reset = dec.L.load_chunk("DEC.probeAttempts, DEC.probeInline, DEC.probeSig = 0, 0, nil")
+    count = dec.L.load_chunk("return DEC.probeAttempts, DEC.probeInline")
 
     def decompile(bc, *opts):
         reset()
         ok, out, _ = dec.decompile(bc, *opts)
-        return ok, out, int(count()[0])
+        n, inline = count()
+        return ok, out, (int(n), int(inline))
     return decompile
 
 
@@ -163,9 +194,14 @@ def cmd_measure(argv):
             for who, count in (("candidate", nc), ("main", nm)):
                 if count is None:
                     attempts[f"{config} {who} unknown"] += 1
-                elif count > 1:
+                    continue
+                if count[0] > 1:
                     attempts[f"{config} {who} retried"] += 1
-            if (nc or 1) > 1 or (nm or 1) > 1:
+                if count[1]:
+                    attempts[f"{config} {who} inline"] += 1
+                if count[0] - 1 > count[1]:
+                    attempts[f"{config} {who} other"] += 1
+            if (nc or (1, 0))[0] > 1 or (nm or (1, 0))[0] > 1:
                 retries.append([corpus, name, config, nm, nc])
             if O != 2:
                 continue
@@ -251,12 +287,12 @@ def cmd_report(argv):
             if [r[3][i], r[4][i]] != want:
                 drift.append((*r[:3], METRICS[i], want, [r[3][i], r[4][i]]))
 
+    fmt = lambda x: "" if x is None else f"{x[0]}/{x[1]}"
     tsv = ["corpus\tname\tconfig\tfunctions_v16j\tfunctions_main\tfunctions_candidate\tcalls_v16j\tcalls_main"
            "\tcalls_candidate\tclass\treason\tmissing_calls\tnames_with_fewer_calls\tattempts_main\tattempts_candidate"]
     for r in rows:
         vals = [""] * 6 if r[3] is None else [r[j][i] for i in range(2) for j in (3, 4, 5)]
-        tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9]),
-                                       *("" if x is None else x for x in r[10:12])])))
+        tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9]), fmt(r[10]), fmt(r[11])])))
     Path(a.tsv).write_text("\n".join(tsv) + "\n")
 
     classes = ("recovered", "real gap", "other")
@@ -279,22 +315,27 @@ def cmd_report(argv):
     for c in classes:
         for why, count in collections.Counter(r[7] for r in by[c]).most_common():
             out.append(f"| {c} | {why or '-'} | {count} | {progs([r for r in by[c] if r[7] == why])} |")
-    one = [r for r in by["recovered"] if r[11] == 1]
+    one = [r for r in by["recovered"] if r[11] and r[11][0] == 1]
     out.append(f"\nRecovered with one attempt (no discarded retry): {len(one)} rows, {progs(one)} programs.")
     configs = sorted({k.split()[0] for k in attempts})
-    out += ["", "## Attempts (decompileOnce calls per decompile, every input, all nine configs)", "",
-            "| Config | Program-configs | Main retried (>1) | Candidate retried (>1) |", "|---|---|---|---|"]
-    for cfg in configs:
-        unknown = attempts[f"{cfg} candidate unknown"]
-        out.append(f"| {cfg} | {attempts[f'{cfg} program-configs']} | {attempts[f'{cfg} main retried']} | "
-                   f"{attempts[f'{cfg} candidate retried']}{f' ({unknown} unknown)' if unknown else ''} |")
-    tot = lambda who: sum(attempts[f"{c} {who} retried"] for c in configs)
-    out.append(f"| all | {sum(attempts[f'{c} program-configs'] for c in configs)} | {tot('main')} | "
-               f"{tot('candidate')} |")
-    worst = sorted(retries, key=lambda x: (-(x[4] or 0), x[:3]))
-    out += ["", f"Candidate retried in {sum(1 for x in retries if (x[4] or 1) > 1)} program-configs "
-            f"({len({tuple(x[:2]) for x in retries if (x[4] or 1) > 1})} programs). First 40 (main → candidate attempts):", ""]
-    out += [f"- {c} {nm} {cfg}: {m} → {n}" for c, nm, cfg, m, n in worst if (n or 1) > 1][:40]
+    out += ["", "## Retries (decompileOnce calls per decompile, every input, all nine configs)", "",
+            "Program-configs with a retry caused by de-inlining (BQ4.1 coverage, printed-binding or site refusals) and "
+            "with any other retry (constructor, btTargetOnly, runtime helper, tail guards). A program-config can have both.",
+            "", "| Config | Program-configs | Main de-inlining | Candidate de-inlining | Main other | Candidate other |",
+            "|---|---|---|---|---|---|"]
+    for cfg in [*configs, "all"]:
+        get = lambda kind: (sum(attempts[f"{c} {kind}"] for c in configs) if cfg == "all" else attempts[f"{cfg} {kind}"])
+        unknown = get("candidate unknown")
+        out.append(f"| {cfg} | {get('program-configs')} | {get('main inline')} | {get('candidate inline')}"
+                   f"{f' ({unknown} unknown)' if unknown else ''} | {get('main other')} | {get('candidate other')} |")
+    inline = lambda x: x is not None and x[1] > 0
+    other = lambda x: x is not None and x[0] - 1 > x[1]
+    for title, test in (("de-inlining", inline), ("other", other)):
+        hit = sorted((x for x in retries if test(x[4])), key=lambda x: (-x[4][0], x[:3]))
+        worse = [x for x in hit if not test(x[3])]
+        out += ["", f"Candidate {title} retries: {len(hit)} program-configs ({len({tuple(x[:2]) for x in hit})} programs); "
+                f"{len(worse)} where main has none. First 30 (attempts/{title} retries, main → candidate):", ""]
+        out += [f"- {c} {nm} {cfg}: {fmt(m)} → {fmt(n)}" for c, nm, cfg, m, n in (worse + [x for x in hit if x not in worse])[:30]]
     out.append(f"\nNew rows (outside the list, candidate below v16j on either metric): {len(new_rows)} program-configs, "
                f"{progs(new_rows)} programs, of {stats['other O2 program-configs']} other O2 program-configs.")
     for title, col in (("config", 2), ("corpus", 0)):

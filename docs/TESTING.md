@@ -426,7 +426,11 @@ The same pass reports other O2 program-configs where the candidate falls below
 v16j (new rows). It also decompiles every input at all nine configs with main
 and the candidate through a test-only probe that counts `decompileOnce` calls,
 and reports the program-configs where either needs more than one attempt
-(a discarded retry), per config and per row. It also checks that v16j and main still give the listed
+(a discarded retry), per config and per row. A retry counts as de-inlining
+when the attempt before it changed the de-inlining retry state (`noInline`,
+`inlinePlan` or a site refusal), as BQ4.1 does; every other retry
+(constructor, btTargetOnly, runtime helper, tail guards) counts as other. Rows
+show `attempts/de-inlining retries`. It also checks that v16j and main still give the listed
 values. `new` is the candidate's branch name or full commit SHA on
 oinkskibidi/luau-decompiler. Its `builds/LuauDecompiler_v17_wip.luau` is
 measured, and the summary records whether that bundle equals a rebuild of its
