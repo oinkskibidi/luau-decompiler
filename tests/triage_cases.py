@@ -45,6 +45,10 @@ def cross_levels(build, cases):
                 data = H.roblox_encode(bc, offsets(bc)) if mode == "roblox" else bc
                 dec = forced if mode == "forced" else plain
                 success, text, _ = dec.decompile(data, *opts)
+                if mode == "normal":
+                    print(f"DUMP-BEGIN {name} O{o}g{g}")
+                    print(text)
+                    print(f"DUMP-END {name} O{o}g{g}")
                 if not success:
                     print(f"FAIL [{mode}] {name} O{o}g{g} decomp_error: {text[:120]}")
                     continue
