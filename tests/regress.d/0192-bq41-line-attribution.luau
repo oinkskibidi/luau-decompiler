@@ -67,7 +67,8 @@ end
 
 local function useScale(a)
 	local x = scale(a)
-	return x, scale(x)
+	local y = scale(x)
+	return x, y
 end
 
 local M = {}
@@ -94,7 +95,9 @@ function button.Click:Connect(fn)
 end
 
 local function useDouble(a)
-	return double(a), double(a + 1)
+	local x = double(a)
+	local y = double(x)
+	return x, y
 end
 
 local id = button.Click:Connect(function(n)
@@ -114,7 +117,8 @@ end
 
 local function useTriple(a)
 	local x = triple(a)
-	return x, triple(-x)
+	local y = triple(x)
+	return x, y
 end
 
 local handlers = {
@@ -140,7 +144,8 @@ end
 
 local function useBump(a)
 	local x = bump(a)
-	return x, bump(x)
+	local y = bump(x)
+	return x, y
 end
 
 local value = (function(n)
@@ -164,7 +169,8 @@ end
 
 local function useShift(a)
 	local x = shift(a)
-	return x, shift(x)
+	local y = shift(x)
+	return x, y
 end
 
 -- The callback's implicit return is on the closing line, with the argument load and the call.
