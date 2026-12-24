@@ -1213,6 +1213,7 @@ function Lifter:fastcallKind(pc)
 	local set = p.fastcallCalls
 	if not set then
 		set = {}
+		local ids = {}
 		local code = p.origCode or p.code
 		for fpc, j in code do
 			local op = j.op
@@ -1220,9 +1221,11 @@ function Lifter:fastcallKind(pc)
 				local target = code[fpc + 1 + j.c]
 				if target and target.op == OP.CALL then
 					set[target.pc] = op == OP.FASTCALL or "n"
+					ids[target.pc] = j.a
 				end
 			end
 		end
+		set.bfid = ids -- issue 202: the builtin id (A) of each fallback CALL's FASTCALL
 		p.fastcallCalls = set
 	end
 	return set[pc]
@@ -2025,6 +2028,7 @@ function Lifter:lift1(i)
 			-- v16k fix-r4a: a builtin call (FASTCALL fallback): its function value is loaded after the arguments, in
 			-- the original and when the printed call is recompiled (evalOrder; regress R4A_C1)
 			call.fastcall = self:fastcallKind(i.pc)
+			call.bfid = call.fastcall and self.p.fastcallCalls.bfid[i.pc] -- issue 202
 			if call.fastcall == "n" and B == 3 and self.mode == "main" and Lifter.csLate and CLOSURE_WRITTEN then
 				call.lateCopy = self:lateFastcallCopy(i, call)
 			end

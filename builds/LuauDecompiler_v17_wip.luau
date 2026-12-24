@@ -3905,6 +3905,7 @@ function Lifter:fastcallKind(pc)
 	local set = p.fastcallCalls
 	if not set then
 		set = {}
+		local ids = {}
 		local code = p.origCode or p.code
 		for fpc, j in code do
 			local op = j.op
@@ -3912,9 +3913,11 @@ function Lifter:fastcallKind(pc)
 				local target = code[fpc + 1 + j.c]
 				if target and target.op == OP.CALL then
 					set[target.pc] = op == OP.FASTCALL or "n"
+					ids[target.pc] = j.a
 				end
 			end
 		end
+		set.bfid = ids -- issue 202: the builtin id (A) of each fallback CALL's FASTCALL
 		p.fastcallCalls = set
 	end
 	return set[pc]
@@ -4717,6 +4720,7 @@ function Lifter:lift1(i)
 			-- v16k fix-r4a: a builtin call (FASTCALL fallback): its function value is loaded after the arguments, in
 			-- the original and when the printed call is recompiled (evalOrder; regress R4A_C1)
 			call.fastcall = self:fastcallKind(i.pc)
+			call.bfid = call.fastcall and self.p.fastcallCalls.bfid[i.pc] -- issue 202
 			if call.fastcall == "n" and B == 3 and self.mode == "main" and Lifter.csLate and CLOSURE_WRITTEN then
 				call.lateCopy = self:lateFastcallCopy(i, call)
 			end
@@ -11382,10 +11386,17 @@ end
 -- Anything else (parameters, calls, upvalues, globals, de-inlined copies, by-reference captures) is not proven
 local BOOL_COMPARE = { ["=="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
 local MAX_BOOL_DEPTH = 8
+local LBF_RAWEQUAL = 51 -- Luau Bytecode.h LuauBuiltinFunction
 
 local function boolDefs(p, j, r, depth)
-	local defs = j and j.useDefs and j.useDefs[r]
-	if depth > MAX_BOOL_DEPTH or not defs or #defs == 0 or (p.refCaptured and p.refCaptured[r]) then
+	-- issue 202: query only the analysis that covers j now (a lazy one is bound to p.insns; structurer hoistDefs)
+	local run = p.duLazy
+	if depth > MAX_BOOL_DEPTH or not j or j.dead or p.code[j.pc] ~= j or (run and run.insns ~= p.insns)
+		or (p.refCaptured and p.refCaptured[r]) then
+		return false
+	end
+	local defs = j.useDefs and j.useDefs[r]
+	if not defs or #defs == 0 then
 		return false
 	end
 	local k = p.k
@@ -11434,7 +11445,7 @@ function Structurer.provenBoolean(p, e, term, depth)
 			and boolDefs(p, term, e.r, depth)
 	elseif t == "call" then
 		local f = e.fn
-		return e.fastcall ~= nil and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2
+		return e.fastcall ~= nil and e.bfid == LBF_RAWEQUAL and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2
 			and f ~= nil and f.t == "global" and f.import == true and f.name == "rawequal"
 	end
 	return false

@@ -4865,8 +4865,8 @@ end
 print(f(true, "1"), f(true, "0"), f(false, "1"), g(nil, "1"), g(true, "10"), g(true, "01"), table.concat(LOG, ","))
 
 --== I202_STYLE_RAWEQUAL_TAIL
--- issue 202: rawequal compiled as a builtin FASTCALL returns a boolean: no `not not`
---@ configs: O2g0 O2g1 O2g2
+-- issue 202: rawequal compiled as a builtin FASTCALL (O1 and O2) returns a boolean: no `not not`
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
 --@ absent: not not
 local function h(x, y, z)
 	if x and rawequal(y, z) then
@@ -4917,3 +4917,52 @@ local function m(a, x, y)
 	return 3
 end
 print(m(true, 1, 1), m(true, 1, 2), m(false, 1, 1), m(true, nil, 2))
+
+--== I202_STYLE_RAWEQUAL_O0_KEPT
+-- issue 202: at O0 rawequal is an ordinary global call (no FASTCALL): its value is not proven boolean
+--@ configs: O0g0 O0g1 O0g2
+--@ present: not not
+local function h(x, y, z)
+	if x and rawequal(y, z) then
+		return "same"
+	elseif y == z then
+		return "eq"
+	end
+	return "none"
+end
+local t = {}
+print(h(true, t, t), h(true, t, {}), h(false, 1, 1), h(1, 2, 2))
+
+--== I202_STYLE_PARAM_TAIL_KEPT
+-- issue 202: a parameter can hold any value: its truth conversion stays
+--@ configs: O2g0 O2g1 O2g2
+--@ present: not not
+local function k(a, b, n)
+	if a and b then
+		return "ab"
+	elseif n > 2 then
+		return "big"
+	end
+	return "none"
+end
+print(k(true, 1, 1), k(true, "s", 3), k(true, nil, 3), k(false, 0, 1), k(nil, false, 3))
+
+--== I202_STYLE_CAPTURED_TAIL_KEPT
+-- issue 202: a closure can store any value into a register it captures by reference: no proof, `not not` stays
+--@ configs: O2g0 O2g1 O2g2
+--@ present: not not
+local function k(a, n, set)
+	local v = n == 1
+	local function put(x)
+		v = x
+	end
+	set(put)
+	if a and v then
+		return "v"
+	elseif n > 2 then
+		return "big"
+	end
+	return "none", v
+end
+print(k(true, 1, function() end), k(true, 2, function(p) p("s") end), k(true, 3, function(p) p(nil) end))
+print(k(false, 1, function(p) p(0) end))

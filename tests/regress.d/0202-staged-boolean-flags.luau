@@ -87,3 +87,25 @@ local function m(a, x, y)
 	return 3
 end
 print(m(true, 1, 1), m(true, 1, 2), m(false, 1, 1), m(true, nil, 2))
+
+--== I202_STAGED_PARAM_AND_CAPTURE_KEPT
+-- issue 202: a parameter and a register a closure rewrites by reference are not proven booleans
+local function k(a, b, n, set)
+	local v = n == 1
+	local function put(x)
+		v = x
+	end
+	set(put)
+	if a and b then
+		return "ab", b
+	elseif n > 3 and v then
+		return "v", v
+	elseif a and v then
+		return "av", v
+	end
+	return "none", v
+end
+print(k(true, 1, 1, function() end))
+print(k(true, nil, 2, function(p) p("s") end))
+print(k(nil, nil, 5, function(p) p(0) end))
+print(k(true, false, 3, function(p) p(nil) end))

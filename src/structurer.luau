@@ -1265,10 +1265,17 @@ end
 -- Anything else (parameters, calls, upvalues, globals, de-inlined copies, by-reference captures) is not proven
 local BOOL_COMPARE = { ["=="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
 local MAX_BOOL_DEPTH = 8
+local LBF_RAWEQUAL = 51 -- Luau Bytecode.h LuauBuiltinFunction
 
 local function boolDefs(p, j, r, depth)
-	local defs = j and j.useDefs and j.useDefs[r]
-	if depth > MAX_BOOL_DEPTH or not defs or #defs == 0 or (p.refCaptured and p.refCaptured[r]) then
+	-- issue 202: query only the analysis that covers j now (a lazy one is bound to p.insns; structurer hoistDefs)
+	local run = p.duLazy
+	if depth > MAX_BOOL_DEPTH or not j or j.dead or p.code[j.pc] ~= j or (run and run.insns ~= p.insns)
+		or (p.refCaptured and p.refCaptured[r]) then
+		return false
+	end
+	local defs = j.useDefs and j.useDefs[r]
+	if not defs or #defs == 0 then
 		return false
 	end
 	local k = p.k
@@ -1317,7 +1324,7 @@ function Structurer.provenBoolean(p, e, term, depth)
 			and boolDefs(p, term, e.r, depth)
 	elseif t == "call" then
 		local f = e.fn
-		return e.fastcall ~= nil and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2
+		return e.fastcall ~= nil and e.bfid == LBF_RAWEQUAL and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2
 			and f ~= nil and f.t == "global" and f.import == true and f.name == "rawequal"
 	end
 	return false
