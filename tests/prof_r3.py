@@ -1,10 +1,13 @@
-"""Rank phases and exclusive function hotspots on the speed corpus, not a speed gate."""
+"""Rank paired pass and exclusive function changes at the nested_captures cap."""
 import argparse
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from statistics import median
 
-from cpugate_r1 import Runner, make_corpus
+from cpugate_r1 import Runner
+from harness_r3 import compile_src
+from scale_r3 import FAMILIES
 
 
 WRAPPER = """
@@ -58,18 +61,9 @@ if wrapped then
 else
     times = DEC._profile(true)
 end
-local failures, firstFailure = 0, nil
 collectgarbage("collect")
 local start = os.clock()
-for i = 1, #chunks do
-    local ok, source, detail = pcall(DEC.decompile, chunks[i], {header = false})
-    if not ok or type(source) ~= "string" then
-        failures += 1
-        if not firstFailure then
-            firstFailure = "chunk " .. i .. ": " .. tostring(detail or source)
-        end
-    end
-end
+local source, detail = DEC.decompile(chunks[1], {header = false})
 local total = os.clock() - start
 if not wrapped then
     DEC._profile(false)
@@ -77,48 +71,54 @@ if not wrapped then
     for _, v in times do rest -= v end
     times["print+rest"] = rest
 end
-if failures > 0 then
-    error(string.format("%d/%d decompiles failed; first failure at %s", failures, #chunks, firstFailure))
+if type(source) ~= "string" or #source == 0 or DEC.lastErrorCount ~= 0 then
+    error("nested_captures decompile failed: " .. tostring(detail or DEC.lastErrorCount))
 end
 local rows = {}
 for name, value in times do
     table.insert(rows, name .. " " .. value .. " " .. (wrapped and DEC.__C[name] or 0))
 end
-return table.concat(rows, "\\n")
+return table.concat(rows, "\\n"), source
 """
 
 
-def measure(runner, wrapped, count):
-    result = runner.measure(runner.chunks, wrapped)[0]
+def measure(runner, wrapped, expected):
+    result, output = runner.measure(runner.chunks, wrapped)
+    output = output.as_bytes()
+    if expected is not None and output != expected:
+        raise ValueError("nested_captures output differs from this build's unwrapped warmup")
     text = result.as_bytes().decode() if hasattr(result, "as_bytes") else str(result)
     rows = {name: (float(t), int(c)) for name, t, c in map(str.split, text.splitlines())}
-    if wrapped and rows.get("Decompiler.decompile", (0, 0))[1] != count:
+    if wrapped and rows.get("Decompiler.decompile", (0, 0))[1] != 1:
         raise ValueError("incomplete decompile instrumentation")
-    return rows
+    return rows, output
 
 
-def profile(sources, corpus, reps, wrapped):
+def profile(sources, bc, reps, wrapped, expected):
     runners = []
-    for source in sources:
-        runner = Runner((instrument(source) if wrapped else source).encode(), corpus)
+    outputs = []
+    for i, source in enumerate(sources):
+        runner = Runner((instrument(source) if wrapped else source).encode(), [bc])
         runner.measure = runner.vm.load_chunk(MEASURE)
-        measure(runner, wrapped, len(corpus))
+        _, output = measure(runner, wrapped, expected[i] if expected is not None else None)
+        outputs.append(output)
         runners.append(runner)
+    if outputs[0] != outputs[1]:
+        raise ValueError("stable and A/A copy outputs differ")
     samples = [[] for _ in runners]
     for k in range(reps):
         order = list(range(len(runners)))
         offset = k % len(order)
         order = order[offset:] + order[:offset]
         for i in reversed(order) if k % 2 else order:
-            samples[i].append(measure(runners[i], wrapped, len(corpus)))
+            samples[i].append(measure(runners[i], wrapped, outputs[i])[0])
 
     print("Exclusive functions (instrumented; ranking only)" if wrapped else "Passes (unwrapped)")
     names = {name for series in samples for row in series for name in row}
-    if len(samples) == 1:
-        for name in sorted(names, key=lambda n: median(r.get(n, (0, 0))[0] for r in samples[0]),
-                           reverse=True)[:25]:
-            print(f"{name:36} {median(r.get(name, (0, 0))[0] for r in samples[0])*1000:9.2f} ms")
-        return
+    totals = [tuple(sum(t for t, _ in row.values()) for row in group) for group in zip(*samples)]
+    print(f"median candidate/base-mean={median(2*c/(a+b) for a,b,c in totals):.4f} "
+          f"copy/base={median(b/a for a,b,c in totals):.4f} output bytes={list(map(len, outputs))} "
+          f"stable==main: {outputs[0] == outputs[2]}")
     print("Change as % of base total; copy-base noise; median calls base -> candidate")
     ranked = []
     for name in names:
@@ -136,26 +136,46 @@ def profile(sources, corpus, reps, wrapped):
     for change, name, noise, calls in sorted(ranked, reverse=True):
         counts = f" {calls[0]:8g} -> {calls[2]:8g}" if wrapped else ""
         print(f"{name:36} {change:+8.3f}% {noise:+8.3f}%{counts}")
+    return outputs
+
+
+def profile_nested_captures(sources, reps, opt, debug):
+    family = FAMILIES["nested_captures"]
+    n = family.cap
+    bc = compile_src(family.source(n), opt, debug)
+    if not bc or not bc[0]:
+        raise ValueError(f"Compilation failed: {bc[1:160]!r}")
+    print(f"nested_captures O{opt}g{debug} n={n} bytecode={len(bc)}", flush=True)
+    expected = profile(sources, bc, reps, False, None)
+    profile(sources, bc, reps, True, expected)
+    if expected[0] != expected[2]:
+        stable, main = (expected[i].splitlines(keepends=True) for i in (0, 2))
+        changes = [op for op in SequenceMatcher(None, stable, main, autojunk=False).get_opcodes()
+                   if op[0] != "equal"]
+        print(f"Stable -> main: -{sum(b-a for _,a,b,_,_ in changes)} +{sum(d-c for _,_,_,c,d in changes)} lines")
+        for _, a, b, c, d in changes[:20]:
+            for sign, lines, start, end in (("-", stable, a, b), ("+", main, c, d)):
+                for i in range(start, min(end, start + 10)):
+                    print(f"{sign}{i+1}: {lines[i].decode(errors='replace').rstrip()}")
+                if end - start > 10:
+                    print(f"... {end - start - 10} more lines")
+        if len(changes) > 20:
+            print(f"... {len(changes) - 20} more changes")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path)
-    parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("candidate", type=Path)
     parser.add_argument("--reps", type=int, default=5)
-    parser.add_argument("--frozen", type=Path, default=Path(__file__).resolve().parent / "frozen/v16j3_suite")
-    parser.add_argument("--fuzz", type=int, default=40)
     args = parser.parse_args()
-    if args.reps < 1 or args.fuzz < 0:
-        parser.error("reps must be positive and fuzz must be non-negative")
-    corpus, digest = make_corpus(args.frozen, args.fuzz)
-    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
-          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
-    sources = [args.base.read_text()]
-    if args.candidate:
-        sources.extend([sources[0], args.candidate.read_text()])
-    for wrapped in (False, True):
-        profile(sources, corpus, args.reps, wrapped)
+    if args.reps < 1:
+        parser.error("reps must be positive")
+    print(f"base={args.base} candidate={args.candidate} reps={args.reps}", flush=True)
+    base = args.base.read_text()
+    sources = [base, base, args.candidate.read_text()]
+    for opt, debug in ((1, 2), (2, 0)):
+        profile_nested_captures(sources, args.reps, opt, debug)
 
 
 if __name__ == "__main__":
