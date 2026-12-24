@@ -12,6 +12,7 @@ def compare(build):
              + load_cases("tests/regress.d/0152-cr-cross-level-power.luau"))
     assert cases
     cases.extend(load_cases("tests/regress.d/0008-cross-level-table-sizing.luau"))
+    cases.extend(load_cases("tests/regress.d/0014-mixed-endpoint-array-field.luau"))
     tables = load_cases("tests/regress.d/0034-dg-unsized-tables.luau")
     cases.extend(case for case in tables if case[0].startswith(("DG_CG1C_MV_", "DG_R19_")))
     cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
@@ -48,10 +49,6 @@ def compare(build):
                 if name == "R19_VARIABLE_KEY_OPEN_LIST" and source in ((0, 0), (0, 1)) and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)
                 for target, (_, alternate, _) in originals.items():
-                    # Forced O0 register stores do not follow target prediction (#14).
-                    if (mode == "forced" and source[0] == 0 and target[0] != 0
-                            and name in ("DG_R19_UNKNOWN_MIX", "R19_SINGLE_ARRAY_KEY")):
-                        continue
                     comparisons += 1
                     ok, got, _ = run_program(text, *target)
                     if not ok or got not in (expected, alternate):
