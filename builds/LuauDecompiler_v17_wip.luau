@@ -8470,7 +8470,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 						c.outer.X.keepClosureDefs[c.outer.pc] = c.outer.r
 					end
 					-- v16k deinline2 BQ: print-time checks refuse only sites whose actual binding/body is unsafe.
-					local site = { caller = p.id, pc = qs, endpc = m.E, callee = c.P.id, target = m.T } -- #192 callee/target; v16k deinline2 BQ4.1: original-code coverage.
+					local site = { caller = p.id, pc = qs, endpc = m.E } -- v16k deinline2 BQ4.1: original-code coverage.
 					chunk.inlineUsers[c.P.id] = chunk.inlineUsers[c.P.id] or {}
 					table.insert(chunk.inlineUsers[c.P.id], site)
 					chunk.inlineCallers[p.id] = chunk.inlineCallers[p.id] or {}
@@ -20045,275 +20045,6 @@ local function pruneUnusedHomes(chunk, options)
 	end
 end
 
--- #192: BQ4.1 attributes original instructions to functions by source line. A caller instruction can share a line with
--- another function's first or last line, or keep an inlined callee's last line just past a restored site, without being
--- inlined code of it. These helpers exempt such (caller pc, owner) pairs from the coverage check only: the check stays
--- negative evidence, nothing is removed from the output, and every other owner of the line is still tested.
-local BQ_GLUE, BQ_NIL_GLUE, BQ_LEAF = {}, {}, {}
-for _, n in { "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETUPVAL", "JUMP", "JUMPX", "CLOSEUPVALS" } do
-	BQ_GLUE[OP[n]] = true -- all an inlined copy adds to a load/return line: values, result moves, return jumps, closes
-end
-for _, n in { "LOADNIL", "JUMP", "JUMPX", "CLOSEUPVALS" } do
-	BQ_NIL_GLUE[OP[n]] = true -- all a copy of a bare `return` (or of an implicit final return: nothing) can emit
-end
-for _, n in { "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETIMPORT", "GETGLOBAL", "GETUPVAL", "GETTABLE",
-	"GETTABLEKS", "GETTABLEN", "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "IDIV", "ADDK", "SUBK", "MULK", "DIVK", "MODK",
-	"POWK", "IDIVK", "SUBRK", "DIVRK", "CONCAT", "NOT", "MINUS", "LENGTH" } do
-	BQ_LEAF[OP[n]] = true -- straight-line computation: no call, branch, closure or store
-end
-local BQ_COMPARE = {}
-for op in COND_JUMPS do
-	if op ~= OP.JUMPIF and op ~= OP.JUMPIFNOT then
-		BQ_COMPARE[op] = true
-	end
-end
-
--- Non-main [linedefined, sourceEnd] intervals in start order. skip = the nearest earlier interval that reaches this
--- start, so a lookup visits only intervals that contain the line.
-local function bqOwnerIndex(chunk, sourceEnd)
-	local list = {}
-	for id = 0, #chunk.protos do
-		local owner = chunk.protos[id]
-		local last = sourceEnd(owner)
-		if owner ~= chunk.main and last then
-			table.insert(list, { owner = owner, id = id, s = owner.linedefined, e = last })
-		end
-	end
-	table.sort(list, function(a, b)
-		if a.s ~= b.s then
-			return a.s < b.s
-		end
-		return a.id < b.id
-	end)
-	for k, iv in list do
-		local j = k - 1
-		while j > 0 and list[j].e < iv.s do
-			j = list[j].skip or 0
-		end
-		iv.skip = if j > 0 then j else nil
-	end
-	return list
-end
-
--- The owners of a line in proto id order: the same list as testing every proto.
-local function bqOwnersAt(list, line)
-	local lo, hi, k = 1, #list, nil
-	while lo <= hi do
-		local mid = (lo + hi) // 2
-		if list[mid].s <= line then
-			k, lo = mid, mid + 1
-		else
-			hi = mid - 1
-		end
-	end
-	local found = {}
-	while k do
-		local iv = list[k]
-		if iv.e >= line then
-			table.insert(found, iv)
-		end
-		k = iv.skip
-	end
-	table.sort(found, function(a, b)
-		return a.id < b.id
-	end)
-	local owners = {}
-	for n, iv in found do
-		owners[n] = iv.owner
-	end
-	return owners
-end
-
--- What an inlined copy of F can emit on line B: "none", "nil" (BQ_NIL_GLUE ops: F has only bare returns there),
--- "glue" (BQ_GLUE ops) or false (anything else). A copy only drops or folds F's own instructions into loads and adds
--- BQ_GLUE ones (a return becomes result loads and a jump to the site end).
-local function bqBoundaryClass(F, B)
-	local byLine = F.bqBoundary
-	if not byLine then
-		byLine = {}
-		F.bqBoundary = byLine
-	end
-	local class = byLine[B]
-	if class == nil then
-		class = "none"
-		for pc, i in F.origCode do
-			if F.lines[pc] == B and i.op ~= OP.NOP then
-				if i.op == OP.RETURN and i.b == 1 then
-					class = if class == "none" then "nil" else class
-				elseif (i.op == OP.RETURN or BQ_GLUE[i.op]) and not (i.op == OP.LOADB and i.c ~= 0) then
-					class = "glue"
-				else
-					class = false
-					break
-				end
-			end
-		end
-		byLine[B] = class
-	end
-	return class
-end
-
--- The pc of F's creation in p (false if p does not create it).
-local function bqCreationPc(p, F)
-	local at = p.bqCreated
-	if not at then
-		at = {}
-		for pc, i in p.origCode do
-			local pid = i.op == OP.NEWCLOSURE and p.p[i.d] or (i.op == OP.DUPCLOSURE and p.k[i.d] and p.k[i.d].proto)
-			if pid then
-				at[pid] = math.min(at[pid] or pc, pc)
-			end
-		end
-		p.bqCreated = at
-	end
-	return at[F.id] or false
-end
-
-local bqBoundaryExempt, bqHoldsInline -- mutually recursive: a child's exempt boundary pcs are not inline code
-
--- H: instruction i (pc, line) of p cannot be inlined code of owner F when p creates F later (a copy follows its
--- function's definition), or when i shares F's header or last line and no inlined copy of F can emit i there
--- (bqBoundaryClass).
-function bqBoundaryExempt(chunk, p, pc, i, line, F, sourceEnd)
-	local created = bqCreationPc(p, F)
-	if created and pc < created then
-		return true
-	end
-	if (line ~= F.linedefined and line ~= sourceEnd(F)) or bqHoldsInline(chunk, F, sourceEnd) then
-		return false
-	end
-	local class = bqBoundaryClass(F, line)
-	return class == "none" or (class == "nil" and not BQ_NIL_GLUE[i.op]) or (class == "glue" and not BQ_GLUE[i.op])
-end
-
--- Does F's own code hold an inlined copy of another function (a line outside F, or inside a child's range that the
--- H rule does not exempt)? A copy of such an F can inline differently (e.g. at the depth limit), so its boundary
--- lines prove nothing.
-function bqHoldsInline(chunk, F, sourceEnd)
-	local holds = F.bqHoldsInline
-	if holds == nil then
-		holds = false
-		local last = sourceEnd(F)
-		for pc, i in F.origCode do
-			local line = F.lines[pc]
-			if not line or line < F.linedefined or line > last then
-				holds = true
-			elseif i.op ~= OP.NEWCLOSURE and i.op ~= OP.DUPCLOSURE and i.op ~= OP.CAPTURE then
-				for _, id in F.p do
-					local child = chunk.protos[id]
-					local childEnd = child and sourceEnd(child)
-					if not childEnd or (line >= child.linedefined and line <= childEnd
-						and not bqBoundaryExempt(chunk, F, pc, i, line, child, sourceEnd)) then
-						holds = true
-						break
-					end
-				end
-			end
-			if holds then
-				break
-			end
-		end
-		F.bqHoldsInline = holds
-	end
-	return holds
-end
-
--- A single-return leaf F: "plain" = straight-line BQ_LEAF code then RETURN of one value, "compare" = that code ending
--- in compare, LOADB T,0,1, LOADB T,1,0, RETURN T; false = anything else (calls, other branches, stores, closures).
-local function bqLeafKind(F)
-	local kind = F.bqLeaf
-	if kind == nil then
-		kind = false
-		local starts, pc = {}, 0
-		while pc < F.sizecode do
-			local i = F.origCode[pc]
-			if not i then
-				starts = nil
-				break
-			end
-			table.insert(starts, i)
-			pc += i.size
-		end
-		local n = starts and #starts or 0
-		local ret = n > 0 and starts[n]
-		if ret and ret.op == OP.RETURN and ret.b == 2 then
-			local body = n - 1
-			local l0, l1 = starts[n - 2], starts[n - 1]
-			local cmp = n >= 4 and starts[n - 3]
-			if cmp and BQ_COMPARE[cmp.op] and jumpTarget(cmp) == l1.pc and l0.op == OP.LOADB and l0.b == 0
-				and l0.c == 1 and l1.op == OP.LOADB and l1.b == 1 and l1.c == 0 and l0.a == ret.a and l1.a == ret.a then
-				kind, body = "compare", n - 4
-			else
-				kind = "plain"
-			end
-			for k = 1, body do
-				if not BQ_LEAF[starts[k].op] or (starts[k].op == OP.LOADB and starts[k].c ~= 0) then
-					kind = false
-					break
-				end
-			end
-		end
-		F.bqLeaf = kind
-	end
-	return kind
-end
-
-local function bqJumpsInto(p, target, lo, hi)
-	local into = p.bqJumpsInto
-	if not into then
-		into = {}
-		for pc, i in p.origCode do
-			local t = jumpTarget(i)
-			if t then
-				into[t] = into[t] or {}
-				table.insert(into[t], pc)
-			end
-		end
-		p.bqJumpsInto = into
-	end
-	for _, from in into[target] or EMPTY_LIST do
-		if from < lo or from >= hi then
-			return true
-		end
-	end
-	return false
-end
-
--- T: the caller's conditional jump at exactly site.endpc keeps the inlined callee's last line (Luau sets no new line
--- after an inline body). Certified only when the site delivers one result register that the jump tests, nothing
--- outside the site jumps there, the line is the callee's RETURN and last line, and no copy of the callee (a single-
--- return leaf) can emit this jump: a test after any leaf, a comparison only after a comparison-free leaf (with the
--- caller's LOADB pair of a comparison used as a value). Marks tails[pc] = callee for the certified pcs.
-local function bqInlineTail(chunk, p, site, sourceEnd, tails)
-	local F, T, E = chunk.protos[site.callee], site.target, site.endpc
-	local i = p.origCode[E]
-	if not F or type(T) ~= "number" or not i or not F.lines or bqHoldsInline(chunk, F, sourceEnd) then
-		return
-	end
-	local kind = bqLeafKind(F)
-	local line, last = p.lines[E], sourceEnd(F)
-	local ret = F.origCode[F.sizecode - 1]
-	if not kind or line ~= last or not ret or F.lines[F.sizecode - 1] ~= last then
-		return
-	end
-	local prev = if p.origCode[E - 1] then E - 1 elseif p.origCode[E - 2] and p.origCode[E - 2].size == 2 then E - 2 else nil
-	if not prev or prev < site.pc or p.lines[prev] ~= line or bqJumpsInto(p, E, site.pc, E) then
-		return
-	end
-	if (i.op == OP.JUMPIF or i.op == OP.JUMPIFNOT) and i.a == T then -- a leaf copy has no test
-		tails[E] = F
-	elseif BQ_COMPARE[i.op] and kind == "plain" and table.find((readsWrites(i)), T) then
-		tails[E] = F
-		local l0 = p.origCode[E + i.size]
-		local l1 = l0 and p.origCode[E + i.size + 1]
-		if l1 and l0.op == OP.LOADB and l0.b == 0 and l0.c == 1 and l1.op == OP.LOADB and l1.b == 1 and l1.c == 0
-			and l0.a == l1.a and jumpTarget(i) == l1.pc and p.lines[l0.pc] == line and p.lines[l1.pc] == line
-			and not bqJumpsInto(p, l0.pc, E, E) and not bqJumpsInto(p, l1.pc, E, E + 1) then
-			tails[l0.pc], tails[l1.pc] = F, F -- a plain leaf has no LOADB that skips
-		end
-	end
-end
-
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -20410,12 +20141,17 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			end
 			return ancestors
 		end
-		local ownerIndex = nil
 		local function ownersOf(line)
 			local owners = byLine[line]
 			if not owners then
-				ownerIndex = ownerIndex or bqOwnerIndex(chunk, sourceEnd) -- #192: was a scan of every proto per line
-				owners = bqOwnersAt(ownerIndex, line)
+				owners = {}
+				for id = 0, #chunk.protos do
+					local owner = chunk.protos[id]
+					local last = sourceEnd(owner)
+					if owner ~= chunk.main and last and owner.linedefined <= line and line <= last then
+						table.insert(owners, owner)
+					end
+				end
 				byLine[line] = owners
 			end
 			return owners
@@ -20443,12 +20179,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			end
 			for id = 0, #chunk.protos do
 				local p = chunk.protos[id]
-				local ancestors, covered, tails = ancestorsOf(p), {}, {}
+				local ancestors, covered = ancestorsOf(p), {}
 				for _, site in chunk.inlineCallers[id] or EMPTY_LIST do
 					for pc = site.pc, site.endpc - 1 do
 						covered[pc] = true
 					end
-					bqInlineTail(chunk, p, site, sourceEnd, tails) -- #192 T: the consumer after an inline body
 				end
 				local created, createdReg = nil, nil
 				for pc = 0, p.sizecode - 1 do
@@ -20475,8 +20210,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 					end
 					for _, owner in ownersOf(line) do
 						-- Creating a closure is not executing its body. Ancestors are not available for inlining.
-						if not owner.isvararg and not ancestors[owner] and owner ~= created and tails[pc] ~= owner
-							and not bqBoundaryExempt(chunk, p, pc, i, line, owner, sourceEnd) then
+						if not owner.isvararg and not ancestors[owner] and owner ~= created then
 							chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
 							return false
 						end

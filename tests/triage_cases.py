@@ -31,13 +31,53 @@ def cross_check(text, target, g, expected, alternate):
     return ("pass" if got in (expected, alternate) else "mismatch"), got
 
 
-def cross_levels(build, cases):
+def inspect_sites(build, directory):
+    # Scratch CI only. Log the matcher and first real gap without changing either oracle build.
+    src = Path(build).read_text()
+    anchor = "\t-- v16k deinline2 BQ4.1: every possible inline region"
+    assert src.count(anchor) == 1
+    src = src.replace(anchor, """
+	if not outerSkip.noInline then
+		local function label(id)
+			return chunk.protos[id].debugname or tostring(id)
+		end
+		local hits = {}
+		for id, sites in chunk.inlineUsers do
+			for _, site in sites do
+				table.insert(hits, label(site.caller) .. ">" .. label(id))
+			end
+		end
+		chunk.inlineCoverageComplete()
+		local gap = chunk.inlineGap
+		Decompiler.report = table.concat(hits, ",") .. " gap=" .. (if gap then
+			label(gap.caller) .. ">" .. label(gap.owner) .. ":" .. gap.line else "-")
+	end
+""" + anchor)
+    path = Path(directory) / "sites.luau"
+    path.write_text(src)
+    dec = H.Decompiler(str(path))
+    read = dec.L.load_chunk("local s = DEC.report DEC.report = nil return s or '?'")
+
+    def inspect(bc, text):
+        ok, copy, _ = dec.decompile(bc)
+        assert ok and copy == text
+        value = read()[0]
+        return value.as_bytes().decode() if hasattr(value, "as_bytes") else str(value)
+    return inspect
+
+
+def cross_levels(build, cases, directory):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
+    inspect = inspect_sites(build, directory)
     for name, src in cases:
         allowed, opts = H.case_directives(src)
         originals = {cfg: H.run_program(src, *cfg) for cfg in H.CONFIGS}
+        traces = {}
+        for (o, g), (ok, trace, _) in originals.items():
+            traces.setdefault(trace, []).append(f"{o}{g}")
+        print("ORIGINAL", name, [(cs, t) for t, cs in traces.items()])
         for (o, g), (ok, expected, bc) in originals.items():
             if not ok:  # Already reported by harness_r3 as badtest.
                 continue
@@ -48,6 +88,10 @@ def cross_levels(build, cases):
                 if not success:
                     print(f"FAIL [{mode}] {name} O{o}g{g} decomp_error: {text[:120]}")
                     continue
+                if mode == "normal" and o == 2 and g:
+                    print("SITES", name, g, inspect(bc, text))
+                    if g == 1:
+                        print("TEXT", name, repr(text))
                 for target in range(3):
                     valid, alternate, _ = originals[target, g]
                     if target == o or not valid:
@@ -82,7 +126,8 @@ def main(build, path, shard):
                         "normal", "forced", "roblox"], check=True)
     if cross:
         print(f"# Cross-level cases: {len(cross)} (debug level held constant)")
-        cross_levels(build, cross)
+        with tempfile.TemporaryDirectory() as directory:
+            cross_levels(build, cross, directory)
     print("# TRIAGE COMPLETE")
 
 
