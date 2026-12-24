@@ -4720,3 +4720,41 @@ local function f(x, y, c)
 	return 0
 end
 print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true))
+
+--== CS_STYLE_GHOST_RETURNED
+--@ configs: O1g1 O2g1
+--@ present: v1.Color3 = Color3.fromRGB(136, 0, 0)
+--@ present: v1.SurfaceColor3 = Color3.fromRGB(111, 0, 0)
+--@ present: v1.Color3 = Color3.fromRGB(0, 0, 0)
+--@ present: v1.SurfaceColor3 = Color3.fromRGB(0, 0, 0)
+local ghost = nil
+local function update(ok)
+	if not ok then
+		ghost.Color3 = Color3.fromRGB(136, 0, 0)
+		ghost.SurfaceColor3 = Color3.fromRGB(111, 0, 0)
+	else
+		ghost.Color3 = Color3.fromRGB(0, 0, 0)
+		ghost.SurfaceColor3 = Color3.fromRGB(0, 0, 0)
+	end
+end
+local function spawnGhost(part)
+	ghost = part
+	update(false)
+end
+return spawnGhost, update
+
+--== CS_STYLE_RECEIVER_DIRECT
+--@ configs: O1g2
+--@ present: = current
+--@ absent: current.value = replace()
+local original = {}
+local current = original
+local function replace()
+	current = {}
+	return 42
+end
+local function update()
+	current.value = replace()
+end
+update()
+print(original.value, current.value)

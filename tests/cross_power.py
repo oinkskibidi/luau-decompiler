@@ -17,6 +17,7 @@ def compare(build):
     cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
     cases.extend(load_cases("tests/regress.d/0069-stripped-table-order.luau"))
     cases.extend(load_cases("tests/regress.d/0126-buffered-table-stores.luau"))
+    cases.extend(load_cases("tests/regress.d/0194-saved-receivers.luau"))
     fastcalls = load_cases("tests/regress.d/0005-fastcall-captured-argument.luau")
     cases.extend(case for case in fastcalls if case[0] != "AO_S384_LOCAL_LIMIT")
     keep, offsets = code_offsets(Path(build).read_text())
