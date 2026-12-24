@@ -46,6 +46,10 @@ on:
         description: First K robustness shards (empty for all)
         type: string
         default: ''
+      robust_lanes:
+        description: Workers per selected robustness shard
+        type: string
+        default: '1'
       robust:
         description: Include robustness checks
         type: boolean
@@ -75,6 +79,7 @@ on:
       suite_shards: {type: string, default: '8'}
       robust_shards: {type: string, default: '24'}
       robust_subset: {type: string, default: ''}
+      robust_lanes: {type: string, default: '1'}
       robust: {type: boolean, default: true}
       skip: {type: string, default: ''}
       groups: {type: string, default: '8'}
@@ -95,6 +100,7 @@ env:
   SUITE_SHARDS: ${{ inputs.suite_shards }}
   ROBUST_SHARDS: ${{ inputs.robust_shards }}
   ROBUST_SUBSET: ${{ inputs.robust_subset }}
+  ROBUST_LANES: ${{ inputs.robust_lanes }}
   ROBUST: ${{ inputs.robust }}
   SKIP: ${{ inputs.skip }}
 

@@ -242,9 +242,10 @@ local function readVar64(r)
 end
 
 -- v16k opt: instructions of one function (parseChunk; parseAuto decodes once it knows the opcode encoding)
-function decodeCode(words, sizecode, opKeyInverse)
+function decodeCode(words, sizecode, opKeyInverse, noThread)
 	local code = {}
 	local pc = 0
+	local opJumpX, hasJumpX = OP.JUMPX, false -- v16k gen_r5c (CZ): see the trampoline threading below
 	while pc < sizecode do
 		local insn = decodeInsn(words[pc + 1], opKeyInverse)
 		insn.pc = pc
@@ -256,13 +257,142 @@ function decodeCode(words, sizecode, opKeyInverse)
 		end
 		normalizeInsn(insn)
 		code[pc] = insn
+		if insn.op == opJumpX then
+			hasJumpX = true
+		end
 		pc += insn.size
+	end
+	-- v16k gen_r5c (CZ): Luau's BytecodeBuilder::expandJumps gives every jump OP whose offset is >= 10922 (once any
+	-- offset of the function exceeds 16 bits) a trampoline in front of it: `JUMP +1; JUMPX target; OP -2`. The rest of
+	-- the decompiler expects ordinary jumps (the generic-for case read the JUMPX as the FORGLOOP: regress CZ01-CZ03), so
+	-- loop trampolines are threaded here: OP jumps where its JUMPX leads (chains followed) and the two slots become
+	-- NOPs in place (pcs, sizes, lineinfo and the debug info's pc ranges are unchanged); a jump into a threaded slot is
+	-- retargeted the same way. Threaded: the for-loop instructions, backward jumps (loop latches) and forward jumps to the
+	-- exit of a loop that contains them (break, a while test). Not threaded (printed as today, as a state machine): other
+	-- forward jumps -- if / else / elseif and a jump to a loop latch, which is the same bytecode as an `if` ending the
+	-- body -- because the structured path for a huge `if` value region is quadratic (separate performance item).
+	if hasJumpX and not noThread then -- noThread: an error-only parse (#206, parseChunk's errorOnly)
+		local isJump = {}
+		for _, n in { "JUMP", "JUMPBACK", "JUMPIF", "JUMPIFNOT", "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ",
+			"JUMPIFNOTLE", "JUMPIFNOTLT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "FORNPREP", "FORNLOOP",
+			"FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT", "FORGLOOP" } do
+			isJump[OP[n]] = true
+		end
+		local forOp = { [OP.FORNPREP] = true, [OP.FORNLOOP] = true, [OP.FORGPREP] = true, [OP.FORGPREP_INEXT] = true,
+			[OP.FORGPREP_NEXT] = true, [OP.FORGLOOP] = true }
+		-- slot -> where executing it leads: a trampoline's `JUMP +1` -> its OP, its JUMPX -> the JUMPX's target
+		local via, tramps, nslots = {}, {}, 0
+		for tpc = 2, sizecode - 1 do
+			local ti = code[tpc]
+			if ti and isJump[ti.op] and ti.d == -2 then
+				local x, j = code[tpc - 1], code[tpc - 2]
+				if x and j and x.op == opJumpX and j.op == OP.JUMP and j.d == 1 then
+					via[tpc - 2] = tpc
+					via[tpc - 1] = tpc + x.e
+					table.insert(tramps, tpc)
+					nslots += 2
+				end
+			end
+		end
+		local function lead(m, t)
+			local n = 0
+			while m[t] ~= nil and n <= nslots do
+				t = m[t]
+				n += 1
+			end
+			return t
+		end
+		-- loops: every latch (FORNLOOP / FORGLOOP, any backward jump) with its head and exit, by resolved targets
+		local loops = {}
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and via[q] == nil and isJump[i.op] then
+				local t = lead(via, q + 1 + i.d)
+				if t <= q or i.op == OP.FORNLOOP or i.op == OP.FORGLOOP then
+					table.insert(loops, { h = t, l = q, x = lead(via, q + i.size) })
+				end
+			end
+		end
+		local keep, own = {}, {}
+		for _, tpc in tramps do
+			local t = lead(via, tpc - 1)
+			local ok = forOp[code[tpc].op] or t <= tpc
+			if not ok then
+				for _, L in loops do
+					if L.h <= tpc and tpc < L.l and t == L.x then
+						ok = true
+						break
+					end
+				end
+			end
+			if ok then
+				keep[tpc - 2] = true
+				keep[tpc - 1] = true
+			else
+				own[tpc] = true -- an unthreaded OP keeps jumping to its own JUMPX
+			end
+		end
+		-- every live edge into any trampoline slot (D-offset jumps, JUMPX, LOADB's skip; the owning OP of a threaded one
+		-- and the slots of a RETAINED trampoline included) is retargeted to where executing that slot leads, chains
+		-- followed through every trampoline (Luau's own labels never point into a slot, so for compiler output only the
+		-- threaded OPs change); only a retained trampoline's own OP keeps its edge to its own JUMPX. Then the slots of
+		-- threaded trampolines become NOPs, and the result is checked: if any live jump still targets a NOP slot (a
+		-- cycle of slots), the function is left exactly as decoded.
+		local undo = {}
+		local function set(i, f, v)
+			table.insert(undo, { i, f, i[f] })
+			i[f] = v
+		end
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and not keep[q] and not own[q] then
+				if isJump[i.op] then
+					if via[q + 1 + i.d] ~= nil then
+						set(i, "d", lead(via, q + 1 + i.d) - (q + 1))
+					end
+				elseif i.op == opJumpX then
+					if via[q + 1 + i.e] ~= nil then
+						set(i, "e", lead(via, q + 1 + i.e) - (q + 1))
+					end
+				elseif i.op == OP.LOADB and i.c ~= 0 and via[q + 1 + i.c] ~= nil then
+					set(i, "c", lead(via, q + 1 + i.c) - (q + 1))
+				end
+			end
+		end
+		for q in keep do
+			set(code[q], "op", OP.NOP)
+		end
+		local broken = false
+		for q = 0, sizecode - 1 do
+			local i = code[q]
+			if i and not keep[q] then
+				local t = nil
+				if isJump[i.op] then
+					t = q + 1 + i.d
+				elseif i.op == opJumpX then
+					t = q + 1 + i.e
+				elseif i.op == OP.LOADB and i.c ~= 0 then
+					t = q + 1 + i.c
+				end
+				if t and keep[t] then
+					broken = true
+					break
+				end
+			end
+		end
+		if broken then
+			for k = #undo, 1, -1 do
+				local u = undo[k]
+				u[1][u[2]] = u[3]
+			end
+		end
 	end
 	return code
 end
 
 -- deferDecode (internal): leave p.code unset (only the opcode-independent structure and the raw words)
-function parseChunk(bytecode, options, deferDecode)
+-- errorOnly (internal): decode without the JUMPX threading (#206: parseAuto's error path keeps only the error)
+function parseChunk(bytecode, options, deferDecode, errorOnly)
 	local r = Reader.new(bytecode)
 	local version = r:byte()
 	if version == 0 then
@@ -336,7 +466,7 @@ function parseChunk(bytecode, options, deferDecode)
 			r.p = pos
 		end
 		if not deferDecode then
-			p.code = decodeCode(words, sizecode, opKeyInverse)
+			p.code = decodeCode(words, sizecode, opKeyInverse, errorOnly)
 		end
 		p.sizecode = sizecode
 		p.words = words -- opt1: raw words, lets auto-detection re-decode opcodes without a second full parse
@@ -2902,6 +3032,11 @@ function Lifter:get(r, conditional)
 				pe.e.seq = pe.seq
 				pe.e.seqSide = pe.sum.side
 				pe.e.outer = pe.seq
+			elseif pe.e.t == "k" then
+				-- v16k fix_close (DA): where a loaded constant was evaluated (not `seq`: it orders nothing), only for the
+				-- orientation of a comparison (Lifter:cond; each load makes its own node; not a Lifter field, which
+				-- would disable the resume points of buildBlocks, see RESUME_STATE)
+				pe.e.kseq = pe.seq
 			end
 		end
 		-- opt4: nesting depth carried by consumed values (cheap upper bound for the v13c depth limit)
@@ -3358,6 +3493,66 @@ local ARITHK = {
 	[OP.IDIVK] = "//", [OP.ANDK] = "and", [OP.ORK] = "or",
 }
 
+-- v16k fix_close (DA): the earliest evaluation position (seq / kseq of a loaded constant, recorded by Lifter:get on
+-- consumed values) among the parts of a lifted value; nil when none was recorded
+function Lifter.firstSeq(e, depth)
+	if type(e) ~= "table" or depth > 64 then
+		return nil
+	end
+	local best = e.seq or e.kseq
+	local t = e.t
+	local kids
+	if t == "bin" then
+		kids = { e.l or false, e.r or false }
+	elseif t == "un" then
+		kids = { e.e or false }
+	elseif t == "call" or t == "rawcall" then
+		kids = { e.obj or false, e.fn or false }
+		if e.args then
+			for _, x in e.args do
+				table.insert(kids, x)
+			end
+		end
+	elseif t == "index" then
+		kids = { e.obj or false, e.key or false }
+	elseif t == "ife" then
+		kids = { e.c or false, e.a or false, e.b or false }
+	elseif t == "method" then
+		kids = { e.obj or false }
+	elseif t == "table" then
+		kids = {}
+		if e.items then
+			for _, it in e.items do
+				table.insert(kids, it.k or false)
+				table.insert(kids, it.v or false)
+			end
+		end
+	elseif t == "iife" then
+		kids = { e.value or false }
+		if e.stmts then
+			for _, st in e.stmts do
+				if st.values then
+					for _, x in st.values do
+						table.insert(kids, x)
+					end
+				end
+				if st.call then
+					table.insert(kids, st.call)
+				end
+			end
+		end
+	end
+	if kids then
+		for _, x in kids do
+			local s = x and Lifter.firstSeq(x, depth + 1)
+			if s and (not best or s < best) then
+				best = s
+			end
+		end
+	end
+	return best
+end
+
 -- condition under which conditional jump i is taken
 function Lifter:cond(i)
 	local op, p = i.op, self.p
@@ -3372,14 +3567,30 @@ function Lifter:cond(i)
 			return Bin("==", a, b)
 		elseif op == OP.JUMPIFNOTEQ then
 			return Bin("~=", a, b)
-		elseif op == OP.JUMPIFLE then
-			return Bin("<=", a, b)
-		elseif op == OP.JUMPIFLT then
-			return Bin("<", a, b)
-		elseif op == OP.JUMPIFNOTLE then
-			return Un("not", Bin("<=", a, b))
 		end
-		return Un("not", Bin("<", a, b))
+		-- v16k fix_close (DA): Luau compiles `x >= y` / `x > y` as LE / LT with swapped registers (A = y, aux = x) after
+		-- evaluating x first (`x <= y` / `x < y` keep A = x). When the aux operand's value ran first, print the source
+		-- orientation `x >= y` / `x > y`: it compiles to the same bytecode and evaluates left to right. `y <= x` evaluated
+		-- y first, so the order check wrote x out into a hoisted local, which also split condition chains (the block
+		-- failed Structurer:isCondOnly; ledger DA). Metamethods get the same arguments (`x >= y` runs __le(y, x), as
+		-- `y <= x` does) and the negations below stay unsimplified (NaN). Constants count by where they were loaded
+		-- When both positions are known the orientation is the source's: srcOrder keeps the printer from turning
+		-- `k <= x` into `x >= k` (Printer FLIP), which would evaluate x before the constant's load
+		local le = op == OP.JUMPIFLE or op == OP.JUMPIFNOTLE
+		local c
+		local sa, sb = Lifter.firstSeq(a, 0), Lifter.firstSeq(b, 0)
+		if sa and sb and sb < sa then
+			c = Bin(le and ">=" or ">", b, a)
+		else
+			c = Bin(le and "<=" or "<", a, b)
+		end
+		if sa and sb then
+			c.srcOrder = true
+		end
+		if op == OP.JUMPIFLE or op == OP.JUMPIFLT then
+			return c
+		end
+		return Un("not", c)
 	elseif op >= OP.JUMPXEQKNIL and op <= OP.JUMPXEQKS then
 		local a = self:get(i.a)
 		local k
@@ -4918,6 +5129,16 @@ function Lifter:liftPseudo(i)
 					rr.cqConst = ce
 				end
 			end
+			-- v16k fix_close (DA): a value region's comparison (Lifter:cond, operands read as regrefs) is built before its
+			-- operands have evaluation positions; they have them now: print the source orientation as Lifter:cond does
+			if e.op == "<=" or e.op == "<" then
+				local sl, sr = Lifter.firstSeq(l, 0), Lifter.firstSeq(rr, 0)
+				if sl and sr then
+					local c = sr < sl and Bin(e.op == "<=" and ">=" or ">", rr, l) or Bin(e.op, l, rr)
+					c.srcOrder = true
+					return c
+				end
+			end
 			return Bin(e.op, l, rr)
 		elseif e.t == "un" then
 			return Un(e.op, resolve(e.e, conditional))
@@ -4968,7 +5189,7 @@ local LATE_OPS = { ["+"] = true, ["-"] = true, ["*"] = true, ["/"] = true, ["//"
 -- value), the object of a method call (NAMECALL is emitted after the arguments), the object and key of a store --
 -- the printed code reads it only when that instruction runs, after the other operands: it is ordered there, so a
 -- call among them that changes the variable makes the copy a statement (regress RD008)
-local function isCopyLeaf(x)
+local function isCopyLeaf(x, store)
 	if type(x) ~= "table" or x.seq == nil then
 		return false
 	end
@@ -4983,6 +5204,13 @@ local function isCopyLeaf(x)
 		if Lifter.csLateMode ~= true then
 			Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can differ here
 			return false
+		end
+		if store and #store.targets == 1 and #store.values == 1 then
+			local tg = store.targets[1]
+			if x == tg.obj and tg.key.t == "k" and type(tg.key.v) == "string"
+				and Lifter.directFieldReceiver(cs, x.i) then
+				return false
+			end
 		end
 		Lifter.csLateLeaves[x] = true -- v16k fix_k (CS v5): moved late (findLateViolation)
 		return true
@@ -5152,7 +5380,7 @@ local function stmtOrder(s)
 		for _, tg in s.targets do
 			if tg.t == "index" then
 				for _, x in { tg.obj, tg.key } do
-					if isCopyLeaf(x) then
+					if isCopyLeaf(x, s) then
 						table.insert(late, x) -- v16j: read by the store (regress RD008)
 					else
 						evalOrder(x, list)
@@ -5310,7 +5538,8 @@ local function eqExpr(a, b)
 		return false
 	end
 	for k, v in a do
-		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" and k ~= "srcOrder"
+			and k ~= "kseq" then -- v16k fix_close (DA): orientation marks, not values
 			local w = b[k]
 			if type(v) == "table" then
 				if not eqExpr(v, w) then
@@ -5322,7 +5551,8 @@ local function eqExpr(a, b)
 		end
 	end
 	for k in b do
-		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied"
+			and k ~= "srcOrder" and k ~= "kseq" then -- v16k fix_close (DA): both directions (review R8)
 			return false
 		end
 	end
@@ -5712,6 +5942,45 @@ local function containsNode(e, node, seen)
 	return false
 end
 
+-- containsNode(e, MARK) with a memo of MARK-free nodes for one tryValueRegion call (#99: a long and / or chain checks
+-- every suffix, which was quadratic). Expression trees are immutable once built, except table constructors and
+-- iife nodes, which gain items after creation; so neither those nor any node containing one is memoized (plain lists
+-- such as args are walked but not memoized themselves). Returns found, cacheable.
+local function hasMark(e, memo, seen)
+	if e == MARK then
+		return true, true
+	end
+	if memo[e] then
+		return false, true
+	end
+	if seen[e] then
+		return false, false
+	end
+	seen[e] = true
+	local cacheable = e.t ~= "table" and e.t ~= "iife"
+	for _, v in e do
+		if type(v) == "table" then
+			local found, c = hasMark(v, memo, seen)
+			if found then
+				return true, true
+			end
+			if not c then
+				cacheable = false
+			end
+		end
+	end
+	if cacheable and e.t then
+		memo[e] = true
+	end
+	return false, cacheable
+end
+
+-- Counts an embedding of x into a tree the region returns (see the dup checks in walkFrom).
+local function hand(handed, x)
+	handed[x] = (handed[x] or 0) + 1
+	return x
+end
+
 local function replaceNode(e, node, with, memo)
 	if e == node then
 		return with
@@ -5757,7 +6026,7 @@ local function treeSize(e, limit)
 end
 
 --[[v16k integ (kH): local ASSIGNS_LOCAL declared at H4]] -- v16j: (p, r, pc) -> the write assigns a live debug local (defined with the block code)
-function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
+function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget0)
 	local f = j.pc + j.size
 	local t = jumpTarget(j)
 	if not t or t <= f or (badPc and badPc < t) then
@@ -5960,7 +6229,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		end
 	end
 
-	local budget = 120
+	local budget = budget0 or 120
+	local markFree, handed = {}, {} -- #99: hasMark memo; embeddings of each value into returned trees (hand)
 	do
 		-- number of walkFrom calls needed to enumerate every path (mirrors walkFrom's segmentation)
 		local memoCalls = {}
@@ -6014,61 +6284,107 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		-- Keep instruction-order identities outside the AST, and refuse a value whose evaluation reverses
 		-- or duplicates them. Nested pseudo regions were checked before this one (regress CTOR_V12/V13).
 		local effectPc = {}
-		local function ordered(e, pc)
-			local last = -1
-			local function visit(x)
-				if not x then
-					return
+		-- v16k fix-f DB: the effect-order check is incremental. orderLo[x] / orderHi[x] = first / last effect pc of x's
+		-- children in evaluation order (orderLo[x] = false: none), computed once per node; x's own pc is read when x is
+		-- visited (a value gets its pc after its children were checked). The post-order pc sequence is strictly
+		-- increasing exactly when each next part starts after the running last pc -- the decision of the former full
+		-- walk, which made a region of N stores into one accumulator O(N^2) (`if c then acc = acc + T.a ... end`). Not
+		-- cached: subtrees with a table constructor or an IIFE (items are added after the node exists; the Lifter's
+		-- `exact` rule). A value that gets its pc although it is cached already (it was checked inside another value: a
+		-- copied initial target) drops every cache.
+		local orderLo, orderHi = {}, {}
+		local regionKnown = {} -- v16k fix-f DB: exact summaries of the region's values (summarize's `known`)
+		local function span(x)
+			if not x then
+				return nil, nil, false
+			end
+			local c = orderLo[x]
+			local lo, hi, mut = nil, nil, false
+			if c then
+				lo, hi = c, orderHi[x]
+			elseif c == nil then
+				local function add(y)
+					if not y then
+						return
+					end
+					local l2, h2, m2 = span(y)
+					if m2 then
+						mut = true
+					end
+					if l2 then
+						if hi and l2 <= hi then
+							error({ regionFail = "effect order" })
+						end
+						lo = lo or l2
+						hi = h2
+					end
 				end
 				local t = x.t
 				if t == "call" or t == "rawcall" then
-					visit(x.obj)
+					add(x.obj)
 					-- v16k fix-r4a: a builtin call (FASTCALL) loads its function after the arguments (see evalOrder)
 					if not x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 					for _, a in x.args do
-						visit(a)
+						add(a)
 					end
 					if x.fastcall then
-						visit(x.fn)
+						add(x.fn)
 					end
 				elseif t == "index" then
-					visit(x.obj)
-					visit(x.key)
+					add(x.obj)
+					add(x.key)
 				elseif t == "bin" then
-					visit(x.l)
-					visit(x.r)
+					add(x.l)
+					add(x.r)
 				elseif t == "un" then
-					visit(x.e)
+					add(x.e)
 				elseif t == "ife" then
-					visit(x.c)
-					visit(x.a)
-					visit(x.b)
+					add(x.c)
+					add(x.a)
+					add(x.b)
 				elseif t == "table" then
+					mut = true
 					for _, it in x.items do
-						visit(it.k)
-						visit(it.v)
+						add(it.k)
+						add(it.v)
 					end
 				elseif t == "method" then
-					visit(x.obj)
+					add(x.obj)
+				elseif t == "iife" then
+					mut = true
 				end
-				local at = effectPc[x]
-				if at then
-					if at <= last then
-						error({ regionFail = "effect order" })
-					end
-					last = at
+				if not mut then
+					orderLo[x], orderHi[x] = lo or false, hi
 				end
 			end
-			visit(e)
-			local sum = summarize(e)
+			local at = effectPc[x]
+			if at then
+				if hi and at <= hi then
+					error({ regionFail = "effect order" })
+				end
+				lo = lo or at
+				hi = at
+			end
+			return lo, hi, mut
+		end
+		local function ordered(e, pc)
+			local cached = orderLo[e] ~= nil
+			local _, _, mut = span(e)
+			local sum = summarize(e, nil, regionKnown)
+			if not mut then
+				regionKnown[e] = sum
+			end
 			if (sum.side or sum.mem) and not effectPc[e] then
 				effectPc[e] = pc
+				if cached then
+					orderLo, orderHi = {}, {}
+				end
 			end
 			return sum
 		end
-		local function walkFrom(startPc, cur, assigned)
+		local function walkFrom(startPc, cur, assigned, tested)
 			budget -= 1
 			if budget < 0 then
 				error({ regionFail = "budget" })
@@ -6077,10 +6393,12 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if not assigned and not preAssigned then
 					error({ regionFail = "unassigned path" })
 				end
-				return cur
+				return hand(handed, cur)
 			end
 			local L = Lifter.new(chunk, p, "region")
-			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur) }
+			L.known = regionKnown -- v16k fix-f DB: the region's exact summaries (Lifter:set, Lifter:get)
+			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur, nil, regionKnown) }
+			state.tested = tested
 			L.regionRead = function(r, conditional)
 				if r == T then
 					-- v16k fix_k (BM): T's current value is kept outside `pending`, so a read that only some paths
@@ -6095,7 +6413,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					if state.uses > 1 and not isSimple(state.cur) then
 						error({ regionFail = "dup" })
 					end
-					return state.cur
+					return hand(handed, state.cur)
 				end
 				if written[r] and r > T and startPc ~= j.pc then
 					error({ regionFail = "temp read before write" })
@@ -6108,7 +6426,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if r == T then
 					-- v16j: T is kept outside pending; its old value needs the same dead-effect guard
 					-- as an overwritten temporary (regress CTOR_V11/V12).
-					if state.uses == 0 and (state.sum.side or state.cur.t == "table") then
+					if state.uses == 0 and not state.tested and (state.sum.side or state.cur.t == "table") then
 						error({ regionFail = "discarded target effect" })
 					end
 					-- v16k fix_k: a store into a register whose cell a closure shares (sharedCell) is visible to that
@@ -6127,6 +6445,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					state.sum = sum
 					state.assigned = true
 					state.uses = 0
+					state.tested = nil
 					return true
 				end
 				if r < T then
@@ -6182,25 +6501,33 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if op == OP.JUMPIFNOT then
 					truthyPc, falsyPc = fall, taken
 				end
-				local tr = walkFrom(truthyPc, v, state.assigned)
+				-- #99: the continuing path starts with the tested value v (tested): every return of this block below puts v
+				-- into the tree (as the and / or left operand, the if-expression condition, or the value itself), so a
+				-- write of T on that path does not discard v's effect. A sub-walk's tree can contain v only through an
+				-- embedding counted by hand (regionRead, the value at M, this block's results), so when a walk added
+				-- none, its tree has no v and the dup search is skipped
+				local h0 = handed[v] or 0
+				local tr = walkFrom(truthyPc, v, state.assigned, true)
+				local h1 = handed[v] or 0
 				local fa = walkFrom(falsyPc, MARK, state.assigned)
+				local h2 = handed[v] or 0
 				if fa == MARK then
 					fa = v
 				end
-				if tr == v and not containsNode(fa, MARK) then
+				if tr == v and not hasMark(fa, markFree, {}) then
 					if fa == v then
-						return v
+						return hand(handed, v)
 					end
-					if containsNode(fa, v) and not isSimple(v) then
+					if h2 > h1 and containsNode(fa, v) and not isSimple(v) then
 						error({ regionFail = "dup" })
 					end
-					return Bin("or", v, fa)
+					return Bin("or", hand(handed, v), fa)
 				end
-				if fa == v and not containsNode(tr, MARK) then
-					if containsNode(tr, v) and not isSimple(v) then
+				if fa == v and not hasMark(tr, markFree, {}) then
+					if h1 > h0 and containsNode(tr, v) and not isSimple(v) then
 						error({ regionFail = "dup" })
 					end
-					return Bin("and", v, tr)
+					return Bin("and", hand(handed, v), tr)
 				end
 				if not isSimple(v) then
 					error({ regionFail = "dup" })
@@ -6209,7 +6536,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if sharedCell(T) then
 					error({ regionFail = "captured target store" })
 				end
-				return IfE(v, replaceNode(tr, MARK, v), replaceNode(fa, MARK, v))
+				hand(handed, v)
+				return IfE(v, replaceNode(tr, MARK, hand(handed, v)), replaceNode(fa, MARK, hand(handed, v)))
 			end
 			local c = L:cond(term)
 			ordered(c, term.pc)
@@ -6856,12 +7184,17 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 		if P.lines and q.lines then
 			lineChecked += 1
 			local line = P.lines[pp]
-			if line == q.lines[qp] then
+			local qline = q.lines[qp]
+			if line == qline then
 				lineSame += 1
 				-- v16k deinline2 R17: an inlined inner callee's lines cannot prove a call of this callee.
 				if line and line > 0 and not P.diAmbiguousLines[line] and DI_CHUNK.inlineOwnLine(P, line) then
 					lineProven = true
 				end
+			-- v16k deinline2 DH: a folded-away callee head cannot be replaced with caller-authored instructions.
+			elseif not (line and qline and line > 0 and qline > 0 and qline < line
+				and DI_CHUNK.inlineOwnLine(P, line) and DI_CHUNK.inlineOwnLine(P, qline)) then
+				return nil
 			end
 		end
 		local pr, pw = rawRW(pi)
@@ -6900,6 +7233,23 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 	end
 	if not lineProven or lineSame * 10 < lineChecked * 6 then
 		return nil
+	end
+	-- v16k deinline2 DH: nested bodies can be supplied by separate calls, even with exact source lines.
+	if literalProtos or P.diOwnTemplate == false then
+		return nil
+	end
+	-- v16k deinline2 DH: inspect only viable matches; original template provenance is immutable within this chunk.
+	if P.diOwnTemplate == nil then
+		for pc, i in PC do
+			if i.op ~= OP.GETUPVAL and i.op ~= OP.SETUPVAL and i.op ~= OP.RETURN then
+				local line = P.lines[pc]
+				if not line or line <= 0 or not DI_CHUNK.inlineOwnLine(P, line) then
+					P.diOwnTemplate = false
+					return nil
+				end
+			end
+		end
+		P.diOwnTemplate = true
 	end
 	-- without line info: a region that is the caller's whole body is a copy of the function, not a call site
 	if not q.lines then
@@ -8172,6 +8522,105 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 	return changed
 end
 
+-- #99: an and / or chain into one register (`x = a and b and c`) is a run of JUMPIF / JUMPIFNOT candidates on that
+-- register with one target and only straight-line code between them. Collapsing it from the innermost jump makes
+-- each try see the collapsed tail as one instruction, so the size check refuses it after a few operands and every
+-- outer try then walks the whole tail again (superlinear). chainRuns maps the last candidate of a run of 3 or more
+-- to its first, which collapseValueRegions tries over the whole chain before the rest of the run
+-- #159: a chain of comparisons into one register (`return x ~= 0 and x ~= 1 ...`) does not test the register; it sets
+-- it to the short-circuit result (one LOADB T, k without a jump) before each comparison jump. Returns the key of such
+-- a link (nil when the straight-line code between the jumps is anything else)
+local function loadbLinkKey(p, from, to)
+	local T = nil
+	local q = from
+	while q < to do
+		local i = p.code[q]
+		if jumpTarget(i) or i.op == OP.RETURN then
+			return nil
+		end
+		if i.op == OP.LOADB then
+			if T ~= nil then
+				return nil
+			end
+			T = i.a
+		end
+		q += i.size
+	end
+	if T == nil then
+		return nil
+	end
+	q = from
+	while q < to do
+		local i = p.code[q]
+		if i.op ~= OP.LOADB then
+			for _, w in writesOf(i) do
+				if w == T then
+					return nil
+				end
+			end
+		end
+		q += i.size
+	end
+	return "loadb " .. T
+end
+
+local function chainRuns(p, cands)
+	local runHead = {}
+	local first, runKey = 1, nil
+	for n = 2, #cands + 1 do
+		local j, prev = cands[n], cands[n - 1]
+		local key = nil
+		if j ~= nil and jumpTarget(j) == jumpTarget(prev) and jumpTarget(j) > j.pc then
+			if (j.op == OP.JUMPIF or j.op == OP.JUMPIFNOT) and (prev.op == OP.JUMPIF or prev.op == OP.JUMPIFNOT)
+				and j.a == prev.a then
+				key = j.a
+				local q = prev.pc + prev.size
+				while q < j.pc do
+					local i = p.code[q]
+					if jumpTarget(i) or i.op == OP.RETURN then
+						key = nil
+						break
+					end
+					q += i.size
+				end
+			else
+				key = loadbLinkKey(p, prev.pc + prev.size, j.pc)
+			end
+		end
+		-- a run is one key throughout: a link with another key starts a new run at its first candidate
+		if key == nil or (runKey ~= nil and key ~= runKey) then
+			if n - 1 - first >= 2 then
+				runHead[n - 1] = first
+			end
+			first = if key == nil then n else n - 1
+		end
+		runKey = key
+	end
+	return runHead
+end
+
+-- Fields of p a failed try can fill in (caches built from the current code, flags read later). The chain head is
+-- tried before today's order, so a failure must leave them as they were: the fallback then runs exactly as before
+local CHAIN_STATE = { "liveRegionRefused", "regionFlow", "refCapAll", "rtHelpers", "nonConstDefs", "bufferedStores",
+	"valueCaptured", "liveCap", "fastcallCalls", "crReach", "crNR", "cqRefCaps" }
+
+local function tryChainHead(chunk, p, head, leaders, badPc, members)
+	local saved = {}
+	for k, name in CHAIN_STATE do
+		local v = p[name]
+		saved[k] = if type(v) == "table" then table.clone(v) else v
+	end
+	-- each member adds about two walks (its exit to the target and the path that continues the chain), so the path
+	-- count is linear in members; the budget / blocker shortcuts of later candidates assume the default budget
+	if tryValueRegion(chunk, p, head, leaders, badPc, nil, nil, 120 + 2 * members) then
+		return true
+	end
+	for k, name in CHAIN_STATE do
+		p[name] = saved[k]
+	end
+	return false
+end
+
 -- returns the leaders of the final instruction stream when they are known (last iteration changed nothing)
 function collapseValueRegions(chunk, p, leaders0)
 	local stable = nil
@@ -8200,7 +8649,14 @@ function collapseValueRegions(chunk, p, leaders0)
 		-- Reverse order puts every remembered blocker after the next jump.
 		-- A collapse changes the instruction stream, invalidating both shortcuts.
 		local badPc, budgetPc, budgetEnd
+		local runHead = chainRuns(p, cands)
 		for n = #cands, 1, -1 do
+			local h = runHead[n]
+			local head = h and cands[h]
+			if head and not head.dead and p.code[head.pc] == head and tryChainHead(chunk, p, head, leaders, badPc, n - h) then
+				changed = true
+				badPc, budgetPc, budgetEnd = nil, nil, nil
+			end
 			local j = cands[n]
 			if not j.dead and p.code[j.pc] == j then
 				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
@@ -8556,7 +9012,7 @@ function Lifter.closureSites(chunk)
 					table.insert(caps, oc[x])
 					x += 1
 				end
-				local site = { X = X, child = cpid, caps = caps, reg = i.a } -- v16k fix_k (CS v6): reg
+				local site = { X = X, child = cpid, caps = caps, reg = i.a, pc = pc }
 				table.insert(list, site)
 				if cpid then
 					local l = sites.byChild[cpid]
@@ -8652,14 +9108,70 @@ function Lifter.protoCallable(chunk, pid)
 	return m
 end
 
+-- At the cell owner, capturing a reader only matters if the capturing
+-- closure itself can be called there. Follow even captures it never calls.
+local function ownerCaptureEdges(chunk, X, srcOf, bad)
+	local sites = Lifter.closureSites(chunk)
+	for _, s in sites.byParent[X.id] do
+		local child = chunk.protos[s.child]
+		if not child or #sites.byChild[s.child] ~= 1 or #s.caps ~= child.nups then
+			bad.unknown = true
+			return
+		end
+		for _, c in s.caps do
+			if c.a == 0 or c.a == 1 then
+				if c.b == s.reg or c.b >= X.maxstack then
+					bad.unknown = true
+					return
+				end
+				srcOf[s.reg] = srcOf[s.reg] or {}
+				table.insert(srcOf[s.reg], c.b)
+			elseif c.a ~= 2 or c.b >= X.nups then
+				bad.unknown = true
+				return
+			end
+		end
+	end
+end
+
+-- Creators may not have been analyzed yet. Only a setup/return suffix
+-- rules out a restored call without consulting the eventual inline sites.
+local function ownerInstruction(X, i, bad, work)
+	local op = i.op
+	if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE or op == OP.CAPTURE
+		or op == OP.MOVE or op == OP.CLOSEUPVALS or op == OP.RETURN then
+		return
+	end
+	local target = jumpTarget(i)
+	if target and target <= i.pc then
+		bad.unknown = true
+	end
+	if X.deinlineOn then
+		bad.lastEffect = i.pc
+	end
+	-- Other uses may pass the closure through an alias we don't model.
+	if (op == OP.CALL and i.b == 0) or (op == OP.SETLIST and i.c == 0) then
+		bad.unknown = true
+		return
+	end
+	local reads = readsWrites(i)
+	for _, r in reads do
+		if not bad[r] then
+			bad[r] = true
+			table.insert(work, r)
+		end
+	end
+end
+
 -- v16k fix_k (CS v7): registers of proto X whose value can reach a CALL's function register or a register a closure
 -- captures (by value or reference) through MOVE copies: the backward closure of those registers over the MOVE edges
 -- of X's original code (flow-insensitive). Memoized per chunk; unreadable code -> { unknown = true }
-function Lifter.callableRegs(chunk, X)
-	local all = chunk.csCallableRegs
+function Lifter.callableRegs(chunk, X, owner)
+	local key = if owner then "csOwnerRegs" else "csCallableRegs"
+	local all = chunk[key]
 	if not all then
 		all = {}
-		chunk.csCallableRegs = all
+		chunk[key] = all
 	end
 	local bad = all[X]
 	if bad then
@@ -8668,6 +9180,9 @@ function Lifter.callableRegs(chunk, X)
 	bad = {}
 	local srcOf = {} -- MOVE A B: srcOf[A] = the registers copied into A
 	local work = {}
+	if owner then
+		ownerCaptureEdges(chunk, X, srcOf, bad)
+	end
 	local oc = X.origCode or X.code
 	local pc = 0
 	while pc < X.sizecode do
@@ -8684,6 +9199,8 @@ function Lifter.callableRegs(chunk, X)
 				srcOf[i.a] = l
 			end
 			table.insert(l, i.b)
+		elseif owner then
+			ownerInstruction(X, i, bad, work)
 		elseif op == OP.CALL or (op == OP.CAPTURE and i.a ~= 2) then
 			local r = op == OP.CALL and i.a or i.b
 			if not bad[r] then
@@ -8704,6 +9221,41 @@ function Lifter.callableRegs(chunk, X)
 	end
 	all[X] = bad
 	return bad
+end
+
+-- A call below the REF boundary still reads an upvalue, not a local.
+-- Test the outermost containing closure, not the innermost reader.
+local function receiverStaysUpvalue(chunk, p, u)
+	local sites = Lifter.closureSites(chunk)
+	for _ = 1, 8 do
+		local list = sites.byChild[p.id]
+		if not list or #list ~= 1 then
+			return false
+		end
+		local s = list[1]
+		local cap = s.caps[u + 1]
+		if not cap or cap.a == 0 then
+			return false
+		end
+		local bad = Lifter.callableRegs(chunk, s.X, true)
+		if bad.unknown then
+			return false
+		end
+		if cap.a == 1 then
+			return not bad[s.reg] and (not bad.lastEffect or bad.lastEffect < s.pc)
+		end
+		p, u = s.X, cap.b
+	end
+	return false
+end
+
+function Lifter.directFieldReceiver(cs, u)
+	local p = cs.p
+	p.csDirectReceiver = p.csDirectReceiver or {}
+	if p.csDirectReceiver[u] == nil then
+		p.csDirectReceiver[u] = receiverStaysUpvalue(cs.chunk, p, u)
+	end
+	return p.csDirectReceiver[u]
 end
 
 -- v16k fix_k (CS): cs = Lifter.csLate (the proto being lifted): may a call write upvalue u of it? (memoized)
@@ -8746,6 +9298,16 @@ local function closureWrittenSet(chunk, p)
 		end
 	end
 	return set
+end
+
+local function liftEmptyReturn(L, insns, term)
+	if not term or insns[1] ~= term or term.dead or term.pseudo or term.op ~= OP.RETURN or term.b ~= 1
+		or next(L.pending) ~= nil then
+		return nil
+	end
+	-- No operands or pending values: the statement and block order lists are both empty.
+	Lifter.csMaybe = nil
+	return { stmts = { { t = "return", values = {}, pc = term.pc } } }
 end
 
 local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeaders) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
@@ -9165,6 +9727,12 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local insns = b.insns
 		if #blocks == 1 and not from and not strictOrder then
 			L:checkInlineStack(insns)
+			if #insns == 1 and from == nil and L.inlineStack == nil and not batch and not barrier and not anyNoInline then
+				local res = liftEmptyReturn(L, insns, term)
+				if res then
+					return res
+				end
+			end
 		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
@@ -9873,11 +10441,13 @@ function Structurer:chain(b, limit)
 	-- resolveTrivial(s0) does not depend on the chain, only the inChain test does: cache the resolved targets
 	-- v16k fix_gij: resolved without marking; only the exits of the chain returned with two exits are marked (below)
 	local resolved = {}
+	local moved = false -- some edge resolved past its start (through a jump block)
 	local function res(s0)
 		local r = resolved[s0]
 		if r == nil then
 			r = self:resolveTrivial(s0, nil, true)
 			resolved[s0] = r
+			moved = moved or r ~= s0
 		end
 		return r
 	end
@@ -9948,12 +10518,13 @@ function Structurer:chain(b, limit)
 	-- Marks of nodes tried and dropped again, or of a chain whose exits all resolve to one place (the caller reverts it
 	-- to its raw edges, whose targets are then printed as branches), hid those blocks' break / continue from
 	-- Structurer:range (`if a then break else break end`, `elseif 1 then else break end break`: R4A_NEW5 = bug AE, J1 f5)
-	if #list == 2 then
+	if #list == 2 and moved then
 		for _, n in nodes do
 			local t = n.term
 			for k = 1, 2 do
 				local s0 = k == 1 and (t.pc + t.size) or jumpTarget(t)
-				if not inChain[s0] then
+				-- exitsOf resolved every such edge with the final inChain: one that stays at s0 passes no jump block
+				if not inChain[s0] and resolved[s0] ~= s0 then
 					self:resolveTrivial(s0, nil)
 				end
 			end
@@ -9970,6 +10541,7 @@ function Structurer:chainCond(ch, target)
 		byStart[n.start] = n
 	end
 	local memo = {}
+	local shared = false -- v16k fix_close (DF d3): a test reached on a second path (memo hit), see below
 	local function sub(pc)
 		local n = byStart[pc]
 		if not n then
@@ -9982,13 +10554,132 @@ function Structurer:chainCond(ch, target)
 			return K(pc == target, "boolean")
 		end
 		if memo[pc] then
+			shared = true
 			return memo[pc]
 		end
 		local tr = IfE(n.cond, sub(jumpTarget(n.term)), sub(n.term.pc + n.term.size))
 		memo[pc] = tr
 		return tr
 	end
-	return simplify(sub(ch.nodes[1].start), true)
+	local tree = sub(ch.nodes[1].start)
+	-- v16k fix_close (DF d3): a chain without a shared test keeps this tree (as before; most chains, speed)
+	if not shared then
+		return simplify(tree, true)
+	end
+	-- v16k fix_close (DF): the chain's tests form a graph: a test that two paths reach (`(c or d) and s`: s follows both
+	-- c and d) is ONE node, but the tree built from it copies that test into both outcomes of c, where simplify cannot
+	-- see it is shared (`if if c then s else d and s then`). So the graph is reduced first, the classic way (compound
+	-- conditions): a test x and a successor y whose ONLY predecessor is x, when y's other successor is x's other one,
+	-- become one test -- x and y / x or y / not x or y / not x and y (x runs first, y on one outcome of x only: the
+	-- same tests in the same order) -- bottom-up until nothing merges. A chain compiled from one and / or / not
+	-- expression reduces to a single test; anything else keeps its remaining shared tests as before. The merged
+	-- condition is an IfE (`x and y` = IfE(x, y, false), ...), so simplify prints it as it prints the tree
+	-- (d3: only chains with a shared test get here; their edges are resolved again, resolveTrivial is a query plus
+	-- idempotent marks)
+	local function dest(pc)
+		if not byStart[pc] then
+			-- v16k fix_gij: a chain reverted to its raw edges (Structurer:conditionalBody) routes through nothing: its
+			-- targets are printed as its branches, so only look (the printed condition stays as it was)
+			pc = self:resolveTrivial(pc, ch.keepFt, ch.raw)
+		end
+		if byStart[pc] then
+			return pc
+		end
+		return pc == target
+	end
+	local g, preds, order, made = {}, {}, {}, {}
+	local function visit(pc)
+		if g[pc] then
+			return
+		end
+		local n = byStart[pc]
+		local x = { c = n.cond, t = dest(jumpTarget(n.term)), f = dest(n.term.pc + n.term.size) }
+		g[pc] = x
+		local d = x.t
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		d = x.f
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		-- both outcomes the same test: x still runs (`x or true`), then that test
+		if x.t == x.f and type(x.t) == "number" then
+			x.c, x.f = Bin("or", x.c, K(true, "boolean")), false
+			preds[x.t] -= 1
+		end
+		table.insert(order, pc)
+	end
+	visit(ch.nodes[1].start)
+	for _, pc in order do
+		local x = g[pc]
+		local again = true
+		while again do
+			again = false
+			for k = 1, 2 do -- x.t, then x.f (x changes only on a merge, which leaves this loop)
+				local yp = x.f
+				if k == 1 then
+					yp = x.t
+				end
+				local y = type(yp) == "number" and preds[yp] == 1 and g[yp]
+				if y and y.t ~= y.f then
+					local c
+					-- (the merged condition's IfE nodes are recorded in made: flip below walks only those)
+					if x.t == yp and x.f == y.f then
+						c = IfE(x.c, y.c, K(false, "boolean"))
+					elseif x.f == yp and x.t == y.t then
+						c = IfE(x.c, K(true, "boolean"), y.c)
+					elseif x.t == yp and x.f == y.t then
+						c = IfE(x.c, y.c, K(true, "boolean"))
+					elseif x.f == yp and x.t == y.f then
+						c = IfE(x.c, K(false, "boolean"), y.c)
+					end
+					if c then
+						made[c] = true
+						local other = x.t == yp and x.f or x.t
+						if type(other) == "number" then
+							preds[other] -= 1
+						end
+						x.c, x.t, x.f, g[yp] = c, y.t, y.f, nil
+						again = true
+						break
+					end
+				end
+			end
+		end
+	end
+	-- the negation of a merged condition, pushed through its merge-built IfE nodes to their results (the tests stay):
+	-- a merged test whose true outcome is the other exit (or whose false outcome is the target) is printed in the
+	-- target's orientation, `not a and not c` as written, not `not (a or c)`
+	local function flip(e)
+		if made[e] then
+			local r = IfE(e.c, flip(e.a), flip(e.b))
+			made[r] = true
+			return r
+		elseif e.t == "k" then
+			return K(not e.v, "boolean")
+		end
+		return IfE(e, K(false, "boolean"), K(true, "boolean"))
+	end
+	local function reduced(d)
+		if type(d) ~= "number" then
+			return K(d, "boolean")
+		end
+		local x = g[d]
+		local tr = x.tree -- memoized in the node's own entry
+		if not tr then
+			if made[x.c] and (x.t == false or x.f == true) then
+				tr = IfE(flip(x.c), reduced(x.f), reduced(x.t))
+			else
+				tr = IfE(x.c, reduced(x.t), reduced(x.f))
+			end
+			x.tree = tr
+		end
+		return tr
+	end
+	return simplify(reduced(ch.nodes[1].start), true)
 end
 
 -- registers defined in [s, m) and used outside: must be declared before the construct
@@ -11229,7 +11920,13 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	-- more than MAX_GUARD_RUN nested guards back into guard clauses
 	local contLike = other == ctx.cont or (ctx.cont2 ~= nil and other == ctx.cont2)
 	local contIsEnd = other == e or (other > e and ctx.follows and ctx.follows[other]) or false
+	-- v16k fix_scopes AO-f: no tail guards in a function whose printed form had more than Luau's 200 active locals with
+	-- them (decompileOnce retries it with p.noTailGuards; ACK fix_gij): a guard nests the rest of the loop body, so the
+	-- locals its first statements read (`return a, b`) stay active over the later source block it then holds, and no
+	-- do ... end wrap can end them before that block's locals (rev_fix_scopes HARD_NOCAP_root: 200 -> 201). Without
+	-- the guard the rest stays at the same level: `if cond then continue end`, as beyond MAX_TAIL_GUARDS.
 	local asGuard = contLike and contIsEnd and (ctx.guards or 0) < MAX_TAIL_GUARDS and (ctx.depth or 0) < MAX_GUARD_DEPTH
+		and not self.p.noTailGuards
 	if contLike and not asGuard then
 		table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = { { t = "continue" } }, pc = s, s = s, m = ft, hoist = {} })
 		return ft
@@ -11690,18 +12387,39 @@ function Structurer:loop(out, h, L, e, ctx)
 		end
 	end
 	-- repeat-until whose condition exits forward and falls into the back jump
+	-- v16k fix_gij: ... or into the scope close in front of it: when the body's locals are captured, Luau closes them
+	-- before the back jump (`CLOSEUPVALS; JUMPBACK`) and again at the exit; that block is the until-condition's "false"
+	-- target (read1's readability survey #2a, SV07: such loops printed as `while true do .. if c then break end end`)
 	local lb = p.blockOf[L]
-	if lb.start == L then
-		local prev = self:blockEndingAt(L)
-		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == L then
+	local Lb = L
+	if lb.start < L then
+		local onlyClose = true
+		for q = lb.start, L - 1 do
+			local qi = p.code[q]
+			if qi and qi.op ~= OP.CLOSEUPVALS then
+				onlyClose = false
+			end
+		end
+		for _, st in lb.stmts do
+			if st.t ~= "close" then
+				onlyClose = false
+			end
+		end
+		if onlyClose then
+			Lb = lb.start
+		end
+	end
+	if lb.start == Lb then
+		local prev = self:blockEndingAt(Lb)
+		if prev and prev.start >= h.start and prev.cond and prev.term.pc + prev.term.size == Lb then
 			local cs = prev
 			local t0 = jumpTarget(prev.term)
-			if t0 == L or t0 == exit or (t0 >= cs.start and t0 < L) then
+			if t0 == Lb or t0 == exit or (t0 >= cs.start and t0 < Lb) then
 				while #cs.stmts == 0 do
 					local pp = self:blockEndingAt(cs.start)
 					if pp and pp.start >= h.start and pp.cond and (pp ~= h or #pp.stmts > 0) then
 						local t1, t2 = jumpTarget(pp.term), pp.term.pc + pp.term.size
-						if (t1 == L or t1 == exit or (t1 >= cs.start and t1 < L)) and (t2 == L or t2 == exit or (t2 >= cs.start and t2 < L)) then
+						if (t1 == Lb or t1 == exit or (t1 >= cs.start and t1 < Lb)) and (t2 == Lb or t2 == exit or (t2 >= cs.start and t2 < Lb)) then
 							cs = pp
 						else
 							break
@@ -11710,19 +12428,17 @@ function Structurer:loop(out, h, L, e, ctx)
 						break
 					end
 				end
-				cs = self:untilStart(h, cs, L)
+				cs = self:untilStart(h, cs, Lb)
 				local nodes = {}
 				local hasExit = false
-				for k = self:firstBlockFrom(cs.start), #p.blocks do -- v16k perf_c1 (CB): only starts in [cs.start, L)
+				for k = self:firstBlockFrom(cs.start), #p.blocks do
 					local bb = p.blocks[k]
-					if bb.start >= L then
+					if bb.start >= Lb then
 						break
 					end
-					if bb.start >= cs.start and bb.start < L then
-						table.insert(nodes, bb)
-						if bb.term and jumpTarget(bb.term) == exit then
-							hasExit = true
-						end
+					table.insert(nodes, bb)
+					if bb.term and jumpTarget(bb.term) == exit then
+						hasExit = true
 					end
 				end
 				-- a jump from the body straight to the back-jump skips the until-condition: not a repeat loop
@@ -11732,7 +12448,7 @@ function Structurer:loop(out, h, L, e, ctx)
 					if bb.start >= cs.start then
 						break
 					end
-					if bb.start >= h.start and bb.start < cs.start and bb.term and jumpTarget(bb.term) == L then
+					if bb.term and (jumpTarget(bb.term) == L or jumpTarget(bb.term) == Lb) then
 						bypass = true
 					end
 				end
@@ -12103,9 +12819,42 @@ function FuncCtx:uniqueName(base, numbered)
 	local sep = string.match(base, "%d$") and "_" or ""
 	while self:isTaken(base .. sep .. n) do
 		n += 1
+		if n == start + 1 and not hints[base] then
+			-- Ancestor scopes stay active while this child prints. Match the mode's start and
+			-- exact base so lower suffixes use the same separator (e.g. arg1_2).
+			local ancestor = self.parent
+			while ancestor do
+				local allHints = ancestor.nameHint
+				local inherited = allHints and allHints[start][base]
+				if inherited then
+					n = math.max(n, inherited)
+					break
+				end
+				ancestor = ancestor.parent
+			end
+		end
 	end
 	hints[base] = n
 	return base .. sep .. n
+end
+
+-- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
+function FuncCtx:closureName(base, p, r, bindPc)
+	-- DK2: preserve a repeated definition's exact name only if no live binding is hidden.
+	if base and base ~= "_" and base ~= "self" and p.lines ~= nil and base == p.debugname
+		and self:isTaken(base) and self:canShadow(base, true, r) then
+		return base
+	end
+	local name = self:uniqueName(base or "fn", base == nil)
+	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
+	if name == "self" and bindPc then
+		local n = 2
+		while self:isTaken("self" .. n) do
+			n += 1
+		end
+		name = "self" .. n
+	end
+	return name
 end
 
 function FuncCtx:pushScope(newFunction)
@@ -13119,7 +13868,8 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		return e.code .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "bin" then
 		local op, l, r = e.op, e.l, e.r
-		if FLIP[op] and l.t == "k" and r.t ~= "k" then
+		-- v16k fix_close (DA): not a comparison whose orientation the lift took from the evaluation order (Lifter:cond)
+		if FLIP[op] and l.t == "k" and r.t ~= "k" and not e.srcOrder then
 			op = FLIP[op]
 			l, r = r, l
 		end
@@ -13236,14 +13986,35 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		-- on the indent. closure / iife raise Printer.SPEC_ABORT before any effect: the table is then rendered the
 		-- old way (copy with noSpec).
 		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 then
-			local errors0, indent0 = self.errors, fctx.indent
+			-- v16k perf_c1 (AYC): scopes too: a closure's dispatch wrapper pushes one on this context
+			local errors0, indent0, scopes0 = self.errors, fctx.indent, #fctx.scopes
+			-- v16k perf_c1 (AYC-k): fix_f's cast markers "\3id\4" / "\5id\4" carry id = #self.fixfSites (one registration
+			-- per render) and count in the width test below. The old render of a closure-containing table (abort at its
+			-- first closure, then the double render) registers each of its sites again: a speculation that entered a
+			-- closure keeps its single render only if it registered no site; else it ends where the old one aborted, at
+			-- its first closure, the sites truncated to that point (as Printer:functionBody drops a discarded attempt's)
+			local sites0 = #self.fixfSites
+			self.specSites, self.specClosure = sites0, nil
 			self.specTable = true
 			local ok, res = pcall(self.expr, self, e, fctx, ctxPrec)
 			self.specTable = nil
+			local entered = self.specClosure
+			self.specClosure = nil
+			if ok and entered and #self.fixfSites > sites0 then
+				ok, res = false, Printer.SPEC_ABORT
+			end
 			if ok then
 				return res
 			elseif res ~= Printer.SPEC_ABORT then
 				error(res, 0)
+			end
+			if entered then
+				for k = #self.fixfSites, sites0 + 1, -1 do
+					self.fixfSites[k] = nil
+				end
+			end
+			while #fctx.scopes > scopes0 do
+				fctx:popScope()
 			end
 			self.errors, fctx.indent = errors0, indent0
 			local copy = table.clone(e)
@@ -13559,8 +14330,22 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local ind = string.rep("\t", base + 1)
 		return "{\n" .. ind .. table.concat(out, ",\n" .. ind) .. "\n" .. string.rep("\t", base) .. "}"
 	elseif t == "closure" then
+		-- v16k perf_c1 (AYC): a closure renders inside a speculation (its effects are idempotent since ledger BD), unless
+		-- a function of its subtree is printed through functionBody's dispatch pcall, which would catch an abort
+		if self.specTable and self:specDispatch(self.chunk.protos[e.proto]) then
+			error(Printer.SPEC_ABORT)
+		end
 		if self.specTable then
-			error(Printer.SPEC_ABORT) -- v16k perf_c1 (AY): state effects: the enclosing table renders the old way
+			-- v16k perf_c1 (AYC-k): a site registered since the speculation started: the old render registers it again
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			self.specClosure = true
+			local s = self:closure(e, fctx, nil)
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			return s
 		end
 		return self:closure(e, fctx, nil)
 	elseif t == "method" then
@@ -13586,6 +14371,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			self:stmt(st, fctx, lines, false)
 		end
 		self:line(lines, fctx, "return " .. self:exprList({ e.value }, fctx))
+		if self.dgPending then self:dgResolve(lines) end
 		fctx.indent -= 1
 		for n = firstLocal, #fctx.printedLocals do
 			local v = fctx.printedLocals[n]
@@ -13600,6 +14386,92 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 	end
 	self.errors += 1
 	return "--[[?" .. tostring(t) .. "]]nil"
+end
+
+-- v16k perf_c1 (AYC): would P or a function nested in it be printed through Printer:functionBody's dispatch pcall (the
+-- same condition)? Cached on P (structErrors / failed / options are fixed while printing)
+-- v16k perf_c1 (R6): the walk runs on an explicit stack, not on the Luau call stack: accepted, unused ACYCLIC child
+-- metadata may nest any number of protos (a chain of ~20k overflowed the recursion this replaces). Frames = 4 slots
+-- (proto, list, last key, stage 1 = its children P.p / 2 = its closure constants P.k); `next` visits a list in the
+-- order of the former `for _, x in list` (plain table: array part, then hash part). Same protos in the same order, same
+-- early exit on the first true, same in-progress mark (R5) and the same cache writes in the same sequence as before.
+function Printer:specDispatch(P)
+	if not P then
+		return false
+	end
+	local v = P.specDispatch
+	if v ~= nil then
+		return v
+	end
+	local o, protos = self.options, self.chunk.protos
+	local st, n = {}, 0
+	local Q, r = P, false -- Q = a proto to enter (no cached answer); r = the answer the last finished walk returned
+	while true do
+		if Q then
+			if not Q.failed and ((Q.structErrors or 0) > 0 or o.forceDispatch) and o.dispatchFallback ~= false then
+				Q.specDispatch = true
+				r = true
+			else
+				-- v16k perf_c1 (R5): in progress = true. Accepted child metadata may be cyclic (a proto listing itself,
+				-- an ancestor or a proto that lists it back): a walk that returns to a proto in progress answers true ->
+				-- the speculation aborts and the table renders the old way (the base's double render). Never read when
+				-- the child graph is acyclic (then every answer is the one before).
+				Q.specDispatch = true
+				st[n + 1], st[n + 2], st[n + 3], st[n + 4] = Q, Q.p or {}, nil, 1
+				n += 4
+				r = false
+			end
+			Q = nil
+		end
+		if n == 0 then
+			return r
+		end
+		local F = st[n - 3]
+		if r then
+			-- a nested walk answered true: so does F (the former loops' break)
+			F.specDispatch = true
+			st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+			n -= 4
+		else
+			local list, key, stage = st[n - 2], st[n - 1], st[n]
+			local C, more = nil, false
+			while true do
+				local x
+				key, x = next(list, key)
+				if key == nil then
+					if stage == 2 then
+						break
+					end
+					-- v16k perf_c1 (R5): then the functions F's closure constants create (DUPCLOSURE): the printer
+					-- reaches them too. Compiler output also lists each of them as a child (no change there); otherwise
+					-- this edge can only turn a speculation into the old render
+					stage = 2
+					list = F.k or {}
+				elseif stage == 1 then
+					C, more = protos[x], true
+					break
+				elseif x.type == "closure" then
+					C, more = protos[x.proto], true
+					break
+				end
+			end
+			if more then
+				st[n - 2], st[n - 1], st[n] = list, key, stage
+				if C then
+					local cv = C.specDispatch
+					if cv == nil then
+						Q = C
+					else
+						r = cv
+					end
+				end
+			else
+				F.specDispatch = false
+				st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+				n -= 4
+			end
+		end
+	end
 end
 
 function Printer:capNames(e, fctx, rename)
@@ -13978,6 +14850,7 @@ function Printer:functionBody(p, fctx)
 				end
 				local namedKeys = table.clone(keys)
 				local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
+				local lastNamedHashPc
 				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
 				-- TableShape also visits nested functions. A capture by value or
 				-- reference makes this register's local-only count inconclusive.
@@ -14004,6 +14877,7 @@ function Printer:functionBody(p, fctx)
 								if not namedKeys[key.v] then
 									namedKeys[key.v] = true
 									namedHash += 1
+									lastNamedHashPc = x.pc
 								end
 								local ins = p.code[x.pc]
 								namedStores = namedStores and ins and ins.op == OP.SETTABLEKS or false
@@ -14043,6 +14917,7 @@ function Printer:functionBody(p, fctx)
 					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
 					-- v16k read2 BT: only printed identifier stores fund the natural declaration's hash part.
 					tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
+					tv.lastNamedHashPc = lastNamedHashPc
 				end
 				tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
 				if unsized then
@@ -14138,7 +15013,16 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	end
 	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	if isRoot then
+		if self.dgPending then self:dgResolve(out) end
 		self:placeWraps(node)
+		-- v16k fix_scopes AO-f: a function printed from its structure (not the state machine) that stays over the limit
+		if node.overLimit and not fctx.dispatch then
+			self.overLimit = self.overLimit or {}
+			self.overLimit[fctx.p.id] = true
+		end
+	elseif node.sc then
+		local parent = fctx.blockStack[#fctx.blockStack]
+		node.ifArm = parent.stmts[parent.index].t == "if"
 	end
 	if not noScope then
 		fctx:popScope()
@@ -14191,6 +15075,47 @@ end
 -- it (the same statement: the values are evaluated and assigned the same way). Not recorded: an empty constructor
 -- (Luau sizes `local t = {}` from the stores that follow it), a global or global path (a never-assigned local
 -- holding a builtin is called as the builtin), closures, `_`, and the dispatch printer (its own variables).
+-- v16k read1 (C4 k-line port, #62): after the whole chunk is printed (wraps and hoists placed), a line that
+-- Printer:assign marked with \17 (a new local whose every value is a nil constant) drops ` = nil` / ` = nil, nil`
+-- while it is still a declaration: `local fib` for `local fib = nil` (Luau compiles both alike). A declaration that
+-- fix_scopes' D1 planner hoisted before a wrap (`fib = nil` stays in place: the reset on every pass) loses only the
+-- marker; so does any marked line of another shape (kept as printed)
+function Printer:nilDeclResolve(body)
+	-- v16k perf_c1 (c4lin): gsub(body, "([^\n]*)\17", resolve) retried its greedy line scan at every position (cost ~
+	-- sum of squared line lengths). Same result in linear time: per line holding a "\17", the text from the line start
+	-- through its LAST "\17" becomes resolve(the text before that "\17"); every other byte is kept
+	local function resolve(line)
+		local decl, rest = string.match(line, "^(\t*local .-) = nil(.*)$")
+		if decl and string.gsub(rest, ", nil", "") == "" then
+			return decl
+		end
+		return line
+	end
+	local i = string.find(body, "\17", 1, true)
+	if not i then
+		return body
+	end
+	local out, from = {}, 1
+	while i do
+		local s = i
+		while s > from and string.byte(body, s - 1) ~= 10 do
+			s -= 1
+		end
+		local e = string.find(body, "\n", i, true)
+		local j = string.find(body, "\17", i + 1, true)
+		while j and (not e or j < e) do
+			i = j
+			j = string.find(body, "\17", i + 1, true)
+		end
+		table.insert(out, string.sub(body, from, s - 1))
+		table.insert(out, resolve(string.sub(body, s, i - 1)))
+		from = i + 1
+		i = j
+	end
+	table.insert(out, string.sub(body, from))
+	return table.concat(out)
+end
+
 function Printer:noteHoistable(fctx, out, vars, values)
 	if fctx.dispatch then
 		return
@@ -14263,6 +15188,22 @@ function Printer:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
 	end
 end
 
+-- The plan list of a block that adds no wraps, shared per peak: placeWraps, planD and planX only read node.opts* (planX
+-- clones a list before extending it), and a plan without wraps is never compared with node.tightWraps.
+function Printer:emptyPlan(peak)
+	local plans = self.emptyPlans
+	if not plans then
+		plans = {}
+		self.emptyPlans = plans
+	end
+	local opts = plans[peak]
+	if not opts then
+		opts = { { wraps = {}, peak = peak } }
+		plans[peak] = opts
+	end
+	return opts
+end
+
 -- v16k fix_scopes: the candidate wraps of one block, as node.opts = { { wraps = { {a, b}, ... }, peak = P }, ... }:
 -- opts[1] is the v13b choice (no wraps when the block declares at most WRAP_LIMIT locals), opts[2] (only when
 -- opts[1] exceeds Luau's limit and opts[2] does better) the exact choice. peak = the most locals active at any point
@@ -14276,7 +15217,8 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local own = active + #sc.list - list0
 	-- A leaf with no declarations cannot lower its inherited peak, even above the limit.
 	if #node.kids == 0 and (own <= WRAP_LIMIT or own == active) then
-		local opts = { { wraps = {}, peak = own } }
+		local plans = self.emptyPlans
+		local opts = plans and plans[own] or self:emptyPlan(own)
 		node.peak, node.hpeak, node.cpeak, node.dpeak = own, own, own, own
 		node.opts, node.optsB, node.optsC, node.optsD = opts, opts, opts, opts
 		return
@@ -14969,6 +15911,12 @@ function Printer:hoistChoice(node, fctx, sc, list0, seqAt, stmtOf, reach, decls,
 	return wraps, p, adjAt
 end
 
+-- An if arm already supplies this entire scope. Keep the planned local ends, but omit the extra do/end.
+local function redundantArmWrap(node, opts, pick, w)
+	return node.ifArm and pick == opts[1] and #pick.wraps == 1 and w[1] == 1 and w[2] == node.N
+		and not node.tightWraps and not w.recs and not pick.adjAt
+end
+
 -- v16k fix_scopes: choose the wraps of every block of the tree, outermost first, and insert them into out in one pass.
 -- A block keeps the v13b choice (opts[1]: the output of earlier versions) whenever it stays within Luau's limit once
 -- the enclosing blocks' chosen wraps have ended their locals (`closedAbove`); otherwise it takes its best choice, which
@@ -14988,6 +15936,8 @@ function Printer:placeWraps(root)
 		self:planD(root)
 		useD = root.dpeak <= LOCAL_LIMIT
 	end
+	-- v16k fix_scopes AO-f: no plan keeps this tree within the limit (Printer:block reports it to decompileOnce)
+	root.overLimit = root.peak > LOCAL_LIMIT and not (useB or useC or useD)
 	local found = {}
 	local function resolve(node, closedAbove)
 		local opts = if useD then node.optsD elseif useC then node.optsC elseif useB then node.optsB else node.opts
@@ -15002,7 +15952,7 @@ function Printer:placeWraps(root)
 		end
 		-- closedAt[m] = this block's locals ended by the picked wraps before statement m (D1: minus the ones hoisted
 		-- ahead of their statement, pick.adjAt)
-		local closedAt = pick.adjAt or {}
+		local closedAt = pick.adjAt or (#pick.wraps > 0 and {} or EMPTY_LIST) -- written only below, with wraps
 		if #pick.wraps > 0 then
 			local endsAt = {}
 			local wraps = if node.tightWraps and pick.wraps == node.opts[1].wraps then node.tightWraps else pick.wraps
@@ -15045,8 +15995,10 @@ function Printer:placeWraps(root)
 					endsAt[w[2]] = endsAt[w[2]] or {}
 					table.insert(endsAt[w[2]], w[1])
 				end
-				table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
-					recs = w.recs })
+				if not redundantArmWrap(node, opts, pick, w) then
+					table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
+						recs = w.recs })
+				end
 			end
 			if not pick.adjAt then
 				local gone, closed, decls = {}, 0, node.decls
@@ -15271,7 +16223,7 @@ function Printer:hoist(s, fctx, out)
 	if frame and frame.stmts[frame.index] == s then
 		frame.hoist = hoist
 	end
-	if not hoist then
+	if not hoist or next(hoist) == nil then
 		return
 	end
 	local names = {}
@@ -15881,6 +16833,8 @@ function Printer:stmt(s, fctx, out, isLast)
 		local lv = fctx:declare(s.reg, name)
 		-- v16k fix-f v4: always a number at run time (FORNPREP checks), untyped for Luau (Printer:fixfResolve)
 		lv.fixfLoop = true
+		lv.dgIterator = s.start.t == "k" and s.start.v == 1 and s.limit.t == "k"
+			and s.limit.kind == "number" and s.limit.v <= 16 and s.step.t == "k" and s.step.v == 1
 		if fixfUnroll then
 			lv.fixfFolds = { N = fixfUnroll } -- v16k fix-f (review R5 sibling): a number constant per unrolled copy
 			lv.fixfNaN = false -- v16k fix-f v3.4: never a NaN inside the body (a NaN start never enters the loop)
@@ -16040,20 +16994,43 @@ function FuncCtx:defsWithin(r, s, m)
 		end
 		p.defPcs = defs
 	end
-	local key = r .. ":" .. s .. ":" .. m
-	local res = cache[key]
+	-- per register, then per range (numeric keys: no key string per call)
+	local byReg = cache[r]
+	if not byReg then
+		byReg = {}
+		cache[r] = byReg
+	end
+	local byS = byReg[s]
+	if not byS then
+		byS = {}
+		byReg[s] = byS
+	end
+	local res = byS[m]
 	if res == nil then
 		res = true
-		for _, q in p.defPcs[r] or EMPTY_LIST do
-			if q >= s and q < m then
-				local lo, hi = p.webSpan(p.webOf(q, r))
-				if not (lo and hi and lo >= s and hi < m) then
-					res = false
-					break
-				end
+		-- defPcs lists are in pc order (p.insns): the definitions in [s, m) are one run, found by binary search
+		local list = p.defPcs[r] or EMPTY_LIST
+		local lo, hi = 1, #list + 1
+		while lo < hi do
+			local mid = (lo + hi) // 2
+			if list[mid] < s then
+				lo = mid + 1
+			else
+				hi = mid
 			end
 		end
-		cache[key] = res
+		for k = lo, #list do
+			local q = list[k]
+			if q >= m then
+				break
+			end
+			local wlo, whi = p.webSpan(p.webOf(q, r))
+			if not (wlo and whi and wlo >= s and whi < m) then
+				res = false
+				break
+			end
+		end
+		byS[m] = res
 	end
 	return res
 end
@@ -16107,6 +17084,13 @@ local function otherWeb(fctx, var, r, pc, values)
 		end
 		nested = true
 	end
+	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
+	-- variable, whatever the value looks like (`x = tmp` / `y = x` in a swap, a temporary moved into x at -O0;
+	-- style_names SN001-SN005). (Checked before the value walks below: every check up to the web test only rejects,
+	-- and none has side effects, so their order does not change the result.)
+	if liveLocvar(p, r, pc) then
+		return false
+	end
 	-- `x = x + 1`: the new value reads the old one -> an update of the same variable
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
@@ -16115,12 +17099,6 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- A discarded lift can only leave an extra candidate for the exact expression check.
 	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
 	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
-		return false
-	end
-	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
-	-- variable, whatever the value looks like (`x = tmp` / `y = x` in a swap, a temporary moved into x at -O0;
-	-- style_names SN001-SN005)
-	if liveLocvar(p, r, pc) then
 		return false
 	end
 	local w = p.webOf(pc, r)
@@ -16262,6 +17240,29 @@ local function optimizedInput(chunk)
 	return false
 end
 
+-- BT: at g1 a single line suggests a split literal. Keep its padding because
+-- O0 cannot predict the hash size from stores after an empty initializer.
+function Printer:singleLineSplitTable(p, r, pc, last)
+	if not (p.lines and not p.locvars and pc and last and last > pc and optimizedInput(self.chunk)) then
+		return false
+	end
+	local code = p.origCode or p.code
+	local alloc, store = code[pc], code[last]
+	if not (alloc and alloc.op == OP.NEWTABLE and alloc.a == r and store and store.b == r
+		and (store.op == OP.SETTABLEKS or store.op == OP.SETTABLE)) then
+		return false
+	end
+	local line = p.lines[pc]
+	local q = pc + alloc.size
+	while q <= last do
+		if not code[q] or p.lines[q] ~= line then
+			return false
+		end
+		q += code[q].size
+	end
+	return true
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -16307,6 +17308,44 @@ function Printer:joinResultMoves(fctx, stmts, n)
 		return nil
 	end
 	return { t = "assign", targets = targets, values = s.values, pc = s.pc, movePcs = pcs }
+end
+
+-- TableShape follows the declared local, even across reassignment and nested
+-- functions. Keep the output index stable until the root inserts its wraps.
+function Printer:dgCandidate(out, var, rhs)
+	self.dgPending = self.dgPending or {}
+	local pending = self.dgPending[out] or {}
+	self.dgPending[out] = pending
+	pending[#out] = var
+	var.dgRhs = rhs
+end
+
+function Printer:dgResolve(out)
+	local pending = self.dgPending[out]
+	if not pending then return end
+	self.dgPending[out] = nil
+	for line, var in pending do
+		if not var.dgStore and not self.dgUncertain then
+			out[line] = string.sub(out[line], 1, -#var.dgRhs - 3) .. var.dgRhs
+		end
+		var.dgRhs = nil
+	end
+end
+
+function Printer:dgTarget(tg, fctx)
+	if tg.t ~= "index" or (tg.obj.t ~= "reg" and tg.obj.t ~= "upval") then return end
+	local var = Printer.fixf.var(tg.obj, fctx)
+	if not var then
+		self.dgUncertain = true
+	elseif var.dgRhs and not var.dgStore then
+		local key = tg.key
+		if key.t == "k" then
+			var.dgStore = (key.kind == "string" and isIdent(key.v)) or (key.kind == "number" and key.v == 1)
+		elseif key.t == "reg" or key.t == "upval" then
+			local iterator = Printer.fixf.var(key, fctx)
+			var.dgStore = not iterator or iterator.dgIterator
+		end
+	end
 end
 
 -- Only drop a plain `x = x` when it came from a same-register value (never an explicit
@@ -16440,7 +17479,9 @@ function Printer:assign(s, fctx, out)
 			end
 			self:fixfAssign(var, v, fctx) -- v16k fix-f
 			if v.t == "bin" and COMPOUND[v.op] and v.l.t == "reg" and v.l.r == r then
-				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1)))
+				-- v16k read1 (C4, #62): Luau parses `x op= exp` with a whole expression on the right (x op (exp)): no
+				-- parentheses around it (`x += (a + b)` printed for `x += a + b`)
+				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0))
 				return
 			end
 			if v.t == "closure" then
@@ -16470,23 +17511,16 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
-			-- only when the declaration cannot hide a binding still needed by the body or later code.
-			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
-				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
-				name = fctx:uniqueName(name or "fn", name == nil)
+			-- v16k fix_p (DL): an inlined parameter's debug local must not rename the original function.
+			local debugName = fctx:initDebugName(r, s.pc)
+			local name = sanitize(p.debugname, true) or debugName
+			-- v16k fix_p (DL R23): keep the old written binding when renaming would enable O2 inlining.
+			-- Compare its final name: uniqueness or the receiver rule can already recover the proto name.
+			local protect = selfRef and debugName ~= nil and debugName ~= name
+			if protect then
+				protect = not self:namedDef(p, fctx:closureName(debugName, p, r, v.bindPc))
 			end
-			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
-			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
-			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
-			if name == "self" and v.bindPc then
-				local n = 2
-				while fctx:isTaken("self" .. n) do
-					n += 1
-				end
-				name = "self" .. n
-			end
+			name = fctx:closureName(name, p, r, v.bindPc)
 			-- v16: `local function f` for every closure stored in a new local (same behaviour as
 			-- `local f = function` unless the body refers to f, and the name is unique so it cannot)
 			if not oldRef then
@@ -16499,7 +17533,12 @@ function Printer:assign(s, fctx, out)
 				-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 				-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
 				if self:namedDef(p, name) then
-					self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					if protect then
+						self:line(out, fctx, "local " .. name)
+						self:line(out, fctx, self:closure(v, fctx, "function " .. name))
+					else
+						self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					end
 				elseif selfRef then
 					self:line(out, fctx, "local " .. name)
 					self:line(out, fctx, self:closure(v, fctx, name .. " = function"))
@@ -16532,7 +17571,8 @@ function Printer:assign(s, fctx, out)
 			if ok and (self:emptyCtorBinding(fctx, r, s.pc)
 				or (not fctx.p.locvars and (self.tableHints or namedPrefix)))
 				and encodedHashSize(#v.items) < v.ntB
-				and encodedHashSize(#v.items + (v.predLocalHash or 0)) == v.ntB then
+				and encodedHashSize(#v.items + (v.predLocalHash or 0)) == v.ntB
+				and not self:singleLineSplitTable(fctx.p, r, s.pc, v.lastNamedHashPc) then
 				local name = self:newLocalName(fctx, r, s.pc, v)
 				fctx:declare(r, name)
 				noteWeb(fctx, r, s.pc, v)
@@ -16580,6 +17620,7 @@ function Printer:assign(s, fctx, out)
 		-- Group the RHS rather than rejoining unrelated locals or changing scope.
 		-- functionBody records prediction on the table, including setmetatable's
 		-- first argument. At O0 a shared debug start proves either local order.
+		local dgRhs
 		if not fctx.dispatch and predicted and predicted.ntB == 0 and predicted.ntAux == 0
 			and #predicted.items == 0 and not predicted.dgBare then
 			local p = fctx.p
@@ -16589,6 +17630,7 @@ function Printer:assign(s, fctx, out)
 			-- elsewhere may follow the target level instead (R19).
 			if (not p.locvars and not self.chunk.dgVariableKey) or optimizedInput(self.chunk)
 				or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				dgRhs = str
 				str = "(" .. str .. ")"
 			end
 		end
@@ -16609,7 +17651,12 @@ function Printer:assign(s, fctx, out)
 			self:line(out, fctx, name .. " = " .. str)
 			return
 		end
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		-- v16k read1 (C4, #62): `local fib` for `local fib = nil` (the same LOADNIL / constant-nil local in Luau). The
+		-- line keeps ` = nil` plus the marker \17 until the chunk is printed, so fix_scopes' D1 planner records and
+		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration
+		local nilMark = (v.t == "k" and v.kind == "nil") and "\17" or ""
+		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str .. nilMark)
+		if dgRhs then self:dgCandidate(out, declared, dgRhs) end
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -16645,6 +17692,7 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local path = self:expr(tg, fctx, 0)
+		if self.dgPending then self:dgTarget(tg, fctx) end
 		if not named then
 			self:line(out, fctx, self:closure(values[1], fctx, path .. " = function"))
 			return
@@ -16704,7 +17752,15 @@ function Printer:assign(s, fctx, out)
 			noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 			names[n] ..= self:fixfMark(vars[n], fxs[n])
 		end
-		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr)
+		-- v16k read1 (C4, #62): `local a, b` for `local a, b = nil, nil` (marker \17: see the single-target case)
+		local allNil = #values == #targets
+		for _, v in values do
+			if not (v.t == "k" and v.kind == "nil") then
+				allNil = false
+				break
+			end
+		end
+		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr .. (allNil and "\17" or ""))
 		self:noteHoistable(fctx, out, vars, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -16760,9 +17816,13 @@ function Printer:assign(s, fctx, out)
 			tgSide = false
 		end
 		if v.t == "bin" and COMPOUND[v.op] and eqExpr(v.l, tg1) and not tgSide then
-			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1))))
+			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above)
+			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
 			return
 		end
+	end
+	if self.dgPending then
+		for _, tg in targets do self:dgTarget(tg, fctx) end
 	end
 	self:line(out, fctx, guardLine(table.concat(ts, ", ") .. " = " .. valueStr))
 end end --[[v16k integ: close R2]] end --[[v16k integ (kH): close H7]]
@@ -17306,6 +18366,15 @@ do
 		if not v then
 			return nil
 		end
+		-- A call of anything but a typed or folded builtin (or `str`:format) has no type, alias or fold: the walks below
+		-- would return nil
+		if v.t == "call" then
+			local path = not v.method and fixfPath(v.fn, fctx)
+			if not (path and (FIXF_BUILTIN[path] or FIXF_FOLD[path] or path == fctx.printer.options.vectorCtor))
+				and v.method ~= "format" then
+				return nil
+			end
+		end
 		local tree = fixfTree(v, fctx)
 		local path = fixfPath(v, fctx)
 		if not (path and FIXF_BUILTIN[path]) then
@@ -17387,7 +18456,8 @@ do
 					return cached
 				end
 				pureMemo[tr.v] = false
-				local ok = not tr.v.fixfWritten and pureNumTree(tr.v.fixfTree)
+				local ok = not tr.v.fixfWritten
+					and ((tr.v.fixfLoop and not tr.v.fixfTree) or pureNumTree(tr.v.fixfTree))
 				pureMemo[tr.v] = ok
 				return ok
 			elseif tr.op == "neg" then
@@ -17404,7 +18474,7 @@ do
 			elseif t == "reg" or t == "upval" then
 				local v = fixfVar(a, fctx)
 				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM
-					or not pureNumTree(v.fixfTree) then
+					or not ((v.fixfLoop and not v.fixfTree) or pureNumTree(v.fixfTree)) then
 					return nil
 				end
 				return fixfNumber(fixfFold(a, fctx))
@@ -17746,6 +18816,7 @@ do
 	end
 	-- v16k fix-f: the helpers the printer uses outside this block
 	Printer.fixf = {
+		var = fixfVar,
 		interpParts = interpParts, tree = fixfTree, fold = fixfFold, number = fixfNumber, all = fixfAll,
 		always = FIXF_ALWAYS, param = FIXF_PARAM, nan = fixfNaN, runNaN = fixfRunNaN,
 	}
@@ -18304,6 +19375,33 @@ local function joinMultiAssign(list, p)
 end
 local PROFILE = nil
 
+-- v16k fix_gij RD11 FB1: Luau threads the first test of `if A or B then` past B's re-test of the same register:
+-- `J1: JUMPIF r -> T ... J2: JUMPIFNOT r -> E` with J2 ending at T (likewise JUMPIFNOT r -> T over a JUMPIF r). Along
+-- the direct edge r is unchanged, so J1 -> J2 reaches T exactly as J1 -> T does. With statements in B (an O2-inlined
+-- helper) Structurer:chain cannot take B into the condition and J2's exit leaves the region of J1's if: the whole
+-- function fell back to the state machine. The pairs { j1, j2 } of `code` (a pc -> instruction table), or nil.
+function Structurer.threadedTests(code)
+	local endAt = {}
+	for pc, i in code do
+		if i.size then
+			endAt[pc + i.size] = i
+		end
+	end
+	local list = nil
+	for pc, i in code do
+		if (i.op == OP.JUMPIF or i.op == OP.JUMPIFNOT) and not i.dead then
+			local t = pc + 1 + i.d
+			local j2 = t > pc + i.size and endAt[t]
+			if j2 and j2.pc > pc and j2.a == i.a and not j2.dead
+				and ((i.op == OP.JUMPIF and j2.op == OP.JUMPIFNOT) or (i.op == OP.JUMPIFNOT and j2.op == OP.JUMPIF)) then
+				list = list or {}
+				table.insert(list, { j1 = pc, j2 = j2.pc })
+			end
+		end
+	end
+	return list
+end
+
 local function analyzeProto(chunk, p)
 	p.bufferedStores = nil
 	for _, i in p.code do
@@ -18334,6 +19432,16 @@ local function analyzeProto(chunk, p)
 	lap("prep")
 	local leaders = collapseValueRegions(chunk, p, leaders0) or computeLeaders(p)
 	lap("regions")
+	-- v16k fix_gij RD11 FB1: the retry at the end: J1 jumps to its re-test J2 (Structurer.threadedTests), J2 starts a block
+	if p.unthreadOn then
+		for _, pr in Structurer.threadedTests(p.code) or EMPTY_LIST do
+			local i = table.clone(p.code[pr.j1])
+			i.d = pr.j2 - pr.j1 - 1
+			i.jt = nil
+			p.code[pr.j1] = i
+			leaders[pr.j2] = true
+		end
+	end
 	markConstructors(p, leaders)
 	linkMultret(p)
 	computeDefUse(p, leaders, true)
@@ -18633,6 +19741,33 @@ local function analyzeProto(chunk, p)
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
 	end
+	-- v16k fix_gij RD11 FB1: structuring failed: analyze once more from the original code with the threaded test pairs
+	-- un-threaded (above); keep that analysis only if it structures the function, else restore this one exactly (its
+	-- fields; the retry works on fresh code and locvars tables). Not for forced dispatch (its output stays the same).
+	if st.errors > 0 and not p.unthreadOn and not chunk.noUnthread and Structurer.threadedTests(p.origCode) then
+		local saved = table.clone(p)
+		local callers, hasUnusedHome = chunk.inlineCallers[p.id], chunk.hasUnusedHome
+		p.code = {}
+		for pc, i in p.origCode do
+			p.code[pc] = table.clone(i)
+		end
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
+		p.unthreadOn = true
+		local ok = pcall(analyzeProto, chunk, p)
+		if not ok or (p.structErrors or 0) > 0 then
+			chunk.inlineCallers[p.id], chunk.hasUnusedHome = callers, hasUnusedHome
+			for k in p do
+				if saved[k] == nil then
+					p[k] = nil
+				end
+			end
+			for k, v in saved do
+				p[k] = v
+			end
+		end
+	end
 end
 
 function Decompiler._profile(on)
@@ -18792,6 +19927,15 @@ parseAuto = function(bytecode, options)
 	-- their exact bad-instruction counts (badCountWithKey: math.huge = that decoding fails), decode once. Same
 	-- decisions as the two full parses below, which remain for inputs where neither decoding works (exact error).
 	local okS, chunk = pcall(parseChunk, bytecode, options, true)
+	-- #206: if this structural parse fails, both full parses below fail too (they only add opcode decoding) and the
+	-- result is error(plain): raise it from one plain parse without the unused JUMPX threading. One that succeeds
+	-- falls through to the full path.
+	if not okS then
+		local okE, e = pcall(parseChunk, bytecode, options, nil, true)
+		if not okE then
+			error(e, 0)
+		end
+	end
 	if okS then
 		local inv = inverseMod256(ROBLOX_OPCODE_KEY)
 		local bP, bR = badCountWithKey(chunk, nil), badCountWithKey(chunk, inv)
@@ -19436,8 +20580,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return out
 		end
 	end
+	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
+		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
 		local ok, err = pcall(analyzeProto, chunk, p)
 		if not ok then
 			p.failed = tostring(err)
@@ -19594,6 +20741,48 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if printer.retryOuter or printer.retryCtor then
 		return nil
 	end
+	-- v16k fix_scopes AO-f: a function printed over Luau's 200 active locals whose structure holds tail guards
+	-- (Structurer:markGuard) is analysed once more without them (Structurer:conditionalBody); one that still exceeds
+	-- the limit without them gets them back (tailGuardsKept: its text stays exactly the first attempt's). Monotone:
+	-- each function goes unflagged -> flagged -> kept at most once; every other function prints exactly as before
+	local undo = false
+	for id in outerSkip.noTailGuards or EMPTY_LIST do
+		if printer.overLimit and printer.overLimit[id] then
+			outerSkip.noTailGuards[id] = nil
+			outerSkip.tailGuardsKept = outerSkip.tailGuardsKept or {}
+			outerSkip.tailGuardsKept[id] = true
+			undo = true
+		end
+	end
+	if undo then
+		return nil
+	end
+	if printer.overLimit then
+		local function hasGuard(list)
+			for _, st in list do
+				if (st.t == "if" and st.guard) or (st.thenB and hasGuard(st.thenB)) or (st.elseB and hasGuard(st.elseB))
+					or (type(st.body) == "table" and hasGuard(st.body))
+				then
+					return true
+				end
+			end
+			return false
+		end
+		local again = false
+		for id in printer.overLimit do
+			local p = chunk.protos[id]
+			if p and p.ast and not (outerSkip.noTailGuards and outerSkip.noTailGuards[id])
+				and not (outerSkip.tailGuardsKept and outerSkip.tailGuardsKept[id]) and hasGuard(p.ast)
+			then
+				outerSkip.noTailGuards = outerSkip.noTailGuards or {}
+				outerSkip.noTailGuards[id] = true
+				again = true
+			end
+		end
+		if again then
+			return nil
+		end
+	end
 	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
 	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
 		outerSkip.btTargetOnly = true
@@ -19619,6 +20808,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if prelude then
 		body = prelude .. body
 	end
+	body = printer:nilDeclResolve(body) -- v16k read1 (C4 k-line port, #62): `local x = nil` -> `local x` after planning
 	local structErrors = 0
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]

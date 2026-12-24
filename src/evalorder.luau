@@ -11,7 +11,7 @@ local LATE_OPS = { ["+"] = true, ["-"] = true, ["*"] = true, ["/"] = true, ["//"
 -- value), the object of a method call (NAMECALL is emitted after the arguments), the object and key of a store --
 -- the printed code reads it only when that instruction runs, after the other operands: it is ordered there, so a
 -- call among them that changes the variable makes the copy a statement (regress RD008)
-local function isCopyLeaf(x)
+local function isCopyLeaf(x, store)
 	if type(x) ~= "table" or x.seq == nil then
 		return false
 	end
@@ -26,6 +26,13 @@ local function isCopyLeaf(x)
 		if Lifter.csLateMode ~= true then
 			Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can differ here
 			return false
+		end
+		if store and #store.targets == 1 and #store.values == 1 then
+			local tg = store.targets[1]
+			if x == tg.obj and tg.key.t == "k" and type(tg.key.v) == "string"
+				and Lifter.directFieldReceiver(cs, x.i) then
+				return false
+			end
 		end
 		Lifter.csLateLeaves[x] = true -- v16k fix_k (CS v5): moved late (findLateViolation)
 		return true
@@ -195,7 +202,7 @@ local function stmtOrder(s)
 		for _, tg in s.targets do
 			if tg.t == "index" then
 				for _, x in { tg.obj, tg.key } do
-					if isCopyLeaf(x) then
+					if isCopyLeaf(x, s) then
 						table.insert(late, x) -- v16j: read by the store (regress RD008)
 					else
 						evalOrder(x, list)

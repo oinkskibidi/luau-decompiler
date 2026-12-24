@@ -88,10 +88,18 @@ jobs:
             if [[ -n "$(git diff --name-only "$BASE_SHA" HEAD -- src/)" ]]; then
               echo 'src_changed=true' >> "$GITHUB_OUTPUT"
             fi
+            if ! git diff --quiet "$BASE_SHA" HEAD -- tests/robust_inputs.py tests/robust_r2.py tests/check_robust_lanes.py; then
+              echo 'robust_changed=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
       - run: pip install -r requirements.txt
       - name: Exercise hunt and reduction helpers
         run: python tests/test_ci_tools.py
+      - name: Compare striped and original truncations across all 24 shards
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.changes.outputs.robust_changed == 'true'
+        run: |
+          python tests/suite_files.py > .scratch/all.luau
+          python tests/check_robust_lanes.py builds/LuauDecompiler_v17_wip.luau .scratch/all.luau
       - name: Test the bundle when present
         run: |
           if [[ -d bundle ]]; then python bundle/tests/run_tests.py; fi
@@ -109,13 +117,17 @@ jobs:
       robust: ${{ !github.event.pull_request.draft }}
       robust_shards: '24'
       robust_subset: '4'
+      robust_lanes: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && '8' || '1' }}
       skip: ${{ github.event.pull_request.draft && 'stress' || '' }}
-      groups: ${{ github.event.pull_request.draft && '2' || '5' }}
-      max_parallel: ${{ github.event.pull_request.draft && '2' || '5' }}
+      groups: ${{ github.event.pull_request.draft && '2' || '8' }}
+      max_parallel: ${{ github.event.pull_request.draft && '2' || '8' }}
 
   scale-screen:
-    needs: lint
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.lint.outputs.src_changed == 'true'
+    needs: [lint, gate]
+    if: >-
+      !cancelled() && needs.lint.result == 'success' &&
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.lint.outputs.src_changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true

@@ -329,7 +329,7 @@ function Lifter.closureSites(chunk)
 					table.insert(caps, oc[x])
 					x += 1
 				end
-				local site = { X = X, child = cpid, caps = caps, reg = i.a } -- v16k fix_k (CS v6): reg
+				local site = { X = X, child = cpid, caps = caps, reg = i.a, pc = pc }
 				table.insert(list, site)
 				if cpid then
 					local l = sites.byChild[cpid]
@@ -425,14 +425,70 @@ function Lifter.protoCallable(chunk, pid)
 	return m
 end
 
+-- At the cell owner, capturing a reader only matters if the capturing
+-- closure itself can be called there. Follow even captures it never calls.
+local function ownerCaptureEdges(chunk, X, srcOf, bad)
+	local sites = Lifter.closureSites(chunk)
+	for _, s in sites.byParent[X.id] do
+		local child = chunk.protos[s.child]
+		if not child or #sites.byChild[s.child] ~= 1 or #s.caps ~= child.nups then
+			bad.unknown = true
+			return
+		end
+		for _, c in s.caps do
+			if c.a == 0 or c.a == 1 then
+				if c.b == s.reg or c.b >= X.maxstack then
+					bad.unknown = true
+					return
+				end
+				srcOf[s.reg] = srcOf[s.reg] or {}
+				table.insert(srcOf[s.reg], c.b)
+			elseif c.a ~= 2 or c.b >= X.nups then
+				bad.unknown = true
+				return
+			end
+		end
+	end
+end
+
+-- Creators may not have been analyzed yet. Only a setup/return suffix
+-- rules out a restored call without consulting the eventual inline sites.
+local function ownerInstruction(X, i, bad, work)
+	local op = i.op
+	if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE or op == OP.CAPTURE
+		or op == OP.MOVE or op == OP.CLOSEUPVALS or op == OP.RETURN then
+		return
+	end
+	local target = jumpTarget(i)
+	if target and target <= i.pc then
+		bad.unknown = true
+	end
+	if X.deinlineOn then
+		bad.lastEffect = i.pc
+	end
+	-- Other uses may pass the closure through an alias we don't model.
+	if (op == OP.CALL and i.b == 0) or (op == OP.SETLIST and i.c == 0) then
+		bad.unknown = true
+		return
+	end
+	local reads = readsWrites(i)
+	for _, r in reads do
+		if not bad[r] then
+			bad[r] = true
+			table.insert(work, r)
+		end
+	end
+end
+
 -- v16k fix_k (CS v7): registers of proto X whose value can reach a CALL's function register or a register a closure
 -- captures (by value or reference) through MOVE copies: the backward closure of those registers over the MOVE edges
 -- of X's original code (flow-insensitive). Memoized per chunk; unreadable code -> { unknown = true }
-function Lifter.callableRegs(chunk, X)
-	local all = chunk.csCallableRegs
+function Lifter.callableRegs(chunk, X, owner)
+	local key = if owner then "csOwnerRegs" else "csCallableRegs"
+	local all = chunk[key]
 	if not all then
 		all = {}
-		chunk.csCallableRegs = all
+		chunk[key] = all
 	end
 	local bad = all[X]
 	if bad then
@@ -441,6 +497,9 @@ function Lifter.callableRegs(chunk, X)
 	bad = {}
 	local srcOf = {} -- MOVE A B: srcOf[A] = the registers copied into A
 	local work = {}
+	if owner then
+		ownerCaptureEdges(chunk, X, srcOf, bad)
+	end
 	local oc = X.origCode or X.code
 	local pc = 0
 	while pc < X.sizecode do
@@ -457,6 +516,8 @@ function Lifter.callableRegs(chunk, X)
 				srcOf[i.a] = l
 			end
 			table.insert(l, i.b)
+		elseif owner then
+			ownerInstruction(X, i, bad, work)
 		elseif op == OP.CALL or (op == OP.CAPTURE and i.a ~= 2) then
 			local r = op == OP.CALL and i.a or i.b
 			if not bad[r] then
@@ -477,6 +538,41 @@ function Lifter.callableRegs(chunk, X)
 	end
 	all[X] = bad
 	return bad
+end
+
+-- A call below the REF boundary still reads an upvalue, not a local.
+-- Test the outermost containing closure, not the innermost reader.
+local function receiverStaysUpvalue(chunk, p, u)
+	local sites = Lifter.closureSites(chunk)
+	for _ = 1, 8 do
+		local list = sites.byChild[p.id]
+		if not list or #list ~= 1 then
+			return false
+		end
+		local s = list[1]
+		local cap = s.caps[u + 1]
+		if not cap or cap.a == 0 then
+			return false
+		end
+		local bad = Lifter.callableRegs(chunk, s.X, true)
+		if bad.unknown then
+			return false
+		end
+		if cap.a == 1 then
+			return not bad[s.reg] and (not bad.lastEffect or bad.lastEffect < s.pc)
+		end
+		p, u = s.X, cap.b
+	end
+	return false
+end
+
+function Lifter.directFieldReceiver(cs, u)
+	local p = cs.p
+	p.csDirectReceiver = p.csDirectReceiver or {}
+	if p.csDirectReceiver[u] == nil then
+		p.csDirectReceiver[u] = receiverStaysUpvalue(cs.chunk, p, u)
+	end
+	return p.csDirectReceiver[u]
 end
 
 -- v16k fix_k (CS): cs = Lifter.csLate (the proto being lifted): may a call write upvalue u of it? (memoized)
@@ -519,6 +615,16 @@ local function closureWrittenSet(chunk, p)
 		end
 	end
 	return set
+end
+
+local function liftEmptyReturn(L, insns, term)
+	if not term or insns[1] ~= term or term.dead or term.pseudo or term.op ~= OP.RETURN or term.b ~= 1
+		or next(L.pending) ~= nil then
+		return nil
+	end
+	-- No operands or pending values: the statement and block order lists are both empty.
+	Lifter.csMaybe = nil
+	return { stmts = { { t = "return", values = {}, pc = term.pc } } }
 end
 
 local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeaders) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
@@ -938,6 +1044,12 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local insns = b.insns
 		if #blocks == 1 and not from and not strictOrder then
 			L:checkInlineStack(insns)
+			if #insns == 1 and from == nil and L.inlineStack == nil and not batch and not barrier and not anyNoInline then
+				local res = liftEmptyReturn(L, insns, term)
+				if res then
+					return res
+				end
+			end
 		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
