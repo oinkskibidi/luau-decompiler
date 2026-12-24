@@ -105,29 +105,7 @@ env:
   SKIP: ${{ inputs.skip }}
 
 jobs:
-  dry-lane-proof:
-    if: github.event_name == 'workflow_dispatch' && inputs.tag == 'dry-lane-proof'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - name: Compare all 24 shards without decompiling
-        run: |
-          python tests/suite_files.py > tests/all.luau
-          python tests/check_robust_lanes.py builds/LuauDecompiler_v17_wip.luau tests/all.luau
-      - name: Check exact mutations, sample offsets and gate planning only
-        if: ${{ !cancelled() }}
-        run: |
-          python tests/test_ci_tools.py -v WorkflowTools.test_robust_lane_mutations \
-            WorkflowTools.test_robust_lane_offsets WorkflowTools.test_pr_gate_groups
-
   plan:
-    if: github.event_name != 'workflow_dispatch' || inputs.tag != 'dry-lane-proof'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -151,7 +129,6 @@ jobs:
 
   run:
     needs: plan
-    if: github.event_name != 'workflow_dispatch' || inputs.tag != 'dry-lane-proof'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -180,7 +157,7 @@ jobs:
 
   verdict:
     needs: [plan, run]
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.tag != 'dry-lane-proof')
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
