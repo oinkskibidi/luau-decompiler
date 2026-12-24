@@ -274,6 +274,7 @@ jobs:
             python tests/suite_files.py > tests/all.luau
           fi
           python -u tests/triage_cases.py "./$NEW" "./$TESTS" "$K/2" | tee "triage-$K.txt"
+          if [[ "$K" == 0 ]]; then python -u tests/tmp_rd_survey/sv_probe.py "./$NEW" "tests/tmp_rd_survey/sv_cases.luau" >> "triage-0.txt"; fi
       - uses: actions/upload-artifact@v4
         if: always() && steps.paths.outcome == 'success'
         with:
