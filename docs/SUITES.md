@@ -122,6 +122,12 @@ five RV_AOD register-pressure cases (k62), twelve large control-flow cases
 G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
 The two R4A_NEW23 programs also have gated ledger copies under their `DL_` names.
 The other thirteen DL, DLR and DLP fixtures remain deferred.
+Since #58 threads every long-jump trampoline, G04–G07, G11, G14 and G15 are
+structured instead of printed as a state machine. They stay held rather than
+gated: each compiles to 130–166 KB of bytecode per configuration, so gating all
+seven would add roughly a fifth to the suite run and an eighth to the robustness
+checks. CZ04 and CZ05 in `regress.d/0058-trampolined-generic-loops.luau` gate a
+`continue` and an `if` whose trampolines used to be left in place.
 [`HELD_GUARDS.tsv`](HELD_GUARDS.tsv) maps each case to its step, merge,
 producer filename and SHA-256 of the entire original producer file.
 
