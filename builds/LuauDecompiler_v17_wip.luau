@@ -20316,6 +20316,35 @@ end
 
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
+-- measurement probe only (not for merge): one line describing the first BQ4.1 gap
+local function bqProbeDescribe(chunk, p, pc, i, line, G, sourceEnd)
+	local pos = if line == G.linedefined then "head" elseif line == sourceEnd(G) then "last" else "mid"
+	local after = "none"
+	for _, s in chunk.inlineCallers[p.id] or EMPTY_LIST do
+		if s.endpc == pc then
+			after = if s.callee == G.id then "own" else "other"
+		elseif s.pc <= pc and pc < s.endpc then
+			after = "inside"
+		end
+	end
+	local inner = 0
+	for _, s in chunk.inlineCallers[p.id] or EMPTY_LIST do
+		if s.callee == G.id then
+			inner += 1
+		end
+	end
+	local created = false
+	for _, c in p.origCode do
+		if (c.op == OP.NEWCLOSURE and p.p[c.d] == G.id) or (c.op == OP.DUPCLOSURE and p.k[c.d] and p.k[c.d].proto == G.id) then
+			created = true
+		end
+	end
+	local holds = bqHoldsInline(chunk, G, sourceEnd)
+	return ("op=%s pos=%s gclass=%s after=%s gsites_here=%d g_restored_any=%s caller_creates_g=%s g_holds_inline=%s g_children=%d g_vararg=%s caller_is_main=%s line_owners=%d"):format(
+		OPNAMES[i.op], pos, tostring(bqBoundaryClass(G, line)), after, inner, tostring(chunk.inlineUsers[G.id] ~= nil),
+		tostring(created), tostring(holds), #G.p, tostring(G.isvararg), tostring(p == chunk.main), #chunk.inlineOwnersOf(line))
+end
+
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
 	options = options or {}
 	if options.disassemble then
@@ -20411,7 +20440,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return ancestors
 		end
 		local ownerIndex = nil
-		local function ownersOf(line)
+		local ownersOf
+		chunk.inlineOwnersOf = function(line) -- measurement probe only
+			return ownersOf(line)
+		end
+		function ownersOf(line)
 			local owners = byLine[line]
 			if not owners then
 				ownerIndex = ownerIndex or bqOwnerIndex(chunk, sourceEnd) -- #192: was a scan of every proto per line
@@ -20478,6 +20511,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 						if not owner.isvararg and not ancestors[owner] and owner ~= created and tails[pc] ~= owner
 							and not bqBoundaryExempt(chunk, p, pc, i, line, owner, sourceEnd) then
 							chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
+							Decompiler.probeGap = bqProbeDescribe(chunk, p, pc, i, line, owner, sourceEnd) -- measurement probe only
 							return false
 						end
 					end
@@ -20834,7 +20868,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		end
 	end
 	-- v16k deinline2 BQ4.1: every possible inline region must be restored, including nested callees.
-	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
+	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() and not options.probeIgnoreGap then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end
