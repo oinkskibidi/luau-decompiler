@@ -35,7 +35,8 @@ local function eqExpr(a, b)
 		return false
 	end
 	for k, v in a do
-		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" and k ~= "srcOrder"
+			and k ~= "kseq" then -- v16k fix_close (DA): orientation marks, not values
 			local w = b[k]
 			if type(v) == "table" then
 				if not eqExpr(v, w) then
@@ -47,7 +48,8 @@ local function eqExpr(a, b)
 		end
 	end
 	for k in b do
-		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied" then
+		if a[k] == nil and k ~= "seq" and k ~= "outer" and k ~= "seqSide" and k ~= "orderParent" and k ~= "copied"
+			and k ~= "srcOrder" and k ~= "kseq" then -- v16k fix_close (DA): both directions (review R8)
 			return false
 		end
 	end

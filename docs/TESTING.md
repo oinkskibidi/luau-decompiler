@@ -1,9 +1,8 @@
 # Testing the decompiler
 
-**Project agents: no local tests on the owner's laptop.** Reserve its CPU
-for agents. Use Git, `gh`, file editing and the read-only capacity helpers
-locally. Run every check on GitHub Actions, including actionlint, Python
-compilation, bundle tests, gates, hunts, reductions and benchmarks. Push a
+Run every check on GitHub Actions, including actionlint, Python compilation,
+bundle tests, gates, hunts, reductions and benchmarks. Locally, use only Git,
+`gh`, file editing and the read-only capacity helpers. Push a
 branch, open a PR and inspect `gh pr checks` and `gh run view --log-failed`.
 The Python examples below describe commands on a runner, not local validation.
 Runners use Python 3.12 and `python -m pip install -r requirements.txt` from
@@ -129,7 +128,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -210,7 +209,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6` or `fuzz_r7`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7` or `fuzz_r8`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -224,6 +223,15 @@ for all keys (`generator [mode] seed config kind`); the step summary shows
 up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
+
+Set `cross=true` to run cross-level comparisons **instead** of the default
+same-level checks. Use `normal`, `roblox` or both; `forced` is ignored and
+cannot be the only mode. At each debug level, check O1 to O2 and O2 to O1.
+At g2 only, also check O0 to O1 and O0 to O2. The original must run at both
+levels. Decompile the first level's bytecode and compile the result at the
+second level. Its whole trace must match one of the two original traces.
+Cross runs ignore `known` and report keys like
+`cross:fuzz_r1 [normal] 80001 O1g1->O2g1 mismatch`.
 
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
@@ -281,6 +289,17 @@ stop after at most 16 iterations even if the counter value stops advancing.
 Use `--dump SEED` to inspect a program. CI checks seeds 0–79 for successful
 reference execution at all nine configurations.
 
+`fuzz_r8` targets code that the first coverage map
+(`docs/COVERAGE_R1.md`) found unexecuted, selecting by `seed % 5`:
+- `repeat ... until` and `while` loops whose `continue` is the last back edge, with outer locals written after a
+  `continue` and captured.
+- Exponents of 2, 0.5 or 3 written as `k - x` or `k / x`.
+- Multiple results and varargs kept across calls, including nesting beyond the inline depth bound.
+- Functions with enough definitions and reads of one local to switch def-use analysis to its lazy mode.
+- Method calls on copied receivers inside value expressions.
+
+Every loop has an iteration cap. CI runs seeds 0–29 at all nine configs.
+
 ## Reducing a failure (`reduce.yml`)
 
 Select exactly one source: `case_file` with an exact `case_name`, or
@@ -302,6 +321,11 @@ verifies the result again. For `mismatch`, it ignores hexadecimal addresses
 even if earlier lines are removed. A non-reproducing input, including an
 `address_only` difference, fails the job. Copy the
 Luau source from the summary or download `reduced-case/reduced.luau`.
+
+For the example cross key, use the same build and `-f generator=fuzz_r1
+-f seed=80001 -f 'config=O1g1->O2g1' -f mode=normal -f kind=mismatch`.
+The reducer checks the full trace against both endpoints, rejects address-only
+differences from either and preserves the first differing line pair for each.
 
 ## Coverage map (`equiv.yml`, `coverage=true`)
 
@@ -519,6 +543,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
 | `fuzz_r6.py BUILD S N MODES` | Literal round trips, assignment order and iteration. |
 | `fuzz_r7.py BUILD S N MODES` | Proxy operators, floating-point conditions, interpolation and fractional loops. |
+| `fuzz_r8.py BUILD S N MODES` | Coverage-guided: repeat/continue, reverse constants, kept multret, lazy def-use, method order. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

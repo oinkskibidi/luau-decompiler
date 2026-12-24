@@ -18,7 +18,13 @@ For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 | `fuzz_r4` | 116000–155999 | `9ffef76cc6de` | [50630146278](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50630146278) | 1,080,000 | 0 | None |
 | `fuzz_r2` | 116400–129199 | `fd611a7512a0` | [50646373794](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50646373794) | 345,249 | 0 | None |
 | `fuzz_r4` | 530000–544399 | `14e62d0590c7` | [50652591855](https://github.com/oinksmodels/luau-decompiler/actions/runs/50652591855) | 388,800 | 0 | None |
-| `fuzz_r3a2` | 117200–128399 | `1304493bad6f` | [50660514312](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50660514312) | Pending | Pending | Pending |
+| `fuzz_r3a2` | 117200–128399 | `1304493bad6f` | [50660514312](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50660514312) | 302,400 | 0 | None |
+| `fuzz_r6` | 0–1999 | `09f9625e9c76` | [50666830265](https://github.com/oinksmodels/luau-decompiler/actions/runs/50666830265) | 54,000 | 0 | None |
+| `fuzz_r6` | 0–1999 | `f064e536afa0` | [50668435444](https://github.com/oinksmodels/luau-decompiler/actions/runs/50668435444) | 54,000 | 0 | None |
+| `fuzz_r7` | 0–1999 | `f15a56f95156` | [50690316910](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690316910) | 54,000 | 0 | None |
+
+The second `fuzz_r6` run reused the seed range after extending all five
+families, including literal boundaries and delayed iterator captures.
 
 The third `fuzz_r2` batch counted 3 normal-mode state-machine fallbacks.
 The first two `fuzz_r3b` batches counted 3,212 and 2,408, respectively.
