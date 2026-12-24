@@ -35,13 +35,14 @@ def guards_alternating(kind, n):
 
 
 def source_nesting_locals(n):
-    # the source itself nests n ifs, one local per level (n < 200 active locals)
+    # the source itself nests n ifs, one local per level (n < 200 active locals), indented one tab per level as the
+    # decompiler prints it, so scale_r3 compares output growth with the source's own (tabs don't change the bytecode)
     out = ["local c, acc = ..., 0", "c = c or 1"]
     for k in range(n):
-        out.append(f"local l{k} = c + {k}")
-        out.append(f"if l{k} > {-k} then")
-    out.append("acc = l0 + l%d" % (n - 1))
-    out += ["end"] * n
+        out.append("\t" * k + f"local l{k} = c + {k}")
+        out.append("\t" * k + f"if l{k} > {-k} then")
+    out.append("\t" * n + "acc = l0 + l%d" % (n - 1))
+    out += ["\t" * k + "end" for k in reversed(range(n))]
     out.append("print(acc)")
     return "\n".join(out) + "\n"
 

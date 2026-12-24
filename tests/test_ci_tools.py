@@ -150,9 +150,10 @@ class WorkflowTools(unittest.TestCase):
             self.assertEqual(scale_r3.report([shard]), 0)
 
     def test_scaling_verdict(self):
-        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
-            points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
-                      for base, cpu, size, ref in zip((1, 2, 4), times, sizes, base_sizes)]
+        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4), source=(1, 2, 4)):
+            points = [{"source": text, "builds": [{"cpu": base, "bytes": ref},
+                                                  {"cpu": cpu, "bytes": size, "equal": size == ref}]}
+                      for base, cpu, size, ref, text in zip((1, 2, 4), times, sizes, base_sizes, source)]
             return verdict(points, 1, FAMILIES[name])[:2]
 
         self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
@@ -163,6 +164,11 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
+        # A quadratic source (p 2.0) raises the output-byte limit to 2.05: p 2.04 passes, p 2.06 fails.
+        for size, reasons in ((1690, []), (1740, ["bytes"])):
+            sizes = (100, 400, size)
+            self.assertEqual(check((1, 2, 4), sizes, base_sizes=sizes, source=(100, 400, 1600)),
+                             ("FAIL" if reasons else "PASS", reasons))
 
         for base, candidate, reasons in (
             ((300, 612, 1272), (204, 486, 1110), []),

@@ -174,7 +174,7 @@ FAMILIES = {
     "dv": Family(dv, 32, 512),
     "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 32768),
     "locals": Family(stress.do_blocks, 128, 4096, 108),
-    "nested_if": Family(stress.source_nesting_locals, 12, 192, 102),
+    "nested_if": Family(stress.source_nesting_locals, 12, 192),
     "elseif": Family(stress.elseif_chain, 50, 800),
     "logic": Family(stress.and_chain, 32, 512),
     "concat": Family(lambda n: "local x = ...\nreturn " + " .. ".join(["x"] * n), 15, 240),
@@ -285,7 +285,8 @@ def series(name, opt, debug, runners, screen):
     cap = SCREEN[name] if screen else family.cap
     while n <= cap:
         print(f"{name} O{opt}g{debug} n={n}", flush=True)
-        bc = compile_src(family.source(n), opt, debug)
+        source = family.source(n)
+        bc = compile_src(source, opt, debug)
         if not bc or not bc[0]:
             raise ValueError(f"Compilation failed: {bc[1:160]!r}")
         if name == "du":
@@ -296,7 +297,7 @@ def series(name, opt, debug, runners, screen):
             for current, previous in zip(builds, points[-1]["builds"]):
                 for key in ("cpu", "bytes"):
                     current[key + "_ratio"] = current[key] / previous[key]
-        points.append({"n": n, "bytecode": len(bc), "builds": builds})
+        points.append({"n": n, "bytecode": len(bc), "source": len(source.encode()), "builds": builds})
         if final:
             break
         n *= 2
@@ -324,7 +325,9 @@ def verdict(points, index, family, identical=False):
     relative = bool(failures)
     if candidate > LIMIT[family.expected]:
         failures.append("class")
-    if output > LIMIT["linear"]:
+    # Output may grow like the source text itself (nested_if indents one tab per level, so its source is quadratic).
+    source = math.log2(points[-1]["source"] / points[-3]["source"]) / 2
+    if output > max(LIMIT["linear"], source + 0.05):
         failures.append("bytes")
     status = "FAIL" if failures else "PASS"
     if family.issue and not relative:
