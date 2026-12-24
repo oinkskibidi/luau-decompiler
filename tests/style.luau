@@ -4835,3 +4835,15 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== RD_survey_SV10_empty_if_from_folded_and_or
+-- survey EMPTY_if_pure: Luau O1 folds `picked and false or true` to a test of `picked` with both outcomes true;
+-- k23 prints `if picked then end` (O0 prints `not picked or true`)
+--@ configs: O1g2 O2g2
+--@ absent: if picked then
+local function g(x)
+	local picked = x > 1
+	local choice = picked and false or true
+	return choice, picked
+end
+print(g(2), g(0))
