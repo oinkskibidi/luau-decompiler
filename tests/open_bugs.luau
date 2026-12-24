@@ -1,4 +1,4 @@
--- 114 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 5 fuzz_r5 reductions. See docs/SUITES.md.
+-- 112 non-gating cases: 106 imported ledger cases, one multiline BT residual (#8) and 5 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
