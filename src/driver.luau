@@ -1297,23 +1297,50 @@ local function repeatedSharedClosure(chunk, creators)
 	return false
 end
 
+-- Most chunks have neither repeated literals nor recursive functions. Inspect
+-- their capture lists before paying for register tracking or upvalue resolution.
+local function hasFrameCandidate(chunk, creators)
+	local found = false
+	for pid, sites in creators do
+		if #sites > 1 then
+			found = true
+			continue
+		end
+		local p, site = chunk.protos[pid], sites[1]
+		if p and p.lines then
+			for _, cap in site.caps do
+				if cap.a ~= 2 and cap.b == site.X.origCode[site.pc].a then
+					p.frameSelf = true
+					found = true
+					break
+				end
+			end
+		end
+	end
+	return found
+end
+
 local function needsCallFrame(chunk, p, sites)
 	-- Only O2 emits multiple creations of the same literal (inlining or unrolling).
 	if #sites > 1 then
 		return true
 	end
-	if not p.lines then
+	if not p.frameSelf then
 		return false
 	end
-	local last = p.linedefined
-	for _, line in p.lines do
+	local last, callLines = p.linedefined, {}
+	for pc, line in p.lines do
 		last = math.max(last, line)
+		local i = p.origCode[pc]
+		if i and i.op == OP.CALL then
+			callLines[line] = true
+		end
 	end
 	-- A recursive CALL copied into another function is no longer inside its own
 	-- inline frame on recompile. Exclude real nested callers and ambiguous endpoints.
 	local descendants
 	for _, call in p.realCalls do
-		if call.caller == p or not call.line or call.line <= p.linedefined or call.line >= last then
+		if call.caller == p or not callLines[call.line] or call.line <= p.linedefined or call.line >= last then
 			continue
 		end
 		if not descendants then
@@ -1336,7 +1363,7 @@ local function needsCallFrame(chunk, p, sites)
 end
 
 local function markRealCallees(chunk, creators, wcount, closuresOf)
-	if chunk.csDispatchAll or not next(creators) then
+	if chunk.csDispatchAll or not hasFrameCandidate(chunk, creators) or repeatedSharedClosure(chunk, creators) then
 		return
 	end
 	for id = 0, #chunk.protos do
@@ -1396,16 +1423,9 @@ local function markRealCallees(chunk, creators, wcount, closuresOf)
 			end
 		end
 	end
-	local safe
 	for pid, sites in creators do
 		local p = chunk.protos[pid]
 		if p and p.realCalled and needsCallFrame(chunk, p, sites) then
-			if not safe then
-				if repeatedSharedClosure(chunk, creators) then
-					return
-				end
-				safe = true
-			end
 			p.keepCallFrame = true
 		end
 	end

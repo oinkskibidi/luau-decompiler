@@ -4158,7 +4158,7 @@ function Printer:frameClosure(out, fctx, v, p, name, oldBody)
 	end
 	local head = self:namedDef(p, name) and "function " .. name or name .. " = function"
 	self:line(out, fctx, "local " .. name)
-	self:line(out, fctx, oldBody and head .. string.sub(oldBody, 9) or self:closure(v, fctx, head))
+	self:line(out, fctx, oldBody and head .. string.sub(oldBody, #"function" + 1) or self:closure(v, fctx, head))
 	return true
 end
 
