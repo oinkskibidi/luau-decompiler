@@ -37,7 +37,7 @@ jobs:
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
         run: |
           set -o pipefail
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
+          python tests/retry_profile.py "$BASE" "$CANDIDATE" | tee profile.txt
           {
             echo '```text'
             cat profile.txt
