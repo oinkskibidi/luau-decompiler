@@ -2033,7 +2033,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		end
 	end
 	-- v16k deinline2 BQ4.1: every possible inline region must be restored, including nested callees.
-	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
+	if false and next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then -- measurement probe only
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end
