@@ -1,13 +1,15 @@
 """robust_r2.py BUILD TESTFILE [nflip] [--shard K/N] -- malformed-input checks. --shard K/N checks only the cases
 whose index i has i % N == K (0 <= K < N), so N processes can run the whole check in parallel. r2 of robust_r1.py: identical checks, but for
-chunks longer than FULL bytes the truncations are sampled (all of the first and last EDGE bytes, then every 7th
-position -- 7 is coprime with the 4-byte instruction size, so every offset within instructions is still hit).
+chunks longer than FULL bytes the truncations are sampled (both EDGE regions and every 7th interior position).
+Above BIG, use the smallest odd stride >= 7 that keeps the interior sample count at or below BIG's.
+Odd strides are coprime with the 4-byte instruction size, so every offset within instructions is still hit.
 The large generated regression cases (R054*, R058) made the exhaustive version quadratic in practice.
  1. every (sampled) strict truncation of every compiled case (plain and Roblox-encoded) must raise a clean error
  2. random byte corruption: decompile must return or raise a string error; never hang / crash the VM
  3. auto-detect ambiguity: count chunks whose plain AND 227-decoding both look valid
 """
 import sys, random, time, pluau, harness_r3 as H
+from itertools import chain
 argv = sys.argv[1:]
 shard_k, shard_n = 0, 1
 if "--shard" in argv:
@@ -33,6 +35,8 @@ def dec(bc, opts, forced=False):
     return ok, ty, (r.as_bytes().decode(errors="replace") if hasattr(r, "as_bytes") else str(r))
 cases = [c for i, c in enumerate(H.load_cases(path)) if i % shard_n == shard_k]
 FULL, EDGE = 4096, 2048
+BIG = 49102  # Largest compiled variant at 821fbe2: R054d_guard_nesting_budget_across_nested_loops O2g2.
+MAX_INTERIOR = len(range(EDGE, BIG - EDGE, 7))
 trunc_acc = trunc_n = flips = flip_err = flip_ok = badtype = 0; ambig = 0; total = 0
 rng = random.Random(1234)
 t0 = time.time()
@@ -52,7 +56,16 @@ for name, src in cases:
             variants.append((enc, False))
         for variant, forced in variants:
             vlen = len(variant)
-            points = range(1, vlen) if vlen <= FULL else sorted(set(range(1, EDGE)) | set(range(vlen - EDGE, vlen)) | set(range(EDGE, vlen - EDGE, 7)))
+            if vlen <= FULL:
+                points = range(1, vlen)
+            else:
+                stride = 7
+                if vlen > BIG:
+                    while len(range(EDGE, vlen - EDGE, stride)) > MAX_INTERIOR:
+                        stride += 2
+                    print("TRUNC SAMPLE", name, f"O{O}g{g}", "plain" if variant is bc else "roblox",
+                          f"bytes={vlen} stride={stride}", flush=True)
+                points = chain(range(1, EDGE), range(EDGE, vlen - EDGE, stride), range(vlen - EDGE, vlen))
             for n in points:
                 trunc_n += 1
                 ok, ty, r = dec(variant[:n], opts, forced)
