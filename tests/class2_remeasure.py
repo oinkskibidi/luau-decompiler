@@ -67,21 +67,29 @@ def classify(src, ref_text, cand_text, mr, mc):
     return "other", "names or call shapes differ", 0, lost
 
 
-def gap_diff(ref_text, cand_text, lost, limit=24):
-    """Diff hunks (REF → CAND) whose removed lines call a lost name."""
-    out = []
-    rx = re.compile(r"(?<![.:\w])(?:" + "|".join(map(re.escape, lost)) + r")[ \t]*\(") if lost else None
-    hunk = []
-    for line in list(difflib.unified_diff(ref_text.splitlines(), cand_text.splitlines(), "v16j", "candidate",
-                                          n=1, lineterm=""))[2:] + ["@@"]:
+def gap_diff(ref_text, cand_text, limit=30):
+    """Diff hunks (REF → CAND) whose removed lines call REF's local functions more often than the added lines call
+    CAND's, largest deficit first (by call counts, so renumbered `fnN` names do not matter)."""
+    ref_defs, cand_defs = shape(ref_text)[0], shape(cand_text)[0]
+    def calls(lines, names):
+        code = strip_strings("\n".join(lines))
+        return sum(calls_to(code, n) for n in names)
+    hunks, hunk = [], []
+    for line in list(difflib.unified_diff(ref_text.splitlines(), cand_text.splitlines(), n=1, lineterm=""))[2:] + ["@@"]:
         if line.startswith("@@"):
-            if rx and any(h.startswith("-") and rx.search(h) for h in hunk):
-                out += hunk
-            if len(out) >= limit:
-                break
+            if hunk:
+                deficit = (calls([h[1:] for h in hunk if h.startswith("-")], ref_defs)
+                           - calls([h[1:] for h in hunk if h.startswith("+")], cand_defs))
+                if deficit > 0:
+                    hunks.append((-deficit, len(hunks), hunk))
             hunk = [line]
         else:
             hunk.append(line[:160])
+    out = []
+    for _, _, h in sorted(hunks):
+        if out and len(out) + len(h) > limit:
+            break
+        out += h
     return out[:limit]
 
 
@@ -149,7 +157,7 @@ def cmd_measure(argv):
     if texts:
         texts.mkdir(parents=True, exist_ok=True)
     for missing, _, corpus, name, config, src, tr, tc, lost in sorted(top, reverse=True):
-        details.append([corpus, name, config, gap_diff(tr, tc, lost)])
+        details.append([corpus, name, config, gap_diff(tr, tc)])
         if texts:
             stem = re.sub(r"[^\w.-]", "_", f"{corpus}__{name}__{config}")[:150]
             for suffix, text in (("src", src), ("v16j", tr), ("candidate", tc)):
@@ -191,7 +199,7 @@ def cmd_report(argv):
                 drift.append((*r[:3], METRICS[i], want, [r[3][i], r[4][i]]))
 
     tsv = ["corpus\tname\tconfig\tfunctions_v16j\tfunctions_main\tfunctions_candidate\tcalls_v16j\tcalls_main"
-           "\tcalls_candidate\tclass\treason\tmissing_calls\tlost_names"]
+           "\tcalls_candidate\tclass\treason\tmissing_calls\tnames_with_fewer_calls"]
     for r in rows:
         vals = [""] * 6 if r[3] is None else [r[j][i] for i in range(2) for j in (3, 4, 5)]
         tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9])])))
@@ -225,8 +233,8 @@ def cmd_report(argv):
     for r in gaps:
         out += [f"### {r[0]} {r[1]} {r[2]}: {r[8]} missing calls",
                 f"functions v16j {r[3][0]}, main {r[4][0]}, candidate {r[5][0]}; calls v16j {r[3][1]}, main {r[4][1]}, "
-                f"candidate {r[5][1]}; calls dropped for: {', '.join(r[9][:10]) or '-'}", "", "```diff",
-                *(details.get(tuple(r[:3])) or ["(no diff hunk removes a call to these names)"]), "```", ""]
+                f"candidate {r[5][1]}; names with fewer calls: {', '.join(r[9][:10]) or '-'}", "", "```diff",
+                *(details.get(tuple(r[:3])) or ["(no single diff hunk loses calls)"]), "```", ""]
     if new_rows:
         out += ["## New rows (first 60): functions v16j → candidate, calls v16j → candidate", ""]
         out += [f"- {c} {nm} {cfg}: {fr[0]} → {fc[0]}, {fr[1]} → {fc[1]}" for c, nm, cfg, fr, fc in sorted(new_rows)[:60]]
