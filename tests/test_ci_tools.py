@@ -20,8 +20,10 @@ import fuzz_r7
 import fuzz_r8
 import harness_r3 as H
 import hunt_r1
+import readability_r1
 import scale_r3
 from check_robust_lanes import check_shard
+from class2_remeasure import classify
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from robust_inputs import expected_inputs, lane_flips
@@ -381,6 +383,24 @@ class WorkflowTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reduce_case(src, status, "recompile")
         self.assertTrue(source_for("", "", "fuzz_r1", 0))
+
+    def test_class2_classify(self):
+        src = "local function mirror(v)\n\treturn v * 2 + 1\nend\nlocal a = mirror(1)\nlocal b = mirror(a)\n"
+        ref = "local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal v1 = mirror(1)\nprint(mirror(v1))\n"
+        inline = "local v1 = 3\nprint(v1 * 2 + 1)\n"
+        anonymous = "local mirror = function(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal v1 = mirror(1)\nprint(mirror(v1))\n"
+        unused = "local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\n" + inline
+        def run(cand):
+            return classify(src, ref, cand, readability_r1.measure(src, ref), readability_r1.measure(src, cand))
+        self.assertEqual(run(ref)[0], "recovered")
+        self.assertEqual(run(inline)[:3], ("real gap", "fewer restored calls", 2))
+        self.assertEqual(run(inline)[3], ["mirror"])
+        self.assertEqual(run(unused)[0], "real gap")
+        self.assertEqual(run(anonymous)[:2], ("other", "printed in the anonymous `f = function` form"))
+        # REF calls beyond the source's own calls (here none) are not counted as missing.
+        self.assertEqual(classify("return 1", ref, inline, readability_r1.measure("", ref),
+                                  readability_r1.measure("", inline))[:2],
+                         ("other", "REF restores more calls than the source makes"))
 
 
 class RobustLaneVerdict(unittest.TestCase):

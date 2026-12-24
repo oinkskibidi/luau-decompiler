@@ -14,6 +14,10 @@ on:
         description: Compare readability metrics of new against ref over the suites and generators (ref and new are repository paths; fuzz is a seed percentage; takes precedence over coverage, triage over both)
         type: boolean
         default: false
+      class2:
+        description: Re-measure the class-2 O2 rows (tests/class2_O2_rows.tsv) on the candidate bundle at new, a branch name or full commit SHA of oinkskibidi/luau-decompiler (ref, tests and fuzz are not used)
+        type: boolean
+        default: false
       ref:
         description: Reference build (PATH or REF:PATH; PATH only for readability)
         type: string
@@ -238,6 +242,112 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  class2:
+    if: inputs.class2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Validate class-2 inputs
+        id: paths
+        shell: bash
+        env:
+          OTHER: ${{ inputs.triage || inputs.coverage || inputs.readability }}
+        run: |
+          export LC_ALL=C
+          if [[ "$OTHER" == true ]]; then
+            echo "::error::class2 cannot be combined with triage, coverage or readability"
+            exit 1
+          fi
+          if [[ "$NEW" == *.luau ]] || { [[ ! "$NEW" =~ ^[0-9a-f]{40}$ ]] && ! git check-ref-format --branch "$NEW" >/dev/null 2>&1; }; then
+            echo "::error::class2 requires new to be a branch name or a full commit SHA"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch the candidate bundle and check it against a rebuild of its src
+        shell: bash
+        run: |
+          git fetch -q --no-tags --depth=1 https://github.com/oinkskibidi/luau-decompiler.git "$NEW"
+          sha=$(git rev-parse FETCH_HEAD)
+          git show "$sha:builds/LuauDecompiler_v17_wip.luau" > candidate.luau
+          mkdir candidate-tree && git archive "$sha" | tar -x -C candidate-tree
+          python candidate-tree/build.py --out "$PWD/rebuilt.luau" > /dev/null
+          bundle=$(sha256sum < candidate.luau | cut -c1-64)
+          rebuilt=$(sha256sum < rebuilt.luau | cut -c1-64)
+          same=$([[ "$bundle" == "$rebuilt" ]] && echo yes || echo NO)
+          echo "candidate $NEW = $sha; bundle SHA-256 $bundle; bundle == rebuild of src: $same" | tee candidate.txt
+          if [[ "$same" != yes ]]; then
+            echo "::warning::The candidate's committed bundle differs from a rebuild of its src; the committed bundle is measured"
+          fi
+      - name: Decompile the listed rows with v16j, main and the candidate
+        shell: bash
+        env:
+          K: ${{ matrix.shard }}
+        run: |
+          cd tests
+          python -u class2_remeasure.py measure ../builds/LuauDecompiler_v16j_verified.luau \
+            ../builds/LuauDecompiler_v17_wip.luau ../candidate.luau --rows class2_O2_rows.tsv --shard "$K/4" \
+            --out "../class2-$K.json" --texts "../class2-$K-texts" | tee "../class2-$K.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.paths.outcome == 'success'
+        with:
+          name: class2-${{ matrix.shard }}
+          path: |
+            class2-${{ matrix.shard }}.*
+            class2-${{ matrix.shard }}-texts/
+            candidate.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  class2-report:
+    needs: class2
+    if: always() && inputs.class2 && needs.class2.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: class2-*
+          path: shards
+      - name: Classify rows and write the report
+        shell: bash
+        env:
+          STATUS: ${{ needs.class2.result }}
+        run: |
+          cd tests
+          python class2_remeasure.py report ../shards/class2-*/class2-?.json --rows class2_O2_rows.tsv \
+            --out ../class2-report.md --tsv ../class2-rows.tsv
+          cd ..
+          { cat shards/class2-0/candidate.txt; echo; head -60 class2-report.md; } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$STATUS" == success ]]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: class2-report
+          path: |
+            class2-report.md
+            class2-rows.tsv
+          if-no-files-found: error
+          retention-days: 30
+
   triage:
     if: inputs.triage
     runs-on: ubuntu-24.04
@@ -283,7 +393,7 @@ jobs:
           retention-days: 7
 
   plan:
-    if: ${{ !inputs.triage && !inputs.coverage && !inputs.readability }}
+    if: ${{ !inputs.triage && !inputs.coverage && !inputs.readability && !inputs.class2 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

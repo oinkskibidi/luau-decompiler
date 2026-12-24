@@ -1,0 +1,250 @@
+"""class2_remeasure.py -- re-measure the class-2 O2 rows (de-inlining that v17 loses against v16j) on a candidate.
+
+  class2_remeasure.py measure REF MAIN CAND --rows class2_O2_rows.tsv --shard K/N --out F.json [--texts DIR]
+  class2_remeasure.py report F.json... --rows class2_O2_rows.tsv --out R.md --tsv R.tsv
+
+REF is v16j_verified, MAIN is main's v17_wip and CAND is the candidate bundle. The row list holds every O2
+program-config where MAIN's local_functions or local_function_calls (readability_r1.measure) is below REF's, with
+the values of both. Each listed row is decompiled with all three builds and classified:
+  recovered  CAND's local_functions and local_function_calls are both at least REF's (readability_r1.measure)
+  real gap   CAND prints fewer plain calls to local functions than REF, counting every definition form (`local
+             function f`, `local f = function`, `f = function`) and capping REF at the calls the source makes
+  other      below REF on a metric, but no call is missing: the function is printed in the anonymous `local f =
+             function` form, REF prints a definition that no call uses, REF restores more calls than the source
+             makes, names or call shapes differ, or a decompile error
+The same pass decompiles every other O2 program-config with REF and CAND and reports those where CAND falls below
+REF on either metric (new rows). The report also checks that REF and MAIN still give the listed values.
+Inputs and options are those of readability_r1.py compare at seed scale 100 (coverage_r1.corpora, normal mode).
+"""
+import sys, re, json, collections, difflib, heapq, time
+from pathlib import Path
+import harness_r3 as H
+from readability_r1 import measure, strip_strings
+
+METRICS = ("local_functions", "local_function_calls")
+DEF_FORMS = (
+    ("local function", re.compile(r"^[ \t]*local function ([A-Za-z_]\w*)", re.M)),
+    ("anonymous", re.compile(r"^[ \t]*local ([A-Za-z_]\w*)[ \t]*=[ \t]*function\b", re.M)),
+    ("assigned", re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*function\b", re.M)),
+)
+TOP = 40  # real-gap rows per shard whose texts and diffs are kept (the report shows the top 20 overall)
+
+
+def calls_to(code, name):
+    """Plain calls `name(`, `name""` or `name{` (strings already stripped); not `obj.name(` or `function name(`."""
+    return len(re.findall(rf"(?<![.:\w])(?<!function ){re.escape(name)}[ \t]*[(\"{{]", code))
+
+
+def shape(text):
+    """{name: definition form}, {name: plain calls} over code without strings and comments."""
+    code = strip_strings(text)
+    defs = {}
+    for form, rx in DEF_FORMS:
+        for name in rx.findall(code):
+            defs.setdefault(name, form)
+    return defs, {name: calls_to(code, name) for name in defs}
+
+
+def classify(src, ref_text, cand_text, mr, mc):
+    """(class, reason, missing calls, names whose calls dropped) for one row."""
+    if all(mc[m] >= mr[m] for m in METRICS):
+        return "recovered", "", 0, []
+    dr, cr = shape(ref_text)
+    dc, cc = shape(cand_text)
+    _, cs = shape(src)
+    ref_calls, cand_calls, src_calls = sum(cr.values()), sum(cc.values()), sum(cs.values())
+    cand_code = strip_strings(cand_text)
+    lost = sorted(n for n in dr if cr[n] > (cc[n] if n in cc else calls_to(cand_code, n)))
+    missing = min(ref_calls, src_calls) - cand_calls
+    if missing > 0:
+        return "real gap", "fewer restored calls", missing, lost
+    if ref_calls > cand_calls:
+        return "other", "REF restores more calls than the source makes", 0, lost
+    if any(dc.get(n) in ("anonymous", "assigned") for n, form in dr.items() if form == "local function"):
+        return "other", "printed in the anonymous `f = function` form", 0, lost
+    if any(cr[n] == 0 and n not in dc for n in dr):
+        return "other", "REF prints a definition that no call uses", 0, lost
+    return "other", "names or call shapes differ", 0, lost
+
+
+def gap_diff(ref_text, cand_text, lost, limit=24):
+    """Diff hunks (REF → CAND) whose removed lines call a lost name."""
+    out = []
+    rx = re.compile(r"(?<![.:\w])(?:" + "|".join(map(re.escape, lost)) + r")[ \t]*\(") if lost else None
+    hunk = []
+    for line in list(difflib.unified_diff(ref_text.splitlines(), cand_text.splitlines(), "v16j", "candidate",
+                                          n=1, lineterm=""))[2:] + ["@@"]:
+        if line.startswith("@@"):
+            if rx and any(h.startswith("-") and rx.search(h) for h in hunk):
+                out += hunk
+            if len(out) >= limit:
+                break
+            hunk = [line]
+        else:
+            hunk.append(line[:160])
+    return out[:limit]
+
+
+def load_rows(path):
+    """{(corpus, name, config): (functions REF, functions MAIN, calls REF, calls MAIN)}; `=` means REF == MAIN."""
+    rows = {}
+    for line in Path(path).read_text().splitlines()[1:]:
+        corpus, name, config, *vals = line.split("\t")
+        rows[(corpus, name, config)] = tuple(vals)
+    return rows
+
+
+def cmd_measure(argv):
+    import argparse
+    from coverage_r1 import corpora
+    ap = argparse.ArgumentParser(prog="class2_remeasure.py measure")
+    ap.add_argument("ref")
+    ap.add_argument("main")
+    ap.add_argument("cand")
+    ap.add_argument("--rows", required=True)
+    ap.add_argument("--shard", default="0/1")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--texts", default=None, help="directory for the source and texts of this shard's top real gaps")
+    a = ap.parse_args(argv)
+    k, n = map(int, a.shard.split("/"))
+    listed = load_rows(a.rows)
+    ref, main, cand = H.Decompiler(a.ref), H.Decompiler(a.main), H.Decompiler(a.cand)
+    rows, new_rows, seen, top = [], [], [], []
+    stats = collections.Counter()
+    t0 = time.time()
+    for index, (corpus, name, src, modes, opts) in enumerate(corpora(100)):
+        if index % n != k or "normal" not in modes:
+            continue
+        for g in (0, 1, 2):
+            config = f"O2g{g}"
+            bc = H.compile_src(src, 2, g)
+            if bc[:1] == b"\x00":
+                continue
+            okr, tr, _ = ref.decompile(bc, *opts)
+            okc, tc, _ = cand.decompile(bc, *opts)
+            if (corpus, name, config) not in listed:
+                stats["other O2 program-configs"] += 1
+                if okr and okc:
+                    mr, mc = measure(src, tr), measure(src, tc)
+                    if any(mc[m] < mr[m] for m in METRICS):
+                        new_rows.append([corpus, name, config, [mr[m] for m in METRICS], [mc[m] for m in METRICS]])
+                continue
+            seen.append([corpus, name, config])
+            okm, tm, _ = main.decompile(bc, *opts)
+            if not (okr and okm and okc):
+                rows.append([corpus, name, config, None, None, None, "other",
+                             f"decompile error (ref {okr}, main {okm}, candidate {okc})", 0, []])
+                continue
+            mr, mm, mc = measure(src, tr), measure(src, tm), measure(src, tc)
+            cls, why, missing, lost = classify(src, tr, tc, mr, mc)
+            rows.append([corpus, name, config, [mr[m] for m in METRICS], [mm[m] for m in METRICS],
+                         [mc[m] for m in METRICS], cls, why, missing, lost])
+            if cls == "real gap":
+                item = (missing, len(rows), corpus, name, config, src, tr, tc, lost)
+                (heapq.heappush if len(top) < TOP else heapq.heappushpop)(top, item)
+        if index % 400 == k:
+            print(f"# {index} inputs, {len(seen)} listed rows, {time.time() - t0:.0f}s", flush=True)
+    details = []
+    texts = Path(a.texts) if a.texts else None
+    if texts:
+        texts.mkdir(parents=True, exist_ok=True)
+    for missing, _, corpus, name, config, src, tr, tc, lost in sorted(top, reverse=True):
+        details.append([corpus, name, config, gap_diff(tr, tc, lost)])
+        if texts:
+            stem = re.sub(r"[^\w.-]", "_", f"{corpus}__{name}__{config}")[:150]
+            for suffix, text in (("src", src), ("v16j", tr), ("candidate", tc)):
+                (texts / f"{stem}.{suffix}.luau").write_text(text)
+    Path(a.out).write_text(json.dumps({"shard": a.shard, "stats": dict(stats), "rows": rows, "new_rows": new_rows,
+                                       "seen": seen, "details": details}))
+    print(f"# shard {a.shard}: {len(seen)} listed rows, {len(new_rows)} new rows, {time.time() - t0:.0f}s", flush=True)
+
+
+def cmd_report(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="class2_remeasure.py report")
+    ap.add_argument("shards", nargs="+")
+    ap.add_argument("--rows", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--tsv", required=True)
+    a = ap.parse_args(argv)
+    listed = load_rows(a.rows)
+    stats, rows, new_rows, seen, details = collections.Counter(), [], [], set(), {}
+    for path in a.shards:
+        d = json.loads(Path(path).read_text())
+        stats.update(d["stats"])
+        rows += d["rows"]
+        new_rows += d["new_rows"]
+        seen |= {tuple(x) for x in d["seen"]}
+        details.update({tuple(x[:3]): x[3] for x in d["details"]})
+    rows.sort(key=lambda r: tuple(r[:3]))
+    unmeasured = sorted(set(listed) - seen)
+    progs = lambda items: len({tuple(r[:2]) for r in items})
+
+    drift = []
+    for r in rows:
+        if r[3] is None:
+            continue
+        fr, fm, cr, cm = listed[tuple(r[:3])]
+        for i, (vr, vm) in enumerate(((fr, fm), (cr, cm))):
+            want = [r[3][i], r[3][i]] if vr == "=" else [int(vr), int(vm)]
+            if [r[3][i], r[4][i]] != want:
+                drift.append((*r[:3], METRICS[i], want, [r[3][i], r[4][i]]))
+
+    tsv = ["corpus\tname\tconfig\tfunctions_v16j\tfunctions_main\tfunctions_candidate\tcalls_v16j\tcalls_main"
+           "\tcalls_candidate\tclass\treason\tmissing_calls\tlost_names"]
+    for r in rows:
+        vals = [""] * 6 if r[3] is None else [r[j][i] for i in range(2) for j in (3, 4, 5)]
+        tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9])])))
+    Path(a.tsv).write_text("\n".join(tsv) + "\n")
+
+    classes = ("recovered", "real gap", "other")
+    by = {c: [r for r in rows if r[6] == c] for c in classes}
+    total = len(rows)
+    out = ["# Class-2 O2 re-measure", "",
+           f"Listed rows: {len(listed)} ({progs(list(listed))} programs). Measured: {total} ({progs(rows)} programs). "
+           f"Not measured: {len(unmeasured)}.",
+           f"REF and MAIN reproduce the listed values in {total - len({d[:3] for d in drift})} of {total} rows "
+           f"({len(drift)} metric mismatches).", "",
+           "| Class | Rows | Share of rows | Programs |", "|---|---|---|---|"]
+    for c in classes:
+        out.append(f"| {c} | {len(by[c])} | {100 * len(by[c]) / max(total, 1):.1f}% | {progs(by[c])} |")
+    out += ["", "| Class | Reason | Rows | Programs |", "|---|---|---|---|"]
+    for c in classes:
+        for why, count in collections.Counter(r[7] for r in by[c]).most_common():
+            out.append(f"| {c} | {why or '-'} | {count} | {progs([r for r in by[c] if r[7] == why])} |")
+    out.append(f"\nNew rows (outside the list, candidate below v16j on either metric): {len(new_rows)} program-configs, "
+               f"{progs(new_rows)} programs, of {stats['other O2 program-configs']} other O2 program-configs.")
+    for title, col in (("config", 2), ("corpus", 0)):
+        out += ["", f"## By {title}: rows [programs]", "", f"| {title} | " + " | ".join(classes) + " |",
+                "|---" * (len(classes) + 1) + "|"]
+        for key in sorted({r[col] for r in rows}):
+            cells = [[r for r in by[c] if r[col] == key] for c in classes]
+            out.append(f"| {key} | " + " | ".join(f"{len(x)} [{progs(x)}]" for x in cells) + " |")
+    gaps = sorted(by["real gap"], key=lambda r: (-r[8], *r[:3]))[:20]
+    out += ["", f"## Top {len(gaps)} real gaps (most missing calls first)", ""]
+    for r in gaps:
+        out += [f"### {r[0]} {r[1]} {r[2]}: {r[8]} missing calls",
+                f"functions v16j {r[3][0]}, main {r[4][0]}, candidate {r[5][0]}; calls v16j {r[3][1]}, main {r[4][1]}, "
+                f"candidate {r[5][1]}; calls dropped for: {', '.join(r[9][:10]) or '-'}", "", "```diff",
+                *(details.get(tuple(r[:3])) or ["(no diff hunk removes a call to these names)"]), "```", ""]
+    if new_rows:
+        out += ["## New rows (first 60): functions v16j → candidate, calls v16j → candidate", ""]
+        out += [f"- {c} {nm} {cfg}: {fr[0]} → {fc[0]}, {fr[1]} → {fc[1]}" for c, nm, cfg, fr, fc in sorted(new_rows)[:60]]
+    if drift:
+        out += ["", "## Listed values not reproduced (first 40)", ""]
+        out += [f"- {c} {nm} {cfg} {m}: listed {w}, measured {v}" for c, nm, cfg, m, w, v in drift[:40]]
+    if unmeasured:
+        out += ["", "## Listed rows not measured (first 40)", ""] + [f"- {' '.join(u)}" for u in unmeasured[:40]]
+    Path(a.out).write_text("\n".join(out) + "\n")
+    print("\n".join(out[:20]))
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] not in ("measure", "report"):
+        raise SystemExit(__doc__)
+    {"measure": cmd_measure, "report": cmd_report}[args[0]](args[1:])
+
+
+if __name__ == "__main__":
+    main()
