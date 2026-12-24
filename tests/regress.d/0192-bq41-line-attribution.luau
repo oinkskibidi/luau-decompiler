@@ -148,7 +148,9 @@ local function useBump(a)
 	return x, y
 end
 
-local value = (function(n)
+-- A vararg function expression is never inlined: its creation and call share its header and closing lines.
+local value = (function(...)
+	local n = ...
 	return n * 5
 end)(3)
 
@@ -320,3 +322,23 @@ end
 
 print(pcall(nest, 1), pcall(nest, 4))
 return nest
+
+--== BQ192_NEG_INLINED_FUNCTION_EXPRESSION
+-- O2 inlines (and folds) a called function expression: unrestorable inline code, a real gap.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, pcall(useBump, 1))
+return useBump
