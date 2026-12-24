@@ -45,8 +45,6 @@ def cross_levels(build, cases):
                 data = H.roblox_encode(bc, offsets(bc)) if mode == "roblox" else bc
                 dec = forced if mode == "forced" else plain
                 success, text, _ = dec.decompile(data, *opts)
-                if g == 2 and o in (0, 1) and mode == "forced":
-                    print(f"BEGIN {name} O{o}", text, "END", sep="\n")
                 if not success:
                     print(f"FAIL [{mode}] {name} O{o}g{g} decomp_error: {text[:120]}")
                     continue
@@ -71,8 +69,6 @@ def main(build, path, shard):
         suite = Path(directory) / path.name
         with suite.open("w") as out:
             for name, src in cases[k::n]:
-                if not name.startswith("CG_"):
-                    continue
                 reason = exclusion(path, name, src)
                 if reason:
                     print(f"not-applicable {name}: {reason}")
