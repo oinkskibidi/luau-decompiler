@@ -5097,7 +5097,8 @@ do
 					return cached
 				end
 				pureMemo[tr.v] = false
-				local ok = not tr.v.fixfWritten and pureNumTree(tr.v.fixfTree)
+				local ok = not tr.v.fixfWritten
+					and ((tr.v.fixfLoop and not tr.v.fixfTree) or pureNumTree(tr.v.fixfTree))
 				pureMemo[tr.v] = ok
 				return ok
 			elseif tr.op == "neg" then
@@ -5114,7 +5115,7 @@ do
 			elseif t == "reg" or t == "upval" then
 				local v = fixfVar(a, fctx)
 				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM
-					or not pureNumTree(v.fixfTree) then
+					or not ((v.fixfLoop and not v.fixfTree) or pureNumTree(v.fixfTree)) then
 					return nil
 				end
 				return fixfNumber(fixfFold(a, fctx))

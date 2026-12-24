@@ -40,3 +40,49 @@ local function run(x)
     return d
 end
 print(run(10))
+
+--== BV_176_loop_bound_self_assign
+-- PR #176 NIT F2: an unrolled numeric for-loop variable (v.fixfLoop, no
+-- fixfTree) inside arithmetic (math.floor(i / 2)) was left ungrouped when the
+-- loop bound survived folding because of a redundant self-assignment.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, abs = function(...) return "abs?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+	local n = 2
+	n = n
+	for i = 1, n do
+		print(i, math.abs(i), math.floor(i / 2))
+	end
+end
+run()
+
+--== BV_176_loop_bound_inlined_call
+-- PR #176 NIT F2: same shape when the loop bound comes from an O2-inlined call.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, abs = function(...) return "abs?" .. tostring((...)) end}, {__index = base.math})
+local function id(x)
+	return x
+end
+local function run()
+	local n = id(2)
+	for i = 1, n do
+		print(i, math.abs(i), math.floor(i / 2))
+	end
+end
+run()
+
+--== BV_176_loop_var_copied_arith
+-- PR #176 NIT F2: a local derived from the unrolled loop variable (v2 = i + 0)
+-- relies on pureNumTree recursing into i's fixfLoop leaf.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, abs = function(...) return "abs?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+	local n = 3
+	n = n
+	for i = 1, n do
+		local c = i + 0
+		c = c
+		print(i, math.abs(i), math.floor(i / 2), math.floor(c / 2))
+	end
+end
+run()
