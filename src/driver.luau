@@ -922,15 +922,18 @@ local function analyzeProto(chunk, p)
 	-- fields; the retry works on fresh code and locvars tables). Not for forced dispatch (its output stays the same).
 	if st.errors > 0 and not p.unthreadOn and not chunk.noUnthread and Structurer.threadedTests(p.origCode) then
 		local saved = table.clone(p)
+		local callers, hasUnusedHome = chunk.inlineCallers[p.id], chunk.hasUnusedHome
 		p.code = {}
 		for pc, i in p.origCode do
 			p.code[pc] = table.clone(i)
 		end
 		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
 		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
 		p.unthreadOn = true
 		local ok = pcall(analyzeProto, chunk, p)
 		if not ok or (p.structErrors or 0) > 0 then
+			chunk.inlineCallers[p.id], chunk.hasUnusedHome = callers, hasUnusedHome
 			for k in p do
 				if saved[k] == nil then
 					p[k] = nil
