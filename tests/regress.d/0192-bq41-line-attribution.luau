@@ -1,0 +1,316 @@
+--== BQ192_ISSUE_MIRROR_METHOD
+-- The store of `function M.get()` shares get's header line with no inlined code of get.
+local function mirror(v)
+	local w = v * 2
+	return w + 1
+end
+
+local function useMirror(a)
+	local x = mirror(a)
+	local y = mirror(x)
+	return x, y
+end
+
+local M = {}
+function M.get()
+	return 1
+end
+
+print(pcall(useMirror, 3))
+print(pcall(useMirror, -4))
+print(pcall(M.get))
+return useMirror, M
+
+--== BQ192_ISSUE_MIRROR_LOCAL
+local function mirror(v)
+	local w = v * 2
+	return w + 1
+end
+
+local function useMirror(a)
+	local x = mirror(a)
+	local y = mirror(x)
+	return x, y
+end
+
+local function get()
+	return 1
+end
+
+print(pcall(useMirror, 5))
+print(pcall(get))
+return useMirror, get
+
+--== BQ192_ISSUE_PREDICATE
+-- The caller's JUMPIFNOT keeps mirror's last line just past the restored call.
+local function mirror(v)
+	local w = v * 2
+	return w > 3
+end
+
+local function useMirror(a, b)
+	if mirror(a) then
+		return b
+	end
+	return a
+end
+
+print(pcall(useMirror, 1, "b"))
+print(pcall(useMirror, 2, "b"))
+return useMirror
+
+--== BQ192_ASSIGNED_FIELD_FUNCTION
+local function scale(v)
+	local w = v * 3
+	return w - 1
+end
+
+local function useScale(a)
+	local x = scale(a)
+	return x, scale(x)
+end
+
+local M = {}
+M.get = function()
+	return 2
+end
+
+print(pcall(useScale, 2))
+print(pcall(M.get))
+return useScale, M
+
+--== BQ192_CONNECT_CALLBACK
+-- The receiver read and the NAMECALL share the callback's header line; the CALL shares its closing line.
+local function double(v)
+	local w = v * 2
+	return w + 3
+end
+
+local fired = {}
+local button = { Click = {} }
+function button.Click:Connect(fn)
+	table.insert(fired, fn)
+	return #fired
+end
+
+local function useDouble(a)
+	return double(a), double(a + 1)
+end
+
+local id = button.Click:Connect(function(n)
+	print("clicked", n)
+	return n * 2
+end)
+
+print(id, pcall(useDouble, 4))
+print(pcall(fired[1], 7))
+return useDouble
+
+--== BQ192_TABLE_OF_CLOSURES
+local function triple(v)
+	local w = v * 3
+	return w + 2
+end
+
+local function useTriple(a)
+	local x = triple(a)
+	return x, triple(-x)
+end
+
+local handlers = {
+	function(v)
+		return v + 1
+	end, function(v)
+		return v - 1
+	end,
+	named = function(v)
+		return v * 10
+	end,
+}
+
+print(pcall(useTriple, 3))
+print(pcall(handlers[1], 1), pcall(handlers[2], 1), pcall(handlers.named, 2))
+return useTriple, handlers
+
+--== BQ192_IIFE
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	return x, bump(x)
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, pcall(useBump, 1))
+return useBump
+
+--== BQ192_CLOSING_LINE_CONSUMER
+local function shift(v)
+	local w = v - 2
+	return w * 4
+end
+
+local seen = {}
+local function apply(fn, v)
+	fn(v)
+	return #seen
+end
+
+local function useShift(a)
+	local x = shift(a)
+	return x, shift(x)
+end
+
+-- The callback's implicit return is on the closing line, with the argument load and the call.
+local applied = apply(function(v)
+	table.insert(seen, v + 100)
+end, 5)
+
+print(applied, seen[1], pcall(useShift, 6))
+return useShift
+
+--== BQ192_PLAIN_PREDICATE_TAIL
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+
+local function pick(a, b)
+	if weight(a) then
+		return b
+	end
+	return a
+end
+
+local function positive(a)
+	if not weight(a) then
+		return "falsy"
+	end
+	return "truthy"
+end
+
+print(pcall(pick, 3, "b"), pcall(pick, 9, "c"))
+print(pcall(positive, 1))
+return pick, positive
+
+--== BQ192_COMPARISON_TAIL
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+
+local function atLeast(a, b)
+	if weight(a) >= b then
+		return "yes"
+	end
+	return "no"
+end
+
+local function equalsTwo(a)
+	return weight(a) == 2
+end
+
+print(pcall(atLeast, 5, 4), pcall(atLeast, 2, 4))
+print(pcall(equalsTwo, 4), pcall(equalsTwo, 5))
+return atLeast, equalsTwo
+
+--== BQ192_REVERSED_COMPARISON
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+
+local function below(a, b)
+	if b < weight(a) then
+		return "above"
+	end
+	return "below"
+end
+
+local function isTwo(a)
+	return 2 == weight(a)
+end
+
+print(pcall(below, 5, 1), pcall(below, 1, 5))
+print(pcall(isTwo, 4), pcall(isTwo, 1))
+return below, isTwo
+
+--== BQ192_NEG_OBSERVABLE_STORE
+-- c's own body stores on its single line: a store there can be inlined code of c.
+local log = {}
+local M = setmetatable({}, { __newindex = function(t, k, v)
+	table.insert(log, k)
+	rawset(t, k, v)
+end })
+
+local function run()
+	local function c(x) M.k = x end c(c)
+	return M.k ~= nil, #log
+end
+
+print(pcall(run))
+print(pcall(run))
+return run
+
+--== BQ192_NEG_OVERLAPPING_ONE_LINE_OWNERS
+local function useBoth(a)
+	local function f(v) return v + 1 end local function g(v) return f(v) * 2 end
+	return f(a), g(a), g(f(a))
+end
+
+print(pcall(useBoth, 3))
+print(pcall(useBoth, -1))
+return useBoth
+
+--== BQ192_NEG_TAIL_OTHER_CONSUMER
+local function mirror(v)
+	local w = v * 2
+	return w + 1
+end
+
+local function pack(a, b, c)
+	local t = { mirror(a) }
+	if (b and mirror(a) or mirror(c)) then
+		return t[1], "left"
+	end
+	return t[1], "right"
+end
+
+print(pcall(pack, 1, true, 2), pcall(pack, 1, false, 2))
+print(pcall(pack, 0, nil, -1))
+return pack
+
+--== BQ192_NEG_ADJACENT_SPECIALIZED_TAIL
+local function mirror(v)
+	local w = v * 2
+	return w + 1
+end
+
+local function same(v)
+	if mirror(v) == mirror(2) then
+		return "same"
+	end
+	return "different"
+end
+
+print(pcall(same, 2), pcall(same, 3))
+return same
+
+--== BQ192_NEG_NESTED_RESIDUAL
+local function P(a, k)
+	local w = a * k
+	return w + 1
+end
+
+local function nest(x)
+	return P(P(x, 2), 3)
+end
+
+print(pcall(nest, 1), pcall(nest, 4))
+return nest
