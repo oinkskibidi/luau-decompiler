@@ -1650,6 +1650,7 @@ function Printer:functionBody(p, fctx)
 				end
 				local namedKeys = table.clone(keys)
 				local nk, namedHash, localArr, maxArray, extra, namedStores = 0, 0, 0, 0, false, true
+				local lastNamedHashPc
 				local unsized = tv.ntB == 0 and tv.ntAux == 0 and #tv.items == 0
 				-- TableShape also visits nested functions. A capture by value or
 				-- reference makes this register's local-only count inconclusive.
@@ -1676,6 +1677,7 @@ function Printer:functionBody(p, fctx)
 								if not namedKeys[key.v] then
 									namedKeys[key.v] = true
 									namedHash += 1
+									lastNamedHashPc = x.pc
 								end
 								local ins = p.code[x.pc]
 								namedStores = namedStores and ins and ins.op == OP.SETTABLEKS or false
@@ -1715,6 +1717,7 @@ function Printer:functionBody(p, fctx)
 					tv.predHash, tv.predArr, tv.predExtra = nk, na, extra or maxArray > localArr
 					-- v16k read2 BT: only printed identifier stores fund the natural declaration's hash part.
 					tv.predLocalHash, tv.predLocalArr, tv.predNamedStores = namedHash, localArr, namedStores
+					tv.lastNamedHashPc = lastNamedHashPc
 				end
 				tv.btPredHash, tv.btPredArr = namedHash, localArr -- v16k read2 R29: classification only.
 				if unsized then
@@ -4034,6 +4037,29 @@ local function optimizedInput(chunk)
 	return false
 end
 
+-- BT: at g1 a single line suggests a split literal. Keep its padding because
+-- O0 cannot predict the hash size from stores after an empty initializer.
+function Printer:singleLineSplitTable(p, r, pc, last)
+	if not (p.lines and not p.locvars and pc and last and last > pc and optimizedInput(self.chunk)) then
+		return false
+	end
+	local code = p.origCode or p.code
+	local alloc, store = code[pc], code[last]
+	if not (alloc and alloc.op == OP.NEWTABLE and alloc.a == r and store and store.b == r
+		and (store.op == OP.SETTABLEKS or store.op == OP.SETTABLE)) then
+		return false
+	end
+	local line = p.lines[pc]
+	local q = pc + alloc.size
+	while q <= last do
+		if not code[q] or p.lines[q] ~= line then
+			return false
+		end
+		q += code[q].size
+	end
+	return true
+end
+
 -- At the local limit, print `a, b = f()` instead of declaring two result slots
 -- and moving them into existing locals. Keep each destination's own definition pc.
 function Printer:joinResultMoves(fctx, stmts, n)
@@ -4281,7 +4307,8 @@ function Printer:assign(s, fctx, out)
 			if ok and (self:emptyCtorBinding(fctx, r, s.pc)
 				or (not fctx.p.locvars and (self.tableHints or namedPrefix)))
 				and encodedHashSize(#v.items) < v.ntB
-				and encodedHashSize(#v.items + (v.predLocalHash or 0)) == v.ntB then
+				and encodedHashSize(#v.items + (v.predLocalHash or 0)) == v.ntB
+				and not self:singleLineSplitTable(fctx.p, r, s.pc, v.lastNamedHashPc) then
 				local name = self:newLocalName(fctx, r, s.pc, v)
 				fctx:declare(r, name)
 				noteWeb(fctx, r, s.pc, v)

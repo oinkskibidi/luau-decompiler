@@ -9,10 +9,11 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 109 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 109 | 108 imported ledger reproducers and one new multiline BT case; not a passing gate |
 | `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
+| `regress.d/0008-cross-level-table-sizing.luau` | 1 | Gated BT_NEW5 split constructor, plus two new empty-table controls not counted here |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
@@ -27,13 +28,14 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
 The counts above track the imported sections. Of the original 222 ledger cases,
-113 are now gated and 109 remain in `open_bugs.luau`. Six
+114 are now gated and 108 remain in `open_bugs.luau`. Six
 cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
 Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50661985011).
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
+BT_NEW5 moved with the single-line split constructor fix for #8.
 Six long-loop cases moved after [k64–70 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50682240176).
 CZ04 and CZ05 also pass behavior checks but remain in the ledger because
 [both still use the state machine](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685992865) in all nine configurations.

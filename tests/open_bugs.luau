@@ -1,25 +1,18 @@
--- 109 non-gating ledger cases after the main and k56-75 promotions. See docs/SUITES.md.
+-- 109 non-gating cases: 108 imported ledger cases and one multiline BT residual. See docs/SUITES.md.
 
---== BT_NEW5_CROSSOPT_SPLIT_CTOR_RELIES_ON_O1_TABLE_SHAPE_PREDICTION
--- Generator: rev_read2's fuzz_ctor (tasks/rev_read2/resume/work/fuzz_ctor.py) via work/campaign4.py, job
--- gen_r5d-k11camp on WIP k11 eeaa504d: ctor seeds 24, 31, ctor:meta (FUZZ_CTOR_META=1) seed 17, ctor:meta2 (=2) seed
--- 17, normal/roblox; reduced with work/reduce.py (ctor:meta seed 17, O1g1 -> O0g0, normal, k11) and by hand.
--- Oa/ga: O1 or O2 with g1 or g2; Ob/gb: O0 with g0, g1 or g2; normal and roblox: exactly these 12 pairs fail,
--- cross-only (every same-config pair passes; g0 sources pass: without debug names the literal stays whole).
--- Status mismatch: expected `true,c,e,name,on,hp`, observed `true,c,e,name,hp,on`; the original prints the expected
--- line at every O/g (no contract-11 quirk). Forced mode also fails same-config at O1/O2 g1/g2 = known AU (passes on
--- read2 ebeb658c); that part is not this entry.
--- Builds: every build tested fails the 12 pairs per mode -- v16j 9f81ae72, k5, k8, WIP k11, integ k12, k19, k22,
--- read2 ebeb658c, rev_read2 exp_meta3 c62d1ddf, deinline2 b2e4b910, AB11 29a46d50, CDEH8, VZ7, fix_k a19, fix_f v3.3,
--- fix_gij v4l bb3ef548, fix_close a4, k20comp, fix_wx, fix_p (logs/new5/entry-<sha8>.txt).
--- Root cause: Printer:functionBody records predHash = the constant keys of the printed code's own later `t.k = v`
--- stores ("v16: Luau (-O1+) sizes `local t = {}` from the constant keys assigned to t later"), and Printer:assign's
--- v16 rule prints `local t = {}` + one store per field (closure fields as `function t.e()`) when
--- encodedHashSize(#items) < ntB == encodedHashSize(#items + predHash): here 1 lifted item (on), ntB 4, predHash 4.
--- Luau predicts table shapes only at O1+, so the printed `{}` compiles to NEWTABLE B=4 at O1/O2 but B=0 at O0
--- (original: B=4 at every level); the stores then rehash the table and pairs order changes. Causal: read2 ebeb658c
--- with predHash forced to 0 (diagnostic only) pads the literal and passes 243/243 (logs/new5/entry-read2y+nopred.txt).
-local t = {on = 7, e = function() return 1 end, hp = 59, c = 2, name = 0, [true] = 1}
+--== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
+-- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
+-- local lifetimes to distinguish it from {} followed by separate stores.
+-- Replaying the stores at O0 swaps `on` and `hp` in pairs order. At g2
+-- the debug local starts after the stores and the literal can be padded.
+local t = {
+	on = 7,
+	e = function() return 1 end,
+	hp = 59,
+	c = 2,
+	name = 0,
+	[true] = 1,
+}
 local r = {}
 for k in pairs(t) do
 	r[#r + 1] = tostring(k)
