@@ -10,12 +10,16 @@ on:
         description: Map which code of new never runs over the suites and generators (uses only new and fuzz as a seed percentage)
         type: boolean
         default: false
+      readability:
+        description: Compare readability metrics of new against ref over the suites and generators (ref and new are repository paths; fuzz is a seed percentage; takes precedence over coverage, triage over both)
+        type: boolean
+        default: false
       ref:
-        description: Reference build (PATH or REF:PATH)
+        description: Reference build (PATH or REF:PATH; PATH only for readability)
         type: string
         default: origin/main:builds/LuauDecompiler_v17_wip.luau
       new:
-        description: Candidate build (PATH only for triage, otherwise PATH or REF:PATH)
+        description: Candidate build (PATH only for triage, coverage and readability, otherwise PATH or REF:PATH)
         type: string
         default: builds/LuauDecompiler_v17_wip.luau
       tests:
@@ -59,7 +63,7 @@ env:
 
 jobs:
   coverage:
-    if: inputs.coverage && !inputs.triage
+    if: inputs.coverage && !inputs.triage && !inputs.readability
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -102,7 +106,7 @@ jobs:
 
   coverage-report:
     needs: coverage
-    if: always() && inputs.coverage && !inputs.triage && needs.coverage.result != 'skipped'
+    if: always() && inputs.coverage && !inputs.triage && !inputs.readability && needs.coverage.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -141,6 +145,96 @@ jobs:
         with:
           name: coverage-report
           path: coverage-report.*
+          if-no-files-found: error
+          retention-days: 30
+
+  readability:
+    if: inputs.readability && !inputs.triage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Validate readability inputs
+        id: paths
+        shell: bash
+        run: |
+          export LC_ALL=C
+          pattern="^($PATH_COMPONENT(/$PATH_COMPONENT)*)$"
+          if [[ ! "$REF" =~ $pattern || ! "$NEW" =~ $pattern || ! "$FUZZ" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::Readability requires repository-relative ref and new and fuzz as a percentage (1-999)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Decompile every input with both builds and compare metrics
+        shell: bash
+        env:
+          K: ${{ matrix.shard }}
+        run: |
+          cd tests
+          python -u readability_r1.py compare "../$REF" "../$NEW" --shard "$K/4" --seed-scale "$FUZZ" \
+            --out "../readability-$K.json" | tee "../readability-$K.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.paths.outcome == 'success'
+        with:
+          name: readability-${{ matrix.shard }}
+          path: readability-${{ matrix.shard }}.*
+          if-no-files-found: error
+          retention-days: 7
+
+  readability-report:
+    needs: readability
+    if: always() && inputs.readability && !inputs.triage && needs.readability.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate readability inputs
+        id: paths
+        shell: bash
+        run: |
+          export LC_ALL=C
+          pattern="^($PATH_COMPONENT(/$PATH_COMPONENT)*)$"
+          if [[ ! "$REF" =~ $pattern || ! "$NEW" =~ $pattern || ! "$FUZZ" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::Readability requires repository-relative ref and new and fuzz as a percentage (1-999)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: readability-*
+          merge-multiple: true
+          path: shards
+      - name: Rank the metrics where new reads worse
+        shell: bash
+        env:
+          STATUS: ${{ needs.readability.result }}
+        run: |
+          cd tests
+          python readability_r1.py report ../shards/readability-*.json --out ../readability-report.md
+          cd ..
+          head -40 readability-report.md >> "$GITHUB_STEP_SUMMARY"
+          [[ "$STATUS" == success ]]
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.paths.outcome == 'success'
+        with:
+          name: readability-report
+          path: readability-report.*
           if-no-files-found: error
           retention-days: 30
 
@@ -189,7 +283,7 @@ jobs:
           retention-days: 7
 
   plan:
-    if: ${{ !inputs.triage && !inputs.coverage }}
+    if: ${{ !inputs.triage && !inputs.coverage && !inputs.readability }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

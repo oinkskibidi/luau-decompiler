@@ -349,6 +349,26 @@ skipped. `new` must be a repository path generated from the current `src/`.
 ci_dispatch.sh equiv.yml BRANCH -f coverage=true -f new=builds/LuauDecompiler_v17_wip.luau -f fuzz=100
 ```
 
+## Readability comparison (`equiv.yml`, `readability=true`)
+
+`tests/readability_r1.py compare` decompiles every coverage-map input
+(suites, style, modules, about 300 seeds of each generator) with `ref` and
+`new`, in normal mode at all nine configs. It measures both outputs with the
+script's text metrics: state machines, copies, a parenthesized `({})` (not
+a call `f({})`), a `local a = b` copy followed by a field store, local functions and their calls, and the older
+symptoms. Each of 4 shards writes the program-configs whose metrics differ.
+The `readability-report` artifact ranks the metrics by the number of
+program-configs where `new` reads worse, with examples. It also lists inputs
+where only `new` falls back to a state machine. `ref` and `new` must be
+repository paths; `fuzz` scales the generator seed counts in percent.
+`triage` takes precedence over `readability`, which takes precedence over
+`coverage`. `lines` is reported for context only.
+
+```sh
+ci_dispatch.sh equiv.yml BRANCH -f readability=true -f ref=builds/LuauDecompiler_v16j_verified.luau \
+  -f new=builds/LuauDecompiler_v17_wip.luau -f fuzz=100
+```
+
 ## Relative speed
 
 Use **Speed comparison** (`speed.yml`) for decisions. Inputs are `base`
@@ -554,7 +574,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `resources_r1.py [MAX_JOBS]` | Show adaptive parallelism from CPU, memory and thermal data; `DECOMPILER_QUIET_FILE` overrides `tests/.quiet`. |
 | `style_r1.py BUILD style.luau [--show NAME]` | Check text assertions and behaviour in normal mode. |
 | `stress_r1.py BUILD --modes normal,roblox` | Exercise local-variable and nesting limits. |
-| `readability_r1.py A B --gen fuzz_r2 --seeds 0:10` | Compare readability symptoms on generated programs. |
+| `readability_r1.py A B --gen fuzz_r2 --seeds 0:10` | Compare readability symptoms on generated programs; `compare`/`report` rank regressions over all inputs. |
 | `equiv_r2.py REF BUILD TESTS --fuzz N --malformed N` | Require identical output across an optimization, including malformed cases. |
 | `same_output_r1.py A B TESTS [--forced]` | Compare decompiled text for nine configurations. |
 | `fbcount_r2.py BUILD S N --tests TESTS --gen fuzz_r1` | Count state-machine fallbacks separately for suite and generator. |
