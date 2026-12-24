@@ -110,12 +110,15 @@ jobs:
       robust_shards: '24'
       robust_subset: '4'
       skip: ${{ github.event.pull_request.draft && 'stress' || '' }}
-      groups: ${{ github.event.pull_request.draft && '2' || '5' }}
-      max_parallel: ${{ github.event.pull_request.draft && '2' || '5' }}
+      groups: ${{ github.event.pull_request.draft && '2' || '8' }}
+      max_parallel: ${{ github.event.pull_request.draft && '2' || '8' }}
 
   scale-screen:
-    needs: lint
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.lint.outputs.src_changed == 'true'
+    needs: [lint, gate]
+    if: >-
+      !cancelled() && needs.lint.result == 'success' &&
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.lint.outputs.src_changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true

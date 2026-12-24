@@ -168,8 +168,10 @@ job merges groups, publishes the summary and uploads the log even on failure.
 and only the newest pending run is kept. Automatic runs use v17_wip and
 `tests/known/v17_wip.txt`; manual
 CI dispatch is strict unless `known` is supplied. The full `pr` profile
-uses five groups, eight suite shards, fuzz
+uses eight groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
+The planner uses rounded part timings to give each robustness shard its
+own group and distribute the other parts across the remaining four.
 Draft PRs use two groups with all eight suite shards, seeds, style and
 fallback counts against the same known file. They skip fuzz, robustness,
 stress and the speed screen. Marking a draft ready for review triggers
@@ -186,8 +188,9 @@ The Free plan allows 20 concurrent jobs per account, but in practice only
 about 8-10 jobs run at once. Both capacity tools default to 20 slots;
 we recommend `export CI_SLOTS=10` to plan against observed capacity.
 **Always reserve at least three slots for speed jobs.** A PR profile
-(including pushes to `main`) uses up to five jobs. With ten slots, limit
-a full gate to `max_parallel=7` instead of eight and request seven slots
+(including pushes to `main`) uses up to eight jobs, so the waiter requires
+at least eleven slots for that profile. With ten slots, limit a manually
+dispatched correctness gate to `max_parallel=7` and request seven slots
 from the waiter. Postpone additional runs and allow for other repositories.
 
 From a checkout with authenticated `gh`, run `python tools/ci_jobs.py` to
@@ -199,7 +202,7 @@ run; they cannot enforce the account-wide reserve across independent runs.
 
 From the repository root, run `python3 tools/ci_jobs.py` and then
 `python3 tools/ci_wait.py N --timeout 3600` before starting CI. Use the
-maximum simultaneous job count for N: 2 for drafts, 5 for ready PRs,
+maximum simultaneous job count for N: 2 for drafts, 8 for ready PRs,
 7–8 for a full gate (7 when `CI_SLOTS=10`), up to 8 for a hunt, or 1
 for a reduction. The waiter polls `gh` every 60 seconds
 until at least N + 3 slots are free. Timeout is in seconds (default 3600);
@@ -442,7 +445,9 @@ in `tests/scale_r3.py`, or `screen` (one measurement job, reduced caps).
 For example, `gh workflow run scale.yml -f families=screen` runs a quick
 check, not a promotion gate. Non-draft PRs changing `src/` also run this
 informational screen against the PR base in `ci.yml`, with a five-minute
-job limit. Changes to the benchmark or its workflow run a full PR comparison
+job limit. It waits for the gate to finish to keep the PR within eight
+concurrent jobs, but still runs if the gate fails after lint succeeds.
+Changes to the benchmark or its workflow run a full PR comparison
 of the base revision's v17 against the merge build, without publishing.
 This isolates new regressions from existing v17 vs stable differences.
 If both builds have identical hashes, relative timing differences are A/A

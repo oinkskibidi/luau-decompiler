@@ -2,8 +2,11 @@
 import argparse
 from contextlib import redirect_stdout
 from io import StringIO
+import json
+import os
 from pathlib import Path
 import random
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -22,6 +25,28 @@ from suite_files import suite_text
 
 
 class WorkflowTools(unittest.TestCase):
+    def test_pr_gate_groups(self):
+        common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
+        robust = [f"robust_{i}" for i in range(4)]
+        for draft, count in ((False, 8), (True, 2)):
+            with self.subTest(draft=draft):
+                env = dict(os.environ, BUILD="builds/LuauDecompiler_v17_wip.luau", TAG="pr",
+                           FROZEN="", KNOWN="tests/known/v17_wip.txt", SUITE_SHARDS="8",
+                           ROBUST_SHARDS="24", ROBUST_SUBSET="4", ROBUST="false" if draft else "true",
+                           FUZZ1="0" if draft else "5000:200", FUZZ2="0" if draft else "350:100",
+                           FUZZ3B="0", FUZZ3A2="0", SKIP="stress" if draft else "")
+                plan = json.loads(subprocess.check_output(
+                    ["bash", ".github/gate.sh", "--list-parts", "--groups", str(count)],
+                    cwd=Path(__file__).resolve().parents[1], env=env))
+                groups = [group["parts"].split(",") for group in plan["groups"]]
+                expected = common if draft else common + robust + ["stress", "fuzz_r1_5000", "fuzz_r1_5100", "fuzz_r2_350"]
+                self.assertEqual(len(groups), count)
+                self.assertCountEqual([part["name"] for part in plan["parts"]], expected)
+                self.assertCountEqual([part for group in groups for part in group], expected)
+                if not draft:
+                    for shard in robust:
+                        self.assertIn([shard], groups)
+
     def test_r7_reference(self):
         seeds = range(20 * len(fuzz_r7.FAMILIES))
         for seed in seeds:
