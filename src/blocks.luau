@@ -521,6 +521,16 @@ local function closureWrittenSet(chunk, p)
 	return set
 end
 
+local function liftEmptyReturn(L, insns, term)
+	if not term or insns[1] ~= term or term.dead or term.pseudo or term.op ~= OP.RETURN or term.b ~= 1
+		or next(L.pending) ~= nil then
+		return nil
+	end
+	-- No operands or pending values: the statement and block order lists are both empty.
+	Lifter.csMaybe = nil
+	return { stmts = { { t = "return", values = {}, pc = term.pc } } }
+end
+
 local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeaders) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local leaders = knownLeaders or computeLeaders(p)
 	local blocks, blockAt, blockOf = {}, {}, {}
@@ -938,6 +948,13 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local insns = b.insns
 		if #blocks == 1 and not from and not strictOrder then
 			L:checkInlineStack(insns)
+		end
+		if #blocks ~= 1 and #insns == 1 and from == nil and not strictOrder and not batch
+			and not barrier and not anyNoInline then
+			local res = liftEmptyReturn(L, insns, term)
+			if res then
+				return res
+			end
 		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
 		local late, lateMax, lateStop = {}, -math.huge, false -- v16k fix_close: batch attempts (batchStmt)
