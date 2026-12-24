@@ -1244,6 +1244,86 @@ local function pruneUnusedHomes(chunk, options)
 	end
 end
 
+-- At O2 an open call can become fixed-result (and eligible for inlining) only for a single-result function.
+local function returnsOneValue(p)
+	if p.returnsOne == nil then
+		local one = false
+		for _, i in p.origCode do
+			if i.op == OP.RETURN then
+				one = i.b == 2
+				if not one then
+					break
+				end
+			end
+		end
+		p.returnsOne = one
+	end
+	return p.returnsOne
+end
+
+local function markRealCallees(chunk, creators, wcount, closuresOf)
+	if chunk.csDispatchAll or not next(creators) then
+		return
+	end
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		if not closuresOf[q] and q.nups == 0 then
+			continue
+		end
+		local targets = {}
+		for _, i in q.code do
+			local t = jumpTarget(i) -- excludes FASTCALL's fallback
+			if t then
+				targets[t] = true
+			end
+		end
+		local regs, stable, up = {}, {}, {}
+		for pc = 0, q.sizecode - 1 do
+			local i = q.origCode[pc]
+			if not i then
+				continue
+			end
+			if targets[pc] then
+				regs = table.clone(stable)
+			end
+			local op, a = i.op, i.a
+			if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+				local pid = op == OP.NEWCLOSURE and q.p[i.d] or (q.k[i.d] and q.k[i.d].proto)
+				regs[a] = pid and chunk.protos[pid]
+				if wcount[q][a] == 1 and closuresOf[q][a] then
+					stable[a] = regs[a]
+				end
+			elseif op == OP.MOVE then
+				regs[a] = regs[i.b]
+			elseif op == OP.GETUPVAL then
+				if up[i.b] == nil then
+					up[i.b] = chunk.upFunc(q, i.b) or false
+				end
+				regs[a] = up[i.b] or nil
+			else
+				local p = op == OP.CALL and regs[a]
+				if p and (i.c ~= 0 or returnsOneValue(p)) then
+					p.realCalled = true
+					p.realCalls = p.realCalls or {}
+					table.insert(p.realCalls, { caller = q, pc = pc, line = q.lines and q.lines[pc] })
+				end
+				if (op == OP.CALL and i.c == 0) or (op == OP.GETVARARGS and i.b == 0) then
+					for r = a, q.maxstack - 1 do
+						regs[r], stable[r] = nil, nil
+					end
+				else
+					local lo, hi = writeRange(i)
+					if lo then
+						for r = lo, hi do
+							regs[r] = nil
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -1501,6 +1581,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		chunk.upFunc = function(Q, u)
 			return upFunc(Q, u, 0)
 		end
+		markRealCallees(chunk, creators, wcount, closuresOf)
 		-- v16k deinline2: identify the cell/value captured at a unique creation site, through UPVAL captures.
 		local captureSources, captureViews, captureMaps = {}, {}, {}
 		local function captureSource(Q, u, depth)
