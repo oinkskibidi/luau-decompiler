@@ -1,4 +1,4 @@
--- 113 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
+-- 111 non-gating cases: 106 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
@@ -3544,56 +3544,6 @@ do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >=
 do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >= 3 end
 do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >= 1 end
 print(s)
-
---== CG_R9G_MIXED_ENDPOINTS_PREEXISTING
--- fix_62127 (relaunch #7): bu_case's literal + overwrite (BU shape) and an O-dependent `setmetatable({}, MTN)` table
--- (original O0 order name,on,c; O1/O2 name,c,on) in one chunk. Forced O0gX -> O1/O2 fails on every build (pre-existing
--- mixed endpoints, see the header); the guard is that no BU candidate adds failures.
-local LOG = {}
-local function L(s) LOG[#LOG + 1] = s end
-local function order(name, t)
-	local r = {}
-	for k, v in pairs(t) do r[#r + 1] = tostring(k) .. "=" .. (type(v) == "table" and "tbl" or tostring(v)) end
-	print(name, #t, table.concat(r, ","))
-end
-local MTN = {__newindex = function(s, k, v) L("new." .. tostring(k)) rawset(s, k, v) end}
-local function f0()
-	local t = {pos = {}, z = 1, f = 2, x = false, b = 5, h = false, [1] = 1, off = "q"}
-	t.f = 0
-	order("t", t)
-end
-local function f2(flag)
-	local m1 = setmetatable({}, MTN)
-	m1.c = flag and "w" or "v"
-	m1.on = "w"
-	m1.name = 27
-	order("m1", m1)
-end
-f0()
-f2(true)
-f2(false)
-print(table.concat(LOG, " "))
-
---== CG_CGH_READ_BEFORE_STORES_SMT
-local LOG = {}
-local function L(s) LOG[#LOG + 1] = s end
-local MTN = {__newindex = function(s, k, v) L("new." .. tostring(k)) rawset(s, k, v) end, __index = function(s, k) L("idx." .. tostring(k)) return nil end}
-local function keys(t) local o = {} for k, v in pairs(t) do o[#o + 1] = tostring(k) .. "=" .. tostring(v) end return table.concat(o, ",") end
-local function f(a, b)
-	local m = setmetatable({}, MTN)
-	L(tostring(m.zz))
-	m.off = a
-	m.kind = b
-	m.d = 87
-	m.h = a .. b
-	m.z = 1
-	return m
-end
-for _, x in {{"p", "q"}, {"r", "s"}} do
-	local m = f(x[1], x[2])
-	print(keys(m))
-end
-print(table.concat(LOG, " "))
 
 --== CZ_CZ04_forg_break_continue_closures
 -- generic for with continue / break before the long body and closures capturing the loop variables and a
@@ -10633,7 +10583,7 @@ local t = {[1] = if flag then nil else 8, [2] = count, [3] = K(a), [key('d')] = 
 show("t", t)
 
 --== CG_R5_2389
--- fuzz_r5 seed 2389 (#14); main triage 50682972774, reduction 50682887407.
+-- fuzz_r5 seed 2389 (BT #8: split constructor before the positional tail); main triage 50682972774, reduction 50682887407.
 -- Same-level triage 50701835922: forced O1g0 O1g1 O1g2 O2g0 O2g1 O2g2.
 -- Still fails on main 6955605 (run 51576997104): forced O1g0 O1g1 O1g2 O2g0 O2g1 O2g2.
 local count = 0

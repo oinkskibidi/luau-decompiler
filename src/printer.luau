@@ -934,7 +934,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local keepNewTable = e.ntB and e.ntB > 0 and e.ntAux == 0
 			and (recordsOnly or (not self.chunk.btTargetOnly and predictsArray
 				and indexCount > 0 and (indexedStore or laterStore or self.chunk.buOff)))
-		local arrayField = intKeys and e.ntAux == 1 and e.ntB > 0 and Printer.singleArrayField(e)
+		-- On a target-only retry, keep [1] explicit so it follows the same sizing policy as predicted locals.
+		local arrayField = intKeys and e.ntAux == 1 and e.ntB > 0 and not self.chunk.btTargetOnly
+			and Printer.singleArrayField(e)
 		local seedKey = seedAt and items[seedAt].k or e.seedKey
 		-- v16k read2: without a real prefix store or a proven unobserved first-store seed,
 		-- retain the predecessor's empty-literal layout. Reads, captures, branches and
