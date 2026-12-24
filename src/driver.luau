@@ -1261,6 +1261,80 @@ local function returnsOneValue(p)
 	return p.returnsOne
 end
 
+-- Writing the binding can disable sharing for any closure capturing it, even through other
+-- closures. Conservatively decline the entire chunk if a capturing DUPCLOSURE can repeat.
+local function repeatedSharedClosure(chunk, creators)
+	local main = chunk.main
+	local checkLoop = false
+	for _, sites in creators do
+		for _, site in sites do
+			if #site.caps > 0 and site.X.origCode[site.pc].op == OP.DUPCLOSURE then
+				if site.X ~= main then
+					return true
+				end
+				checkLoop = true
+			end
+		end
+	end
+	if checkLoop then
+		local first = main.sizecode
+		for pc = main.sizecode - 1, 0, -1 do
+			local i = main.origCode[pc]
+			if i then
+				local t = jumpTarget(i)
+				if t and t < first then
+					first = t
+				end
+				if pc >= first and i.op == OP.DUPCLOSURE then
+					local cap = main.origCode[pc + i.size]
+					if cap and cap.op == OP.CAPTURE then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function needsCallFrame(chunk, p, sites)
+	-- Only O2 emits multiple creations of the same literal (inlining or unrolling).
+	if #sites > 1 then
+		return true
+	end
+	if not p.lines then
+		return false
+	end
+	local last = p.linedefined
+	for _, line in p.lines do
+		last = math.max(last, line)
+	end
+	-- A recursive CALL copied into another function is no longer inside its own
+	-- inline frame on recompile. Exclude real nested callers and ambiguous endpoints.
+	local descendants
+	for _, call in p.realCalls do
+		if call.caller == p or not call.line or call.line <= p.linedefined or call.line >= last then
+			continue
+		end
+		if not descendants then
+			descendants = {}
+			local work = { p }
+			while #work > 0 do
+				for _, child in table.remove(work).p do
+					if not descendants[child] then
+						descendants[child] = true
+						table.insert(work, chunk.protos[child])
+					end
+				end
+			end
+		end
+		if not descendants[call.caller.id] then
+			return true
+		end
+	end
+	return false
+end
+
 local function markRealCallees(chunk, creators, wcount, closuresOf)
 	if chunk.csDispatchAll or not next(creators) then
 		return
@@ -1320,6 +1394,19 @@ local function markRealCallees(chunk, creators, wcount, closuresOf)
 					end
 				end
 			end
+		end
+	end
+	local safe
+	for pid, sites in creators do
+		local p = chunk.protos[pid]
+		if p and p.realCalled and needsCallFrame(chunk, p, sites) then
+			if not safe then
+				if repeatedSharedClosure(chunk, creators) then
+					return
+				end
+				safe = true
+			end
+			p.keepCallFrame = true
 		end
 	end
 end
