@@ -5,11 +5,11 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | File under `tests/` | Cases | Use |
 |---|---:|---|
 | `regress.luau` | 1,884 | Ordinary behavior suite with mode and option directives |
-| `style.luau` | 102 | Normal readability and behavior, including the DA and DF ledger cases |
+| `style.luau` | 105 | Normal readability and behavior, including the DA, DF and DM ledger cases; additional controls not counted here |
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 113 | 108 imported ledger reproducers, one new multiline BT case and four `fuzz_r5` table cases; not a passing gate |
+| `open_bugs.luau` | 110 | 105 imported ledger reproducers, one new multiline BT case and four `fuzz_r5` table cases; not a passing gate |
 | `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
@@ -35,7 +35,7 @@ sorting its printed entries to exclude unstable `pairs` order (runs 51676232146
 and 51676262517). The `s<seed>.luau` provenance entries hash the
 raw reductions before restoring the guarded `show` function where noted.
 
-Of the original 222 ledger cases, 114 are now gated and 108 remain in `open_bugs.luau`.
+Of the original 222 ledger cases, 117 are now gated and 105 remain in `open_bugs.luau`.
 Six cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
@@ -48,6 +48,7 @@ CZ04 and CZ05 also pass behavior checks but remain in the ledger because
 [both still use the state machine](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685992865) in all nine configurations.
 The DA comparison-chain reproducer for #28 moved to `style.luau` to gate its no-state-machine directive.
 DF_RDCF2 moved to `style.luau` because it checks the absence of `if if`, not just behavior.
+Three DM cases moved to `style.luau` for #40, alongside six source if-expression controls and 27 behavior cases in `regress.d/0040-value-shared-tails.luau`.
 Three parameter-limit cases moved after [AO triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50653106723).
 Three DH and two DL cases moved after k71–75 triage (pre-migration run 50690880991).
 One CR case moved with the #152 fix, alongside a new regression case.

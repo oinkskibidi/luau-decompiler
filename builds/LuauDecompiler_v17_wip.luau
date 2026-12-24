@@ -6025,6 +6025,129 @@ local function treeSize(e, limit)
 	return nodes
 end
 
+-- #40: if c then Y else B and Y can also come from (c or B) and Y.
+-- Only factor copies lifted from the same start pc, never two source arms
+-- that happen to look alike. Compare values too: the incoming T can differ.
+local function foldSharedTails(e, prov)
+	local function same(x, y)
+		local px = prov[x]
+		return px ~= nil and px == prov[y] and eqExpr(x, y)
+	end
+	-- operand and rest of x as a link of an `op` chain, or nil (the operand is of x's block: it gets x's prov)
+	local function link(x, op)
+		local b, rest
+		if x.t == "bin" then
+			if x.op == op and prov[x.r] ~= nil then
+				b, rest = x.l, x.r
+			end
+		elseif x.t == "ife" then
+			if op == "and" then
+				if isFalseK(x.a) and prov[x.b] ~= nil then
+					b, rest = Un("not", x.c), x.b
+				elseif isFalseK(x.b) and prov[x.a] ~= nil and isBoolExpr(x.c) then
+					b, rest = x.c, x.a
+				end
+			elseif isTrueK(x.b) and prov[x.a] ~= nil then
+				b, rest = Un("not", x.c), x.a
+			elseif isTrueK(x.a) and prov[x.b] ~= nil and isBoolExpr(x.c) then
+				b, rest = x.c, x.b
+			end
+		end
+		if b and prov[b] == nil then
+			prov[b] = prov[x]
+		end
+		return b, rest
+	end
+	-- x = B1 op .. op Bn op y' (n >= 1, y' a copy of y): B1 op .. op Bn, else nil
+	local function chainTo(x, op, y)
+		local b, rest = link(x, op)
+		if not b then
+			return nil
+		end
+		if same(rest, y) then
+			return b
+		end
+		local more = chainTo(rest, op, y)
+		return more and Bin(op, b, more)
+	end
+	-- the last element of x's `op` chain, or nil when x is no link
+	local function tailOf(x, op)
+		local b, rest = link(x, op)
+		if not b then
+			return nil
+		end
+		while true do
+			local b2, rest2 = link(rest, op)
+			if not b2 then
+				return rest
+			end
+			rest = rest2
+		end
+	end
+	-- Only the truthiness of the original condition is used.
+	local function notOf(c)
+		if c.t == "un" and c.op == "not" then
+			return c.e
+		end
+		return Un("not", c)
+	end
+	-- the value IfE(c, a, b) (arms folded) as and / or, or nil
+	local function foldIf(c, a, b)
+		if same(b, a) then
+			return Bin("and", Bin("or", c, K(true, "boolean")), a)
+		end
+		local bs = chainTo(b, "and", a)
+		if bs then
+			return Bin("and", Bin("or", c, bs), a)
+		end
+		bs = chainTo(b, "or", a)
+		if bs then
+			return Bin("or", Bin("and", notOf(c), bs), a)
+		end
+		bs = chainTo(a, "and", b)
+		if bs then
+			return Bin("and", Bin("or", notOf(c), bs), b)
+		end
+		bs = chainTo(a, "or", b)
+		if bs then
+			return Bin("or", Bin("and", c, bs), b)
+		end
+		-- H1 op Y and H2 op Y: factor Y only if the heads also fold.
+		for k = 1, 2 do
+			local op = k == 1 and "and" or "or"
+			local y = tailOf(b, op)
+			local h1 = y and chainTo(a, op, y)
+			if h1 then
+				local inner = foldIf(c, h1, chainTo(b, op, y))
+				if inner then
+					return Bin(op, inner, y)
+				end
+			end
+		end
+		return nil
+	end
+	local function fold(x)
+		local r = x
+		if x.t == "ife" then
+			local a, b = fold(x.a), fold(x.b)
+			r = foldIf(x.c, a, b) or x
+			if r == x and (a ~= x.a or b ~= x.b) then
+				r = IfE(x.c, a, b)
+			end
+		elseif x.t == "bin" and (x.op == "and" or x.op == "or") and prov[x.r] ~= nil then
+			local rr = fold(x.r)
+			if rr ~= x.r then
+				r = Bin(x.op, x.l, rr)
+			end
+		end
+		if r ~= x then
+			prov[r] = prov[x]
+		end
+		return r
+	end
+	return fold(e)
+end
+
 --[[v16k integ (kH): local ASSIGNS_LOCAL declared at H4]] -- v16j: (p, r, pc) -> the write assigns a live debug local (defined with the block code)
 function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget0)
 	local f = j.pc + j.size
@@ -6231,6 +6354,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 
 	local budget = budget0 or 120
 	local markFree, handed = {}, {} -- #99: hasMark memo; embeddings of each value into returned trees (hand)
+	local twice = false
 	do
 		-- number of walkFrom calls needed to enumerate every path (mirrors walkFrom's segmentation)
 		local memoCalls = {}
@@ -6240,6 +6364,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 			end
 			local c = memoCalls[startPc]
 			if c then
+				-- This block will be walked twice. The merge M returns above and is not a tail.
+				twice = true
 				return c
 			end
 			local q = startPc
@@ -6279,6 +6405,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 			return false, nil, M
 		end
 	end
+	local prov = if twice then {} else nil
 	local ok, tree = pcall(function()
 		-- v16j: consuming every effect is not enough: an inlined callee can reverse its arguments.
 		-- Keep instruction-order identities outside the AST, and refuse a value whose evaluation reverses
@@ -6511,6 +6638,10 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 				local h1 = handed[v] or 0
 				local fa = walkFrom(falsyPc, MARK, state.assigned)
 				local h2 = handed[v] or 0
+				if prov then
+					if tr ~= v then prov[tr] = truthyPc end
+					if fa ~= MARK then prov[fa] = falsyPc end
+				end
 				if fa == MARK then
 					fa = v
 				end
@@ -6547,6 +6678,10 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 			end
 			local a = walkFrom(taken, state.cur, state.assigned)
 			local b = walkFrom(fall, state.cur, state.assigned)
+			if prov then
+				if a ~= state.cur then prov[a] = taken end
+				if b ~= state.cur then prov[b] = fall end
+			end
 			return IfE(c, a, b)
 		end
 		return walkFrom(j.pc, { t = "regref", r = T }, false)
@@ -6559,6 +6694,9 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget
 	end
 	if containsNode(tree, MARK) then
 		return false
+	end
+	if prov then
+		tree = foldSharedTails(tree, prov)
 	end
 	do
 		local span0 = 0
