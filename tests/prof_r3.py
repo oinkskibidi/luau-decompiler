@@ -1,12 +1,10 @@
-"""Rank paired pass and exclusive function changes at the du family cap."""
+"""Rank phases and exclusive function hotspots on the speed corpus, not a speed gate."""
 import argparse
 from pathlib import Path
 import re
 from statistics import median
 
-from cpugate_r1 import Runner
-from harness_r3 import compile_src
-from scale_r3 import FAMILIES, backward_chain
+from cpugate_r1 import Runner, make_corpus
 
 
 WRAPPER = """
@@ -60,9 +58,18 @@ if wrapped then
 else
     times = DEC._profile(true)
 end
+local failures, firstFailure = 0, nil
 collectgarbage("collect")
 local start = os.clock()
-local source, detail = DEC.decompile(chunks[1], {header = false})
+for i = 1, #chunks do
+    local ok, source, detail = pcall(DEC.decompile, chunks[i], {header = false})
+    if not ok or type(source) ~= "string" then
+        failures += 1
+        if not firstFailure then
+            firstFailure = "chunk " .. i .. ": " .. tostring(detail or source)
+        end
+    end
+end
 local total = os.clock() - start
 if not wrapped then
     DEC._profile(false)
@@ -70,35 +77,32 @@ if not wrapped then
     for _, v in times do rest -= v end
     times["print+rest"] = rest
 end
-if type(source) ~= "string" or #source == 0 or DEC.lastErrorCount ~= 0 then
-    error("du decompile failed: " .. tostring(detail or DEC.lastErrorCount))
+if failures > 0 then
+    error(string.format("%d/%d decompiles failed; first failure at %s", failures, #chunks, firstFailure))
 end
 local rows = {}
 for name, value in times do
     table.insert(rows, name .. " " .. value .. " " .. (wrapped and DEC.__C[name] or 0))
 end
-return table.concat(rows, "\\n"), source
+return table.concat(rows, "\\n")
 """
 
 
-def measure(runner, wrapped, expected):
-    result, output = runner.measure(runner.chunks, wrapped)
-    output = output.as_bytes()
-    if expected is not None and output != expected:
-        raise ValueError("du output differs from unwrapped stable")
+def measure(runner, wrapped, count):
+    result = runner.measure(runner.chunks, wrapped)[0]
     text = result.as_bytes().decode() if hasattr(result, "as_bytes") else str(result)
     rows = {name: (float(t), int(c)) for name, t, c in map(str.split, text.splitlines())}
-    if wrapped and rows.get("Decompiler.decompile", (0, 0))[1] != 1:
+    if wrapped and rows.get("Decompiler.decompile", (0, 0))[1] != count:
         raise ValueError("incomplete decompile instrumentation")
-    return rows, output
+    return rows
 
 
-def profile(sources, bc, reps, wrapped, expected):
+def profile(sources, corpus, reps, wrapped):
     runners = []
     for source in sources:
-        runner = Runner((instrument(source) if wrapped else source).encode(), [bc])
+        runner = Runner((instrument(source) if wrapped else source).encode(), corpus)
         runner.measure = runner.vm.load_chunk(MEASURE)
-        _, expected = measure(runner, wrapped, expected)
+        measure(runner, wrapped, len(corpus))
         runners.append(runner)
     samples = [[] for _ in runners]
     for k in range(reps):
@@ -106,13 +110,15 @@ def profile(sources, bc, reps, wrapped, expected):
         offset = k % len(order)
         order = order[offset:] + order[:offset]
         for i in reversed(order) if k % 2 else order:
-            samples[i].append(measure(runners[i], wrapped, expected)[0])
+            samples[i].append(measure(runners[i], wrapped, len(corpus)))
 
     print("Exclusive functions (instrumented; ranking only)" if wrapped else "Passes (unwrapped)")
     names = {name for series in samples for row in series for name in row}
-    totals = [tuple(sum(t for t, _ in row.values()) for row in group) for group in zip(*samples)]
-    print(f"median candidate/base-mean={median(2*c/(a+b) for a,b,c in totals):.4f} "
-          f"copy/base={median(b/a for a,b,c in totals):.4f} identical output bytes={len(expected)}")
+    if len(samples) == 1:
+        for name in sorted(names, key=lambda n: median(r.get(n, (0, 0))[0] for r in samples[0]),
+                           reverse=True)[:25]:
+            print(f"{name:36} {median(r.get(name, (0, 0))[0] for r in samples[0])*1000:9.2f} ms")
+        return
     print("Change as % of base total; copy-base noise; median calls base -> candidate")
     ranked = []
     for name in names:
@@ -130,34 +136,26 @@ def profile(sources, bc, reps, wrapped, expected):
     for change, name, noise, calls in sorted(ranked, reverse=True):
         counts = f" {calls[0]:8g} -> {calls[2]:8g}" if wrapped else ""
         print(f"{name:36} {change:+8.3f}% {noise:+8.3f}%{counts}")
-    return expected
-
-
-def profile_du(sources, reps, opt, debug):
-    family = FAMILIES["du"]
-    n = family.cap
-    bc = compile_src(family.source(n), opt, debug)
-    if not bc or not bc[0]:
-        raise ValueError(f"Compilation failed: {bc[1:160]!r}")
-    bc = backward_chain(bc, n)
-    print(f"du O{opt}g{debug} n={n} bytecode={len(bc)}", flush=True)
-    expected = profile(sources, bc, reps, False, None)
-    profile(sources, bc, reps, True, expected)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path)
-    parser.add_argument("candidate", type=Path)
+    parser.add_argument("candidate", type=Path, nargs="?")
     parser.add_argument("--reps", type=int, default=5)
+    parser.add_argument("--frozen", type=Path, default=Path(__file__).resolve().parent / "frozen/v16j3_suite")
+    parser.add_argument("--fuzz", type=int, default=40)
     args = parser.parse_args()
-    if args.reps < 1:
-        parser.error("reps must be positive")
-    print(f"base={args.base} candidate={args.candidate} reps={args.reps}", flush=True)
-    base = args.base.read_text()
-    sources = [base, base, args.candidate.read_text()]
-    for opt, debug in ((1, 2), (2, 0)):
-        profile_du(sources, args.reps, opt, debug)
+    if args.reps < 1 or args.fuzz < 0:
+        parser.error("reps must be positive and fuzz must be non-negative")
+    corpus, digest = make_corpus(args.frozen, args.fuzz)
+    print(f"base={args.base} candidate={args.candidate} reps={args.reps} "
+          f"chunks={len(corpus)} corpus_sha256={digest}", flush=True)
+    sources = [args.base.read_text()]
+    if args.candidate:
+        sources.extend([sources[0], args.candidate.read_text()])
+    for wrapped in (False, True):
+        profile(sources, corpus, args.reps, wrapped)
 
 
 if __name__ == "__main__":
