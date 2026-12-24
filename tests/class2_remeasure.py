@@ -14,7 +14,9 @@ classifies the rows of one list. Each listed row is decompiled with all three bu
              function` form, REF prints a definition that no call uses, REF restores more calls than the source
              makes, names or call shapes differ, or a decompile error
 The same pass decompiles every other O2 program-config with REF and CAND and reports those where CAND falls below
-REF on either metric (new rows). The report also checks that REF and MAIN still give the listed values, and splits
+REF on either metric (new rows). MAIN and CAND also decompile every input at the other six configs, and a test-only
+probe of their build text counts decompileOnce calls per decompile (attempts; 1 = no discarded retry). The report
+lists attempts per row and per config. The report also checks that REF and MAIN still give the listed values, and splits
 real gaps into "g0 only" (no real gap at O2g1 or O2g2 for the same input, where debug names are available) and the rest.
 Inputs and options are those of readability_r1.py compare at seed scale 100 (coverage_r1.corpora, normal mode).
 """
@@ -95,6 +97,29 @@ def gap_diff(ref_text, cand_text, limit=30):
     return out[:limit]
 
 
+ATTEMPT_ANCHOR = "local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)\n"
+
+
+def counted(build, tag):
+    """decompile(bc, *opts) -> (ok, text, attempts); attempts is None when the build has no decompileOnce anchor."""
+    text = Path(build).read_text()
+    if text.count(ATTEMPT_ANCHOR) != 1:
+        dec = H.Decompiler(build)
+        return lambda bc, *opts: (*dec.decompile(bc, *opts)[:2], None)
+    path = Path(".scratch") / f"class2_attempts_{tag}.luau"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text.replace(ATTEMPT_ANCHOR, ATTEMPT_ANCHOR
+                                 + "\tDecompiler.probeAttempts = (Decompiler.probeAttempts or 0) + 1\n", 1))
+    dec = H.Decompiler(str(path))
+    reset, count = dec.L.load_chunk("DEC.probeAttempts = 0"), dec.L.load_chunk("return DEC.probeAttempts")
+
+    def decompile(bc, *opts):
+        reset()
+        ok, out, _ = dec.decompile(bc, *opts)
+        return ok, out, int(count()[0])
+    return decompile
+
+
 def load_rows(path):
     """{(corpus, name, config): (functions REF, functions MAIN, calls REF, calls MAIN)}; `=` means REF == MAIN."""
     rows = {}
@@ -118,20 +143,33 @@ def cmd_measure(argv):
     a = ap.parse_args(argv)
     k, n = map(int, a.shard.split("/"))
     listed = {key for path in a.rows for key in load_rows(path)}
-    ref, main, cand = H.Decompiler(a.ref), H.Decompiler(a.main), H.Decompiler(a.cand)
-    rows, new_rows, seen, top = [], [], [], []
+    ref = H.Decompiler(a.ref)
+    main, cand = counted(a.main, "main"), counted(a.cand, "candidate")
+    rows, new_rows, seen, top, retries = [], [], [], [], []
+    attempts = collections.Counter()
     stats = collections.Counter()
     t0 = time.time()
     for index, (corpus, name, src, modes, opts) in enumerate(corpora(100)):
         if index % n != k or "normal" not in modes:
             continue
-        for g in (0, 1, 2):
-            config = f"O2g{g}"
-            bc = H.compile_src(src, 2, g)
+        for O, g in H.CONFIGS:
+            config = f"O{O}g{g}"
+            bc = H.compile_src(src, O, g)
             if bc[:1] == b"\x00":
                 continue
+            okc, tc, nc = cand(bc, *opts)
+            okm, tm, nm = main(bc, *opts)
+            attempts[f"{config} program-configs"] += 1
+            for who, count in (("candidate", nc), ("main", nm)):
+                if count is None:
+                    attempts[f"{config} {who} unknown"] += 1
+                elif count > 1:
+                    attempts[f"{config} {who} retried"] += 1
+            if (nc or 1) > 1 or (nm or 1) > 1:
+                retries.append([corpus, name, config, nm, nc])
+            if O != 2:
+                continue
             okr, tr, _ = ref.decompile(bc, *opts)
-            okc, tc, _ = cand.decompile(bc, *opts)
             if (corpus, name, config) not in listed:
                 stats["other O2 program-configs"] += 1
                 if okr and okc:
@@ -140,15 +178,14 @@ def cmd_measure(argv):
                         new_rows.append([corpus, name, config, [mr[m] for m in METRICS], [mc[m] for m in METRICS]])
                 continue
             seen.append([corpus, name, config])
-            okm, tm, _ = main.decompile(bc, *opts)
             if not (okr and okm and okc):
                 rows.append([corpus, name, config, None, None, None, "other",
-                             f"decompile error (ref {okr}, main {okm}, candidate {okc})", 0, []])
+                             f"decompile error (ref {okr}, main {okm}, candidate {okc})", 0, [], nm, nc])
                 continue
             mr, mm, mc = measure(src, tr), measure(src, tm), measure(src, tc)
             cls, why, missing, lost = classify(src, tr, tc, mr, mc)
             rows.append([corpus, name, config, [mr[m] for m in METRICS], [mm[m] for m in METRICS],
-                         [mc[m] for m in METRICS], cls, why, missing, lost])
+                         [mc[m] for m in METRICS], cls, why, missing, lost, nm, nc])
             if cls == "real gap":
                 item = (missing, len(rows), corpus, name, config, src, tr, tc, lost)
                 (heapq.heappush if len(top) < TOP else heapq.heappushpop)(top, item)
@@ -165,7 +202,8 @@ def cmd_measure(argv):
             for suffix, text in (("src", src), ("v16j", tr), ("candidate", tc)):
                 (texts / f"{stem}.{suffix}.luau").write_text(text)
     Path(a.out).write_text(json.dumps({"shard": a.shard, "stats": dict(stats), "rows": rows, "new_rows": new_rows,
-                                       "seen": seen, "details": details}))
+                                       "seen": seen, "details": details, "attempts": dict(attempts),
+                                       "retries": retries}))
     print(f"# shard {a.shard}: {len(seen)} listed rows, {len(new_rows)} new rows, {time.time() - t0:.0f}s", flush=True)
 
 
@@ -179,6 +217,7 @@ def cmd_report(argv):
     a = ap.parse_args(argv)
     listed = load_rows(a.rows)
     stats, rows, new_rows, seen, details = collections.Counter(), [], [], set(), {}
+    attempts, retries = collections.Counter(), []
     for path in a.shards:
         d = json.loads(Path(path).read_text())
         stats.update(d["stats"])
@@ -186,6 +225,8 @@ def cmd_report(argv):
         new_rows += d["new_rows"]
         seen |= {tuple(x) for x in d["seen"]}
         details.update({tuple(x[:3]): x[3] for x in d["details"]})
+        attempts.update(d.get("attempts", {}))
+        retries += d.get("retries", [])
     # Rows of the other lists count as other O2 program-configs of this one.
     for r in rows:
         if tuple(r[:3]) not in listed:
@@ -211,10 +252,11 @@ def cmd_report(argv):
                 drift.append((*r[:3], METRICS[i], want, [r[3][i], r[4][i]]))
 
     tsv = ["corpus\tname\tconfig\tfunctions_v16j\tfunctions_main\tfunctions_candidate\tcalls_v16j\tcalls_main"
-           "\tcalls_candidate\tclass\treason\tmissing_calls\tnames_with_fewer_calls"]
+           "\tcalls_candidate\tclass\treason\tmissing_calls\tnames_with_fewer_calls\tattempts_main\tattempts_candidate"]
     for r in rows:
         vals = [""] * 6 if r[3] is None else [r[j][i] for i in range(2) for j in (3, 4, 5)]
-        tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9])])))
+        tsv.append("\t".join(map(str, [*r[:3], *vals, r[6], r[7], r[8], ",".join(r[9]),
+                                       *("" if x is None else x for x in r[10:12])])))
     Path(a.tsv).write_text("\n".join(tsv) + "\n")
 
     classes = ("recovered", "real gap", "other")
@@ -237,6 +279,22 @@ def cmd_report(argv):
     for c in classes:
         for why, count in collections.Counter(r[7] for r in by[c]).most_common():
             out.append(f"| {c} | {why or '-'} | {count} | {progs([r for r in by[c] if r[7] == why])} |")
+    one = [r for r in by["recovered"] if r[11] == 1]
+    out.append(f"\nRecovered with one attempt (no discarded retry): {len(one)} rows, {progs(one)} programs.")
+    configs = sorted({k.split()[0] for k in attempts})
+    out += ["", "## Attempts (decompileOnce calls per decompile, every input, all nine configs)", "",
+            "| Config | Program-configs | Main retried (>1) | Candidate retried (>1) |", "|---|---|---|---|"]
+    for cfg in configs:
+        unknown = attempts[f"{cfg} candidate unknown"]
+        out.append(f"| {cfg} | {attempts[f'{cfg} program-configs']} | {attempts[f'{cfg} main retried']} | "
+                   f"{attempts[f'{cfg} candidate retried']}{f' ({unknown} unknown)' if unknown else ''} |")
+    tot = lambda who: sum(attempts[f"{c} {who} retried"] for c in configs)
+    out.append(f"| all | {sum(attempts[f'{c} program-configs'] for c in configs)} | {tot('main')} | "
+               f"{tot('candidate')} |")
+    worst = sorted(retries, key=lambda x: (-(x[4] or 0), x[:3]))
+    out += ["", f"Candidate retried in {sum(1 for x in retries if (x[4] or 1) > 1)} program-configs "
+            f"({len({tuple(x[:2]) for x in retries if (x[4] or 1) > 1})} programs). First 40 (main → candidate attempts):", ""]
+    out += [f"- {c} {nm} {cfg}: {m} → {n}" for c, nm, cfg, m, n in worst if (n or 1) > 1][:40]
     out.append(f"\nNew rows (outside the list, candidate below v16j on either metric): {len(new_rows)} program-configs, "
                f"{progs(new_rows)} programs, of {stats['other O2 program-configs']} other O2 program-configs.")
     for title, col in (("config", 2), ("corpus", 0)):
