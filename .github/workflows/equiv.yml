@@ -295,9 +295,8 @@ jobs:
           K: ${{ matrix.shard }}
         run: |
           cd tests
-          python -u class2_remeasure.py measure ../builds/LuauDecompiler_v16j_verified.luau \
-            ../builds/LuauDecompiler_v17_wip.luau ../candidate.luau --rows class2_O2_rows.tsv class2_O2_rows_ddd5deb.tsv --shard "$K/4" \
-            --out "../class2-$K.json" --texts "../class2-$K-texts" | tee "../class2-$K.log"
+          python -u class2_gaps.py measure ../candidate.luau --rows class2_gap_rows.tsv --shard "$K/4" \
+            --out "../class2-$K.json" | tee "../class2-$K.log"
       - uses: actions/upload-artifact@v4
         if: always() && steps.paths.outcome == 'success'
         with:
@@ -333,14 +332,10 @@ jobs:
           STATUS: ${{ needs.class2.result }}
         run: |
           cd tests
-          for list in class2_O2_rows class2_O2_rows_ddd5deb; do
-            tag=${list#class2_O2_rows}
-            python class2_remeasure.py report ../shards/class2-*/class2-?.json --rows "$list.tsv" \
-              --out "../class2-report$tag.md" --tsv "../class2-rows$tag.tsv"
-          done
+          python class2_gaps.py report ../shards/class2-*/class2-?.json --out ../class2-report.md \
+            --tsv ../class2-rows.tsv
           cd ..
-          { cat shards/class2-0/candidate.txt; echo; head -24 class2-report.md; echo; echo "## ddd5deb list"; echo
-            head -24 class2-report_ddd5deb.md | tail -n +2; } >> "$GITHUB_STEP_SUMMARY"
+          { cat shards/class2-0/candidate.txt; echo; head -60 class2-report.md; } >> "$GITHUB_STEP_SUMMARY"
           [[ "$STATUS" == success ]]
       - uses: actions/upload-artifact@v4
         if: always()
