@@ -11,6 +11,7 @@ def compare(build):
     cases = (load_cases("tests/regress.d/0021-power-saved-reads.luau")
              + load_cases("tests/regress.d/0152-cr-cross-level-power.luau"))
     assert cases
+    cases.extend(load_cases("tests/regress.d/0008-cross-level-table-sizing.luau"))
     tables = load_cases("tests/regress.d/0034-dg-unsized-tables.luau")
     cases.extend(case for case in tables if case[0].startswith(("DG_CG1C_MV_", "DG_R19_")))
     cases.extend(load_cases("tests/regress.d/0068-cross-level-constructor.luau"))
