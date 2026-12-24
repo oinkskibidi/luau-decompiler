@@ -68,3 +68,24 @@ local function run(...)
 end
 print(run(3, false))
 print(run(5, true))
+
+--== BQ239_NUMERIC_SITE
+-- The length instruction has already delivered a number before the site.
+-- The other call uses an arbitrary argument and must remain expanded.
+local function observe(x) print("one", debug.info(1, "a")) return x end
+local function run(...)
+	local function adjust(x)
+		local n = x * 3
+		return n - 1
+	end
+	local s, other = ...
+	local x = #s
+	local a = adjust(x)
+	local b = adjust(other)
+	return a, b, observe(a)
+end
+local obj = setmetatable({}, {__mul = function()
+	print("mul", debug.info(2, "a"))
+	return 9
+end})
+print(run("abc", obj))

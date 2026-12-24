@@ -19403,14 +19403,16 @@ local function analyzeProto(chunk, p)
 			t = os.clock()
 		end
 	end
-	linkMultret(p)
 	if p.bqPrepared then
 		p.bqPrepared = nil
-	elseif p.deinlineOn then
-		chunk.bqRecheck = true
-		chunk.inlineCallers[p.id] = nil -- v16k deinline2 BQ4.1: coverage belongs to the final per-proto analysis.
-		if deinline(chunk, p) then
-			linkMultret(p)
+	else
+		linkMultret(p)
+		if p.deinlineOn then
+			chunk.bqRecheck = true
+			chunk.inlineCallers[p.id] = nil -- v16k deinline2 BQ4.1: coverage belongs to the final per-proto analysis.
+			if deinline(chunk, p) then
+				linkMultret(p)
+			end
 		end
 	end
 	local leaders0 = computeLeaders(p)
@@ -20341,7 +20343,7 @@ local function bqSimpleLeaf(chunk, f)
 		return f.bqSimple
 	end
 	f.bqSimple = false
-	if f.nups ~= 0 or f.sizecode > 16 or next(f.p) or f.keepCallFrame or f.isvararg then
+	if not f.lines or f.nups ~= 0 or f.sizecode > 16 or next(f.p) or f.keepCallFrame or f.isvararg then
 		return false
 	end
 	for pc, i in f.origCode do
@@ -20372,7 +20374,10 @@ local function bqNumericOps(p)
 		local key = if op == OP.LOADK then i.d elseif op == OP.LOADKX then i.aux
 			elseif op == OP.SUBRK or op == OP.DIVRK then i.b elseif op >= OP.ADDK and op <= OP.DIVK then i.c else nil
 		local numeric = key and p.k[key] and p.k[key].type == "number"
-		if BQ_NUMERIC[op] then
+		if op == OP.JUMPIFEQ or op == OP.JUMPIFNOTEQ then
+			-- Equality with even one numeric operand cannot call __eq.
+			safe[i.pc] = known[i.a] or known[i.aux]
+		elseif BQ_NUMERIC[op] then
 			numeric = key == nil or numeric
 			local reads = readsWrites(i)
 			for _, r in reads do
@@ -20446,6 +20451,7 @@ local function bqPrepareProto(chunk, p)
 	local locals = p.locvars
 	if deinline(chunk, p) then
 		p.locvarsBefore = { list = locals }
+		linkMultret(p)
 	end
 	p.bqPrepared = true
 end
@@ -20610,6 +20616,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return true
 		end
 		chunk.inlineCoverageComplete = function()
+			chunk.inlineGap, chunk.bqPassiveGap = nil, nil
 			for id = 0, #chunk.protos do
 				local p = chunk.protos[id]
 				if p.failed or not sourceEnd(p) then
@@ -20652,7 +20659,8 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 						-- Creating a closure is not executing its body. Ancestors are not available for inlining.
 						if not owner.isvararg and not ancestors[owner] and owner ~= created and tails[pc] ~= owner
 							and not bqBoundaryExempt(chunk, p, pc, i, line, owner, sourceEnd) then
-							if not bqSimpleLeaf(chunk, owner) or not (BQ_PASSIVE[i.op] or i.op == OP.SETLIST) then
+							if not bqSimpleLeaf(chunk, owner) or not (BQ_PASSIVE[i.op] or i.op == OP.SETLIST
+								or (BQ_NUMERIC[i.op] and bqNumericOps(p)[pc])) then
 								chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
 								return false
 							end
