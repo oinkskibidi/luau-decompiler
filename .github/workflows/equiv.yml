@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       class2:
-        description: Re-measure the class-2 O2 rows (tests/class2_O2_rows.tsv) on the candidate bundle at new, a branch name or full commit SHA of oinkskibidi/luau-decompiler (ref, tests and fuzz are not used)
+        description: Re-measure the class-2 O2 rows (tests/class2_O2_rows*.tsv) on the candidate bundle at new, a branch name or full commit SHA of oinkskibidi/luau-decompiler (ref, tests and fuzz are not used)
         type: boolean
         default: false
       ref:
@@ -296,7 +296,7 @@ jobs:
         run: |
           cd tests
           python -u class2_remeasure.py measure ../builds/LuauDecompiler_v16j_verified.luau \
-            ../builds/LuauDecompiler_v17_wip.luau ../candidate.luau --rows class2_O2_rows.tsv --shard "$K/4" \
+            ../builds/LuauDecompiler_v17_wip.luau ../candidate.luau --rows class2_O2_rows.tsv class2_O2_rows_ddd5deb.tsv --shard "$K/4" \
             --out "../class2-$K.json" --texts "../class2-$K-texts" | tee "../class2-$K.log"
       - uses: actions/upload-artifact@v4
         if: always() && steps.paths.outcome == 'success'
@@ -333,18 +333,22 @@ jobs:
           STATUS: ${{ needs.class2.result }}
         run: |
           cd tests
-          python class2_remeasure.py report ../shards/class2-*/class2-?.json --rows class2_O2_rows.tsv \
-            --out ../class2-report.md --tsv ../class2-rows.tsv
+          for list in class2_O2_rows class2_O2_rows_ddd5deb; do
+            tag=${list#class2_O2_rows}
+            python class2_remeasure.py report ../shards/class2-*/class2-?.json --rows "$list.tsv" \
+              --out "../class2-report$tag.md" --tsv "../class2-rows$tag.tsv"
+          done
           cd ..
-          { cat shards/class2-0/candidate.txt; echo; head -60 class2-report.md; } >> "$GITHUB_STEP_SUMMARY"
+          { cat shards/class2-0/candidate.txt; echo; head -24 class2-report.md; echo; echo "## ddd5deb list"; echo
+            head -24 class2-report_ddd5deb.md | tail -n +2; } >> "$GITHUB_STEP_SUMMARY"
           [[ "$STATUS" == success ]]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: class2-report
           path: |
-            class2-report.md
-            class2-rows.tsv
+            class2-report*.md
+            class2-rows*.tsv
           if-no-files-found: error
           retention-days: 30
 

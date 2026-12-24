@@ -1,11 +1,12 @@
 """class2_remeasure.py -- re-measure the class-2 O2 rows (de-inlining that v17 loses against v16j) on a candidate.
 
-  class2_remeasure.py measure REF MAIN CAND --rows class2_O2_rows.tsv --shard K/N --out F.json [--texts DIR]
-  class2_remeasure.py report F.json... --rows class2_O2_rows.tsv --out R.md --tsv R.tsv
+  class2_remeasure.py measure REF MAIN CAND --rows LIST.tsv [LIST.tsv ...] --shard K/N --out F.json [--texts DIR]
+  class2_remeasure.py report F.json... --rows LIST.tsv --out R.md --tsv R.tsv
 
 REF is v16j_verified, MAIN is main's v17_wip and CAND is the candidate bundle. The row list holds every O2
 program-config where MAIN's local_functions or local_function_calls (readability_r1.measure) is below REF's, with
-the values of both. Each listed row is decompiled with all three builds and classified:
+the values of both (`=` or empty where they agree). measure decompiles the rows of every given list once; report
+classifies the rows of one list. Each listed row is decompiled with all three builds and classified:
   recovered  CAND's local_functions and local_function_calls are both at least REF's (readability_r1.measure)
   real gap   CAND prints fewer plain calls to local functions than REF, counting every definition form (`local
              function f`, `local f = function`, `f = function`) and capping REF at the calls the source makes
@@ -13,7 +14,8 @@ the values of both. Each listed row is decompiled with all three builds and clas
              function` form, REF prints a definition that no call uses, REF restores more calls than the source
              makes, names or call shapes differ, or a decompile error
 The same pass decompiles every other O2 program-config with REF and CAND and reports those where CAND falls below
-REF on either metric (new rows). The report also checks that REF and MAIN still give the listed values.
+REF on either metric (new rows). The report also checks that REF and MAIN still give the listed values, and splits
+real gaps into "g0 only" (no real gap at O2g1 or O2g2 for the same input, where debug names are available) and the rest.
 Inputs and options are those of readability_r1.py compare at seed scale 100 (coverage_r1.corpora, normal mode).
 """
 import sys, re, json, collections, difflib, heapq, time
@@ -98,7 +100,7 @@ def load_rows(path):
     rows = {}
     for line in Path(path).read_text().splitlines()[1:]:
         corpus, name, config, *vals = line.split("\t")
-        rows[(corpus, name, config)] = tuple(vals)
+        rows[(corpus, name, config)] = tuple(v or "=" for v in vals)
     return rows
 
 
@@ -109,13 +111,13 @@ def cmd_measure(argv):
     ap.add_argument("ref")
     ap.add_argument("main")
     ap.add_argument("cand")
-    ap.add_argument("--rows", required=True)
+    ap.add_argument("--rows", required=True, nargs="+")
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--out", required=True)
     ap.add_argument("--texts", default=None, help="directory for the source and texts of this shard's top real gaps")
     a = ap.parse_args(argv)
     k, n = map(int, a.shard.split("/"))
-    listed = load_rows(a.rows)
+    listed = {key for path in a.rows for key in load_rows(path)}
     ref, main, cand = H.Decompiler(a.ref), H.Decompiler(a.main), H.Decompiler(a.cand)
     rows, new_rows, seen, top = [], [], [], []
     stats = collections.Counter()
@@ -184,7 +186,17 @@ def cmd_report(argv):
         new_rows += d["new_rows"]
         seen |= {tuple(x) for x in d["seen"]}
         details.update({tuple(x[:3]): x[3] for x in d["details"]})
-    rows.sort(key=lambda r: tuple(r[:3]))
+    # Rows of the other lists count as other O2 program-configs of this one.
+    for r in rows:
+        if tuple(r[:3]) not in listed:
+            stats["other O2 program-configs"] += 1
+            if r[3] is not None and any(r[5][i] < r[3][i] for i in range(2)):
+                new_rows.append([*r[:3], r[3], r[5]])
+    rows = sorted((r for r in rows if tuple(r[:3]) in listed), key=lambda r: tuple(r[:3]))
+    gap_elsewhere = {tuple(r[:2]) for r in rows if r[6] == "real gap" and r[2] != "O2g0"}
+    for r in rows:
+        if r[6] == "real gap" and r[2] == "O2g0" and tuple(r[:2]) not in gap_elsewhere:
+            r[7] = "fewer restored calls, g0 only"
     unmeasured = sorted(set(listed) - seen)
     progs = lambda items: len({tuple(r[:2]) for r in items})
 
@@ -213,9 +225,14 @@ def cmd_report(argv):
            f"Not measured: {len(unmeasured)}.",
            f"REF and MAIN reproduce the listed values in {total - len({d[:3] for d in drift})} of {total} rows "
            f"({len(drift)} metric mismatches).", "",
-           "| Class | Rows | Share of rows | Programs |", "|---|---|---|---|"]
+           "| Class | Rows | % of listed rows | Programs |", "|---|---|---|---|"]
     for c in classes:
-        out.append(f"| {c} | {len(by[c])} | {100 * len(by[c]) / max(total, 1):.1f}% | {progs(by[c])} |")
+        out.append(f"| {c} | {len(by[c])} | {100 * len(by[c]) / max(len(listed), 1):.1f}% | {progs(by[c])} |")
+    g0 = [r for r in by["real gap"] if r[7].endswith("g0 only")]
+    g0_ids = {id(r) for r in g0}
+    out.append(f"\nReal gaps without the g0-only rows: {len(by['real gap']) - len(g0)} rows "
+               f"({100 * (len(by['real gap']) - len(g0)) / max(len(listed), 1):.1f}% of listed rows), "
+               f"{progs([r for r in by['real gap'] if id(r) not in g0_ids])} programs.")
     out += ["", "| Class | Reason | Rows | Programs |", "|---|---|---|---|"]
     for c in classes:
         for why, count in collections.Counter(r[7] for r in by[c]).most_common():

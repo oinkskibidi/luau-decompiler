@@ -408,14 +408,17 @@ ci_dispatch.sh equiv.yml BRANCH -f readability=true -f ref=builds/LuauDecompiler
 `local_functions` or `local_function_calls` is below v16j_verified's (class 2,
 lost de-inlining). The list comes from readability run 51664479610 on main
 4c0350c: 4,190 rows, 1,542 programs. `=` marks a metric where both builds
-agreed. `tests/class2_remeasure.py` decompiles each listed row with
+agreed. `tests/class2_O2_rows_ddd5deb.tsv` is the original list from readability
+run 51499210058 on main ddd5deb (4,099 rows, 1,510 programs; empty where the builds agreed). The mode
+measures both lists in one pass and writes a report for each. `tests/class2_remeasure.py` decompiles each listed row with
 v16j_verified, the workflow ref's v17_wip and a candidate bundle, and
 classifies the row:
 
 - **recovered**: the candidate's local functions and calls are both at least v16j's;
 - **real gap**: the candidate prints fewer plain calls to local functions than
   v16j, counting every definition form and capping v16j's calls at the
-  source's;
+  source's. A real gap at O2g0 with no real gap at O2g1 or O2g2 for the same input
+  is listed separately as "g0 only".
 - **other**: no call is missing; the function is printed as `local f = function`,
   or v16j prints a definition no call uses, or names differ.
 
@@ -424,8 +427,9 @@ v16j (new rows). It also checks that v16j and main still give the listed
 values. `new` is the candidate's branch name or full commit SHA on
 oinkskibidi/luau-decompiler. Its `builds/LuauDecompiler_v17_wip.luau` is
 measured, and the summary records whether that bundle equals a rebuild of its
-`src/`. `class2-report` holds the class tables per config and corpus, the top
-20 real gaps as diffs, and a per-row TSV. Each shard's artifact keeps the
+`src/`. `class2-report` holds, per list, the class tables per config and
+corpus, the top 20 real gaps as diffs, and a per-row TSV
+(`class2-report.md`, `class2-report_ddd5deb.md`). Each shard's artifact keeps the
 source and both texts of its top real gaps.
 
 ```sh
