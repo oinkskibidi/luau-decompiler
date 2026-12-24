@@ -428,8 +428,9 @@ local function same(v, ...)
 	return weight(v) == weight(2)
 end
 local function flip(v)
-	local result = not v
-	return result
+	local opposite = not v
+	local truth = not opposite
+	return not truth
 end
 local function pair(v, ...)
 	local a = flip(v)
@@ -498,7 +499,8 @@ local function pack(...)
 end
 local function flip(v)
 	local a = not v
-	return a
+	local b = not a
+	return not b
 end
 local function run(x, y, ...)
 	local a = flip(x)
@@ -544,8 +546,9 @@ local function make(x, ...)
 	end
 end
 local function flip(x)
-	local result = not x
-	return result
+	local opposite = not x
+	local truth = not opposite
+	return not truth
 end
 local function plain(x, ...)
 	local a = flip(x)
@@ -559,8 +562,9 @@ return gap, flip
 --== DH_BQ239_A08_TWO_UNITS
 -- A folded function expression cannot own either of the two disjoint boolean units.
 local function flip(x)
-	local result = not x
-	return result
+	local opposite = not x
+	local truth = not opposite
+	return not truth
 end
 local function bool(x)
 	local opposite = not x
