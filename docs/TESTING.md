@@ -409,7 +409,7 @@ ci_dispatch.sh equiv.yml BRANCH -f readability=true -f ref=builds/LuauDecompiler
 lost de-inlining). The list comes from readability run 51664479610 on main
 4c0350c: 4,190 rows, 1,542 programs. `=` marks a metric where both builds
 agreed. `tests/class2_O2_rows_ddd5deb.tsv` is the original list from readability
-run 51499210058 on main ddd5deb (4,099 rows, 1,510 programs; empty where the builds agreed). The mode
+run 51499210058 on main ddd5deb (4,099 rows, 1,510 programs). The mode
 measures both lists in one pass and writes a report for each. `tests/class2_remeasure.py` decompiles each listed row with
 v16j_verified, the workflow ref's v17_wip and a candidate bundle, and
 classifies the row:
