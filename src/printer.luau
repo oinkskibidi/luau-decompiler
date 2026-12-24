@@ -3859,6 +3859,26 @@ function Printer:joinResultMoves(fctx, stmts, n)
 	return { t = "assign", targets = targets, values = s.values, pc = s.pc, movePcs = pcs }
 end
 
+-- Only drop a plain `x = x` when it came from a same-register value (never an explicit
+-- nonConstDefs binding, and never when fixfAssign needs the write to keep a local non-constant).
+function Printer:isRedundantSelfAssign(s, fctx, r, v, var)
+	if v.t ~= "reg" or v.r ~= r or fctx.dispatch then
+		return false
+	end
+	local nc = fctx.p.nonConstDefs
+	if nc and s.pc and nc[s.pc] then
+		return false
+	end
+	if var.fixfFolds then
+		return false
+	end
+	-- Keep assignments that could carry a constant-expression annotation or a different lookup target.
+	if v.cqConst or fctx:lookup(r) ~= var then
+		return false
+	end
+	return true
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -3960,6 +3980,9 @@ function Printer:assign(s, fctx, out)
 			return
 		end
 		if var then
+			if self:isRedundantSelfAssign(s, fctx, r, v, var) then
+				return
+			end
 			var.lastUse = fctx.seq -- v13b: the existing variable's name is printed below
 			fctx:noteRef(var.name) -- v16k fix_scopes D1
 			if var.web and fctx.p.webOf and s.pc then
