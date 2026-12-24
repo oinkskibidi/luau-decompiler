@@ -4835,3 +4835,13 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== RD_survey_SV19_if_expression_keeps_condition
+-- survey IFEXPR_swapped: `if id ~= nil then A else B` prints as `if id == nil then B else A`
+-- At O1/O2 Luau compiles the returning if-expression into statement `if id ~= nil then return ... end return "T"`.
+--@ configs: O0g2
+--@ present: if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
+local function tag(id)
+	return if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
+end
+print(tag(5), tag(nil))

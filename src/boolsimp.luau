@@ -192,11 +192,12 @@ do
 		local a = simplify(e.a, condCtx)
 		local b = simplify(e.b, condCtx)
 		-- v16k fix_k (BI): the swapped condition keeps the position of a consumed `not` / `~=` value (an __eq comparison
-		-- runs code itself)
+		-- runs code itself). Keep the original `~=` polarity when no rule below consumes the swap (#232).
+		local origC, origA, origB, swappedNeq = c, a, b, false
 		if c.t == "un" and c.op == "not" then
 			c, a, b = carrySeq(c, c.e), b, a
 		elseif c.t == "bin" and c.op == "~=" then
-			c, a, b = carrySeq(c, Bin("==", c.l, c.r)), b, a
+			c, a, b, swappedNeq = carrySeq(c, Bin("==", c.l, c.r)), b, a, true
 		end
 		if a.t == "ife" and eqExpr(a.b, b) then
 			return simplify(IfE(Bin("and", c, a.c), a.a, b), condCtx)
@@ -228,6 +229,9 @@ do
 		-- if c then (x or y) else y  ==>  c and x or y
 		if a.t == "bin" and a.op == "or" and eqExpr(a.r, b) then
 			return Bin("or", Bin("and", c, a.l), b)
+		end
+		if swappedNeq then
+			return IfE(origC, origA, origB)
 		end
 		return IfE(c, a, b)
 	end

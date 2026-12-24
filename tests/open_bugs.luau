@@ -1,4 +1,4 @@
--- 113 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
+-- 112 non-gating cases: 107 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
@@ -10589,15 +10589,6 @@ local function mk()
 	end)
 end
 print(mk())
-
---== RD_survey_SV19_if_expression_keeps_condition
--- survey IFEXPR_swapped: `if id ~= nil then A else B` prints as `if id == nil then B else A`
---@ configs: O0g2 O1g2
---@ present: if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
-local function tag(id)
-	return if id ~= nil then "T<" .. tostring(id) .. ">" else "T"
-end
-print(tag(5), tag(nil))
 
 --== BT_R5_1660
 -- fuzz_r5 seed 1660 (#8); main triage 50682972774, reduction 50682875544.
