@@ -9,12 +9,12 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 112 | 106 imported ledger reproducers, one new multiline BT case and five `fuzz_r5` table cases; not a passing gate |
+| `open_bugs.luau` | 111 | 106 imported ledger reproducers, one new multiline BT case and four `fuzz_r5` table cases; not a passing gate |
 | `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0008-cross-level-table-sizing.luau` | 1 | Gated BT_NEW5 split constructor, plus two new empty-table controls not counted here |
-| `regress.d/0008-r5-table-layout.luau` | 8 | Gated `fuzz_r5` table layout reductions (BT, CG and CJ) |
+| `regress.d/0008-r5-table-layout.luau` | 9 | Gated `fuzz_r5` table layout reductions (BT, CG and CJ) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0014-mixed-endpoint-array-field.luau` | 2 | Gated CG mixed table order and read-before-store reproducers |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
@@ -31,7 +31,9 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 
 All 13 `fuzz_r5` table reductions had same-level mismatches in the R5 ledger
 triage (pre-migration run 50701835922). On `6955605` (run 51576997104), eight
-passed and five still failed. The `s<seed>.luau` provenance entries hash the
+passed and five still failed. Seed 181039 became the ninth gated case after
+sorting its printed entries to exclude unstable `pairs` order (runs 51676232146
+and 51676262517). The `s<seed>.luau` provenance entries hash the
 raw reductions before restoring the guarded `show` function where noted.
 
 Of the original 222 ledger cases, 116 are now gated and 106 remain in `open_bugs.luau`.
