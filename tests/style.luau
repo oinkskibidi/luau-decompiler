@@ -4669,3 +4669,22 @@ for _, p in {{3, 4, 5, 6}, {4, 6, 1, 2}, {4, 5, 7, 9}, {1, 2, 3, 4}, {5, 7, 8, 9
 	log("R", pcall(M.f, p[1], p[2], p[3], p[4]))
 end
 print(table.concat(LOG, "\n"))
+
+--== DF_RDCF2_or_then_and_condition_printed_as_if_expression_condition
+-- fix_close (2026-11-04 05:31), readability, NOT close family, NOT DA (identical on base and DA a3): found through the DA
+-- identity matrix's `chain` context. `if (A or B) and C then .. end` prints as `if if A then C else B and C then` at O0g0-
+-- O1g2 on v16j 9f81ae72, k16 789eb582, k43'' f273b9e4 and DA a3 76fbaa78 (O2 structured as written); same with `not B`;
+-- `A and (B or C)` is printed as written. Behaviour correct. Owner/letter: lead (conditions / Structurer:chain family).
+-- Decision point (instrumented copy, O0g1): Structurer:conditionalBody gets ONE 3-test chain (`condBody b=0 e=11
+-- exits=9,7 nodes=3`), so structuring succeeds; the if-expression comes from building the condition from that chain:
+-- bytecode `JUMPIFEQ x,1 -> 4 (test C)`, `JUMPIFNOT c -> 9 (false)`, then 4: `JUMPIFEQ y,3 -> 9`, 7: then-block. Test C is
+-- shared by the two true paths of `x == 1 or c`; Structurer:chainCond emits `if A then C else B and C` instead of
+-- factoring the shared successor as `(A or B) and C`.
+--@ absent: if if
+local function f(x, y, c)
+	if (x == 1 or c) and y ~= 3 then
+		return 1
+	end
+	return 0
+end
+print(f(1, 2, true), f(2, 2, false), f(2, 3, false), f(1, 3, true))
