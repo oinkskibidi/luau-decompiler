@@ -164,8 +164,8 @@ local function shift(v)
 end
 
 local seen = {}
-local function apply(fn, v)
-	fn(v)
+local function apply(fn, ...) -- vararg: never inlined, so the call below stays a call
+	fn(...)
 	return #seen
 end
 
