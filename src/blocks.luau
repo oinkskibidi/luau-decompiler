@@ -948,12 +948,11 @@ local findOrderViolationsShared local function buildBlocks(chunk, p, knownLeader
 		local insns = b.insns
 		if #blocks == 1 and not from and not strictOrder then
 			L:checkInlineStack(insns)
-		end
-		if #blocks ~= 1 and #insns == 1 and from == nil and not strictOrder and not batch
-			and not barrier and not anyNoInline then
-			local res = liftEmptyReturn(L, insns, term)
-			if res then
-				return res
+			if #insns == 1 and from == nil and L.inlineStack == nil and not batch and not barrier and not anyNoInline then
+				local res = liftEmptyReturn(L, insns, term)
+				if res then
+					return res
+				end
 			end
 		end
 		local all, checked, found, fv, fvo = {}, 0, false, nil, nil
