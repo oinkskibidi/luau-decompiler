@@ -14371,6 +14371,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			self:stmt(st, fctx, lines, false)
 		end
 		self:line(lines, fctx, "return " .. self:exprList({ e.value }, fctx))
+		if self.dgPending then self:dgResolve(lines) end
 		fctx.indent -= 1
 		for n = firstLocal, #fctx.printedLocals do
 			local v = fctx.printedLocals[n]
@@ -15012,6 +15013,7 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	end
 	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	if isRoot then
+		if self.dgPending then self:dgResolve(out) end
 		self:placeWraps(node)
 		-- v16k fix_scopes AO-f: a function printed from its structure (not the state machine) that stays over the limit
 		if node.overLimit and not fctx.dispatch then
@@ -16831,6 +16833,8 @@ function Printer:stmt(s, fctx, out, isLast)
 		local lv = fctx:declare(s.reg, name)
 		-- v16k fix-f v4: always a number at run time (FORNPREP checks), untyped for Luau (Printer:fixfResolve)
 		lv.fixfLoop = true
+		lv.dgIterator = s.start.t == "k" and s.start.v == 1 and s.limit.t == "k"
+			and s.limit.kind == "number" and s.limit.v <= 16 and s.step.t == "k" and s.step.v == 1
 		if fixfUnroll then
 			lv.fixfFolds = { N = fixfUnroll } -- v16k fix-f (review R5 sibling): a number constant per unrolled copy
 			lv.fixfNaN = false -- v16k fix-f v3.4: never a NaN inside the body (a NaN start never enters the loop)
@@ -17306,6 +17310,44 @@ function Printer:joinResultMoves(fctx, stmts, n)
 	return { t = "assign", targets = targets, values = s.values, pc = s.pc, movePcs = pcs }
 end
 
+-- TableShape follows the declared local, even across reassignment and nested
+-- functions. Keep the output index stable until the root inserts its wraps.
+function Printer:dgCandidate(out, var, rhs)
+	self.dgPending = self.dgPending or {}
+	local pending = self.dgPending[out] or {}
+	self.dgPending[out] = pending
+	pending[#out] = var
+	var.dgRhs = rhs
+end
+
+function Printer:dgResolve(out)
+	local pending = self.dgPending[out]
+	if not pending then return end
+	self.dgPending[out] = nil
+	for line, var in pending do
+		if not var.dgStore and not self.dgUncertain then
+			out[line] = string.sub(out[line], 1, -#var.dgRhs - 3) .. var.dgRhs
+		end
+		var.dgRhs = nil
+	end
+end
+
+function Printer:dgTarget(tg, fctx)
+	if tg.t ~= "index" or (tg.obj.t ~= "reg" and tg.obj.t ~= "upval") then return end
+	local var = Printer.fixf.var(tg.obj, fctx)
+	if not var then
+		self.dgUncertain = true
+	elseif var.dgRhs and not var.dgStore then
+		local key = tg.key
+		if key.t == "k" then
+			var.dgStore = (key.kind == "string" and isIdent(key.v)) or (key.kind == "number" and key.v == 1)
+		elseif key.t == "reg" or key.t == "upval" then
+			local iterator = Printer.fixf.var(key, fctx)
+			var.dgStore = not iterator or iterator.dgIterator
+		end
+	end
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -17555,6 +17597,7 @@ function Printer:assign(s, fctx, out)
 		-- Group the RHS rather than rejoining unrelated locals or changing scope.
 		-- functionBody records prediction on the table, including setmetatable's
 		-- first argument. At O0 a shared debug start proves either local order.
+		local dgRhs
 		if not fctx.dispatch and predicted and predicted.ntB == 0 and predicted.ntAux == 0
 			and #predicted.items == 0 and not predicted.dgBare then
 			local p = fctx.p
@@ -17564,6 +17607,7 @@ function Printer:assign(s, fctx, out)
 			-- elsewhere may follow the target level instead (R19).
 			if (not p.locvars and not self.chunk.dgVariableKey) or optimizedInput(self.chunk)
 				or (p.locvars and i and FuncCtx.multiLocalStart(p, r, s.pc + i.size, true)) then
+				dgRhs = str
 				str = "(" .. str .. ")"
 			end
 		end
@@ -17589,6 +17633,7 @@ function Printer:assign(s, fctx, out)
 		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration
 		local nilMark = (v.t == "k" and v.kind == "nil") and "\17" or ""
 		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str .. nilMark)
+		if dgRhs then self:dgCandidate(out, declared, dgRhs) end
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -17624,6 +17669,7 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local path = self:expr(tg, fctx, 0)
+		if self.dgPending then self:dgTarget(tg, fctx) end
 		if not named then
 			self:line(out, fctx, self:closure(values[1], fctx, path .. " = function"))
 			return
@@ -17751,6 +17797,9 @@ function Printer:assign(s, fctx, out)
 			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
 			return
 		end
+	end
+	if self.dgPending then
+		for _, tg in targets do self:dgTarget(tg, fctx) end
 	end
 	self:line(out, fctx, guardLine(table.concat(ts, ", ") .. " = " .. valueStr))
 end end --[[v16k integ: close R2]] end --[[v16k integ (kH): close H7]]
@@ -18744,6 +18793,7 @@ do
 	end
 	-- v16k fix-f: the helpers the printer uses outside this block
 	Printer.fixf = {
+		var = fixfVar,
 		interpParts = interpParts, tree = fixfTree, fold = fixfFold, number = fixfNumber, all = fixfAll,
 		always = FIXF_ALWAYS, param = FIXF_PARAM, nan = fixfNaN, runNaN = fixfRunNaN,
 	}
