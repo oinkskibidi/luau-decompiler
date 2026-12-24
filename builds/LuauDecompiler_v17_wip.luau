@@ -11374,6 +11374,72 @@ end
 -- v16i: an effectful short-circuit block cannot join a condition-only chain. Instead of duplicating its
 -- shared then/else body, evaluate the condition into a fresh boolean and structure its two exits normally
 -- (regress FB001-FB007). Keep stores/calls and both conditions in their original order.
+-- issue 202: is the staged value e always a boolean when the branch `term` reads it? Proven shapes only: boolean
+-- constants, `not`, comparisons (Luau materializes them with LOADB true / false even when __eq / __lt / __le run), and /
+-- or / if-else of proven parts, a register whose every reaching definition is boolean (LOADB, NOT, a boolean LOADK, a
+-- copy of such a register, a collapsed and/or region over proven parts), and `rawequal(a, b)` compiled as a FASTCALL
+-- (the compiler emits it only while the chunk never assigns the global; ENV_DYNAMIC: no getfenv / setfenv).
+-- Anything else (parameters, calls, upvalues, globals, de-inlined copies, by-reference captures) is not proven
+local BOOL_COMPARE = { ["=="] = true, ["~="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
+local MAX_BOOL_DEPTH = 8
+
+local function boolDefs(p, j, r, depth)
+	local defs = j and j.useDefs and j.useDefs[r]
+	if depth > MAX_BOOL_DEPTH or not defs or #defs == 0 or (p.refCaptured and p.refCaptured[r]) then
+		return false
+	end
+	local k = p.k
+	for _, d in defs do
+		local di = d >= 0 and p.code[d]
+		if not di or di.dead or di.a ~= r then
+			return false
+		end
+		local op = di.op
+		if di.pseudo then
+			if di.deinlined or not Structurer.provenBoolean(p, di.tree, nil, depth + 1) then
+				return false
+			end
+		elseif op == OP.LOADK or op == OP.LOADKX then
+			local c = k[op == OP.LOADK and di.d or di.aux]
+			if not (c and c.type == "boolean") then
+				return false
+			end
+		elseif op == OP.MOVE then
+			if not boolDefs(p, di, di.b, depth + 1) then
+				return false
+			end
+		elseif op ~= OP.LOADB and op ~= OP.NOT then
+			return false
+		end
+	end
+	return true
+end
+
+function Structurer.provenBoolean(p, e, term, depth)
+	local t = e and e.t
+	if t == "k" then
+		return e.kind == "boolean"
+	elseif t == "un" then
+		return e.op == "not"
+	elseif t == "bin" then
+		if BOOL_COMPARE[e.op] then
+			return true
+		end
+		return (e.op == "and" or e.op == "or") and Structurer.provenBoolean(p, e.l, term, depth)
+			and Structurer.provenBoolean(p, e.r, term, depth)
+	elseif t == "ife" then
+		return Structurer.provenBoolean(p, e.a, term, depth) and Structurer.provenBoolean(p, e.b, term, depth)
+	elseif t == "reg" then
+		return term ~= nil and (term.op == OP.JUMPIF or term.op == OP.JUMPIFNOT) and term.a == e.r
+			and boolDefs(p, term, e.r, depth)
+	elseif t == "call" then
+		local f = e.fn
+		return e.fastcall ~= nil and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2
+			and f ~= nil and f.t == "global" and f.import == true and f.name == "rawequal"
+	end
+	return false
+end
+
 function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	-- v16j: leave unrelated successful conditions alone on the first recovery attempt (regress RF12).
 	if not self.conditionTemps or (self.stageAt and not self.stageAt[s]) then
@@ -11451,6 +11517,11 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	-- v16j: simplify in value context: constants/comparisons are already booleans, arbitrary values still
 	-- need truth conversion. Never complement ordered comparisons (NaN and metamethods; regress R050-R051).
 	local value = simplify(invert and Un("not", tail.cond) or Un("not", Un("not", tail.cond)), false)
+	-- issue 202: a proven boolean needs no truth conversion
+	if value.t == "un" and value.op == "not" and value.e.t == "un" and value.e.op == "not"
+		and Structurer.provenBoolean(self.p, value.e.e, tail.term, 0) then
+		value = value.e.e
+	end
 	table.insert(thenB, { t = "assign", targets = { Reg(r) }, values = { value }, pc = tail.term.pc })
 	local skipped = other == taken
 	if invert then
