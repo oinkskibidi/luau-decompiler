@@ -5,18 +5,21 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | File under `tests/` | Cases | Use |
 |---|---:|---|
 | `regress.luau` | 1,884 | Ordinary behavior suite with mode and option directives |
-| `style.luau` | 101 | Normal readability and behavior, including the DA ledger case |
+| `style.luau` | 102 | Normal readability and behavior, including the DA and DF ledger cases |
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 118 | Open/signed ledger reproducers; not a passing gate |
+| `open_bugs.luau` | 109 | Open/signed ledger reproducers; not a passing gate |
+| `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
 | `regress.d/0027-ledger-long-loops.luau` | 6 | Gated generic-for jump trampoline reproducers (CZ) |
+| `regress.d/0035-ledger-folded-heads.luau` | 3 | Folded inline heads and caller-owned effects (DH) |
 | `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
+| `regress.d/0039-ledger-debug-names.luau` | 2 | Closure names through inlined helpers (DL) |
 | `regress.d/NNNN-ledger-*.luau` from the 32b99c7 refresh | 38 | BV, CH, CI, CQ, CS, CY, DD, DJ, DO, DP, DT, DW and DY |
 | `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
 | `regress.d/0058-rd11-r9.luau` | 1 | Gated inlined early return (RD11) |
@@ -24,7 +27,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
 
 The counts above track the imported sections. Of the original 222 ledger cases,
-104 are now gated and 118 remain in `open_bugs.luau`. Six
+113 are now gated and 109 remain in `open_bugs.luau`. Six
 cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after [the constructor, loop and vararg triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684183071).
@@ -35,6 +38,9 @@ Six long-loop cases moved after [k64–70 triage](https://github.com/oinksmodels
 CZ04 and CZ05 also pass behavior checks but remain in the ledger because
 [both still use the state machine](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50685992865) in all nine configurations.
 The DA comparison-chain reproducer for #28 moved to `style.luau` to gate its no-state-machine directive.
+DF_RDCF2 moved to `style.luau` because it checks the absence of `if if`, not just behavior.
+Three parameter-limit cases moved after [AO triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50653106723).
+Three DH and two DL cases moved after [k71–75 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690880991).
 One CR case moved with the #152 fix, alongside a new regression case.
 Seven moved after the [wide register-window comparison](https://github.com/oinksmodels/luau-decompiler/actions/runs/50680896945).
 The RD11 inlined early return moved after the [#58 diagnostic](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684798026).
@@ -104,6 +110,8 @@ Both are optional and independently applicable. Modes are whitespace-separated `
 `tests/held_guards.luau` preserves 32 cases from after the k55 snapshot:
 five RV_AOD register-pressure cases (k62), twelve large control-flow cases
 G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
+The two R4A_NEW23 programs also have gated ledger copies under their `DL_` names.
+The other thirteen DL, DLR and DLP fixtures remain deferred.
 [`HELD_GUARDS.tsv`](HELD_GUARDS.tsv) maps each case to its step, merge,
 producer filename and SHA-256 of the entire original producer file.
 

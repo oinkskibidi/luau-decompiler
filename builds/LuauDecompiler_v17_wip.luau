@@ -7125,12 +7125,17 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 		if P.lines and q.lines then
 			lineChecked += 1
 			local line = P.lines[pp]
-			if line == q.lines[qp] then
+			local qline = q.lines[qp]
+			if line == qline then
 				lineSame += 1
 				-- v16k deinline2 R17: an inlined inner callee's lines cannot prove a call of this callee.
 				if line and line > 0 and not P.diAmbiguousLines[line] and DI_CHUNK.inlineOwnLine(P, line) then
 					lineProven = true
 				end
+			-- v16k deinline2 DH: a folded-away callee head cannot be replaced with caller-authored instructions.
+			elseif not (line and qline and line > 0 and qline > 0 and qline < line
+				and DI_CHUNK.inlineOwnLine(P, line) and DI_CHUNK.inlineOwnLine(P, qline)) then
+				return nil
 			end
 		end
 		local pr, pw = rawRW(pi)
@@ -7169,6 +7174,23 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 	end
 	if not lineProven or lineSame * 10 < lineChecked * 6 then
 		return nil
+	end
+	-- v16k deinline2 DH: nested bodies can be supplied by separate calls, even with exact source lines.
+	if literalProtos or P.diOwnTemplate == false then
+		return nil
+	end
+	-- v16k deinline2 DH: inspect only viable matches; original template provenance is immutable within this chunk.
+	if P.diOwnTemplate == nil then
+		for pc, i in PC do
+			if i.op ~= OP.GETUPVAL and i.op ~= OP.SETUPVAL and i.op ~= OP.RETURN then
+				local line = P.lines[pc]
+				if not line or line <= 0 or not DI_CHUNK.inlineOwnLine(P, line) then
+					P.diOwnTemplate = false
+					return nil
+				end
+			end
+		end
+		P.diOwnTemplate = true
 	end
 	-- without line info: a region that is the caller's whole body is a copy of the function, not a call site
 	if not q.lines then
@@ -10239,6 +10261,7 @@ function Structurer:chainCond(ch, target)
 		byStart[n.start] = n
 	end
 	local memo = {}
+	local shared = false -- v16k fix_close (DF d3): a test reached on a second path (memo hit), see below
 	local function sub(pc)
 		local n = byStart[pc]
 		if not n then
@@ -10251,13 +10274,132 @@ function Structurer:chainCond(ch, target)
 			return K(pc == target, "boolean")
 		end
 		if memo[pc] then
+			shared = true
 			return memo[pc]
 		end
 		local tr = IfE(n.cond, sub(jumpTarget(n.term)), sub(n.term.pc + n.term.size))
 		memo[pc] = tr
 		return tr
 	end
-	return simplify(sub(ch.nodes[1].start), true)
+	local tree = sub(ch.nodes[1].start)
+	-- v16k fix_close (DF d3): a chain without a shared test keeps this tree (as before; most chains, speed)
+	if not shared then
+		return simplify(tree, true)
+	end
+	-- v16k fix_close (DF): the chain's tests form a graph: a test that two paths reach (`(c or d) and s`: s follows both
+	-- c and d) is ONE node, but the tree built from it copies that test into both outcomes of c, where simplify cannot
+	-- see it is shared (`if if c then s else d and s then`). So the graph is reduced first, the classic way (compound
+	-- conditions): a test x and a successor y whose ONLY predecessor is x, when y's other successor is x's other one,
+	-- become one test -- x and y / x or y / not x or y / not x and y (x runs first, y on one outcome of x only: the
+	-- same tests in the same order) -- bottom-up until nothing merges. A chain compiled from one and / or / not
+	-- expression reduces to a single test; anything else keeps its remaining shared tests as before. The merged
+	-- condition is an IfE (`x and y` = IfE(x, y, false), ...), so simplify prints it as it prints the tree
+	-- (d3: only chains with a shared test get here; their edges are resolved again, resolveTrivial is a query plus
+	-- idempotent marks)
+	local function dest(pc)
+		if not byStart[pc] then
+			-- v16k fix_gij: a chain reverted to its raw edges (Structurer:conditionalBody) routes through nothing: its
+			-- targets are printed as its branches, so only look (the printed condition stays as it was)
+			pc = self:resolveTrivial(pc, ch.keepFt, ch.raw)
+		end
+		if byStart[pc] then
+			return pc
+		end
+		return pc == target
+	end
+	local g, preds, order, made = {}, {}, {}, {}
+	local function visit(pc)
+		if g[pc] then
+			return
+		end
+		local n = byStart[pc]
+		local x = { c = n.cond, t = dest(jumpTarget(n.term)), f = dest(n.term.pc + n.term.size) }
+		g[pc] = x
+		local d = x.t
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		d = x.f
+		if type(d) == "number" then
+			preds[d] = (preds[d] or 0) + 1
+			visit(d)
+		end
+		-- both outcomes the same test: x still runs (`x or true`), then that test
+		if x.t == x.f and type(x.t) == "number" then
+			x.c, x.f = Bin("or", x.c, K(true, "boolean")), false
+			preds[x.t] -= 1
+		end
+		table.insert(order, pc)
+	end
+	visit(ch.nodes[1].start)
+	for _, pc in order do
+		local x = g[pc]
+		local again = true
+		while again do
+			again = false
+			for k = 1, 2 do -- x.t, then x.f (x changes only on a merge, which leaves this loop)
+				local yp = x.f
+				if k == 1 then
+					yp = x.t
+				end
+				local y = type(yp) == "number" and preds[yp] == 1 and g[yp]
+				if y and y.t ~= y.f then
+					local c
+					-- (the merged condition's IfE nodes are recorded in made: flip below walks only those)
+					if x.t == yp and x.f == y.f then
+						c = IfE(x.c, y.c, K(false, "boolean"))
+					elseif x.f == yp and x.t == y.t then
+						c = IfE(x.c, K(true, "boolean"), y.c)
+					elseif x.t == yp and x.f == y.t then
+						c = IfE(x.c, y.c, K(true, "boolean"))
+					elseif x.f == yp and x.t == y.f then
+						c = IfE(x.c, K(false, "boolean"), y.c)
+					end
+					if c then
+						made[c] = true
+						local other = x.t == yp and x.f or x.t
+						if type(other) == "number" then
+							preds[other] -= 1
+						end
+						x.c, x.t, x.f, g[yp] = c, y.t, y.f, nil
+						again = true
+						break
+					end
+				end
+			end
+		end
+	end
+	-- the negation of a merged condition, pushed through its merge-built IfE nodes to their results (the tests stay):
+	-- a merged test whose true outcome is the other exit (or whose false outcome is the target) is printed in the
+	-- target's orientation, `not a and not c` as written, not `not (a or c)`
+	local function flip(e)
+		if made[e] then
+			local r = IfE(e.c, flip(e.a), flip(e.b))
+			made[r] = true
+			return r
+		elseif e.t == "k" then
+			return K(not e.v, "boolean")
+		end
+		return IfE(e, K(false, "boolean"), K(true, "boolean"))
+	end
+	local function reduced(d)
+		if type(d) ~= "number" then
+			return K(d, "boolean")
+		end
+		local x = g[d]
+		local tr = x.tree -- memoized in the node's own entry
+		if not tr then
+			if made[x.c] and (x.t == false or x.f == true) then
+				tr = IfE(flip(x.c), reduced(x.f), reduced(x.t))
+			else
+				tr = IfE(x.c, reduced(x.t), reduced(x.f))
+			end
+			x.tree = tr
+		end
+		return tr
+	end
+	return simplify(reduced(ch.nodes[1].start), true)
 end
 
 -- registers defined in [s, m) and used outside: must be declared before the construct
@@ -11498,7 +11640,13 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	-- more than MAX_GUARD_RUN nested guards back into guard clauses
 	local contLike = other == ctx.cont or (ctx.cont2 ~= nil and other == ctx.cont2)
 	local contIsEnd = other == e or (other > e and ctx.follows and ctx.follows[other]) or false
+	-- v16k fix_scopes AO-f: no tail guards in a function whose printed form had more than Luau's 200 active locals with
+	-- them (decompileOnce retries it with p.noTailGuards; ACK fix_gij): a guard nests the rest of the loop body, so the
+	-- locals its first statements read (`return a, b`) stay active over the later source block it then holds, and no
+	-- do ... end wrap can end them before that block's locals (rev_fix_scopes HARD_NOCAP_root: 200 -> 201). Without
+	-- the guard the rest stays at the same level: `if cond then continue end`, as beyond MAX_TAIL_GUARDS.
 	local asGuard = contLike and contIsEnd and (ctx.guards or 0) < MAX_TAIL_GUARDS and (ctx.depth or 0) < MAX_GUARD_DEPTH
+		and not self.p.noTailGuards
 	if contLike and not asGuard then
 		table.insert(out, { t = "if", cond = self:chainCond(ch, other), thenB = { { t = "continue" } }, pc = s, s = s, m = ft, hoist = {} })
 		return ft
@@ -12394,6 +12542,25 @@ function FuncCtx:uniqueName(base, numbered)
 	end
 	hints[base] = n
 	return base .. sep .. n
+end
+
+-- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
+function FuncCtx:closureName(base, p, r, bindPc)
+	-- DK2: preserve a repeated definition's exact name only if no live binding is hidden.
+	if base and base ~= "_" and base ~= "self" and p.lines ~= nil and base == p.debugname
+		and self:isTaken(base) and self:canShadow(base, true, r) then
+		return base
+	end
+	local name = self:uniqueName(base or "fn", base == nil)
+	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
+	if name == "self" and bindPc then
+		local n = 2
+		while self:isTaken("self" .. n) do
+			n += 1
+		end
+		name = "self" .. n
+	end
+	return name
 end
 
 function FuncCtx:pushScope(newFunction)
@@ -14549,6 +14716,11 @@ function Printer:block(stmts, fctx, out, noScope, beforePop)
 	self:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	if isRoot then
 		self:placeWraps(node)
+		-- v16k fix_scopes AO-f: a function printed from its structure (not the state machine) that stays over the limit
+		if node.overLimit and not fctx.dispatch then
+			self.overLimit = self.overLimit or {}
+			self.overLimit[fctx.p.id] = true
+		end
 	end
 	if not noScope then
 		fctx:popScope()
@@ -15439,6 +15611,8 @@ function Printer:placeWraps(root)
 		self:planD(root)
 		useD = root.dpeak <= LOCAL_LIMIT
 	end
+	-- v16k fix_scopes AO-f: no plan keeps this tree within the limit (Printer:block reports it to decompileOnce)
+	root.overLimit = root.peak > LOCAL_LIMIT and not (useB or useC or useD)
 	local found = {}
 	local function resolve(node, closedAbove)
 		local opts = if useD then node.optsD elseif useC then node.optsC elseif useB then node.optsB else node.opts
@@ -16900,23 +17074,16 @@ function Printer:assign(s, fctx, out)
 				end
 			end
 			local p = self.chunk.protos[v.proto]
-			local name = fctx:initDebugName(r, s.pc) or sanitize(p.debugname, true)
-			-- DK2: renaming a repeated definition makes namedDef print it anonymously. Reuse its exact name
-			-- only when the declaration cannot hide a binding still needed by the body or later code.
-			if not (name and name ~= "_" and name ~= "self" and p.lines ~= nil and name == p.debugname
-				and fctx:isTaken(name) and fctx:canShadow(name, true, r)) then
-				name = fctx:uniqueName(name or "fn", name == nil)
+			-- v16k fix_p (DL): an inlined parameter's debug local must not rename the original function.
+			local debugName = fctx:initDebugName(r, s.pc)
+			local name = sanitize(p.debugname, true) or debugName
+			-- v16k fix_p (DL R23): keep the old written binding when renaming would enable O2 inlining.
+			-- Compare its final name: uniqueness or the receiver rule can already recover the proto name.
+			local protect = selfRef and debugName ~= nil and debugName ~= name
+			if protect then
+				protect = not self:namedDef(p, fctx:closureName(debugName, p, r, v.bindPc))
 			end
-			-- v16k read1: a closure that de-inlined calls reach by its printed name (v.bindPc, Printer:expr
-			-- "outerlocal") is never named `self`: inside a `:` method the receiver would hide it (review R1). It gets
-			-- the name it had before RD4 (self2), so such methods keep the sugar (methodSelfConflict)
-			if name == "self" and v.bindPc then
-				local n = 2
-				while fctx:isTaken("self" .. n) do
-					n += 1
-				end
-				name = "self" .. n
-			end
+			name = fctx:closureName(name, p, r, v.bindPc)
 			-- v16: `local function f` for every closure stored in a new local (same behaviour as
 			-- `local f = function` unless the body refers to f, and the name is unique so it cannot)
 			if not oldRef then
@@ -16929,7 +17096,12 @@ function Printer:assign(s, fctx, out)
 				-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 				-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
 				if self:namedDef(p, name) then
-					self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					if protect then
+						self:line(out, fctx, "local " .. name)
+						self:line(out, fctx, self:closure(v, fctx, "function " .. name))
+					else
+						self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
+					end
 				elseif selfRef then
 					self:line(out, fctx, "local " .. name)
 					self:line(out, fctx, self:closure(v, fctx, name .. " = function"))
@@ -18747,6 +18919,33 @@ local function joinMultiAssign(list, p)
 end
 local PROFILE = nil
 
+-- v16k fix_gij RD11 FB1: Luau threads the first test of `if A or B then` past B's re-test of the same register:
+-- `J1: JUMPIF r -> T ... J2: JUMPIFNOT r -> E` with J2 ending at T (likewise JUMPIFNOT r -> T over a JUMPIF r). Along
+-- the direct edge r is unchanged, so J1 -> J2 reaches T exactly as J1 -> T does. With statements in B (an O2-inlined
+-- helper) Structurer:chain cannot take B into the condition and J2's exit leaves the region of J1's if: the whole
+-- function fell back to the state machine. The pairs { j1, j2 } of `code` (a pc -> instruction table), or nil.
+function Structurer.threadedTests(code)
+	local endAt = {}
+	for pc, i in code do
+		if i.size then
+			endAt[pc + i.size] = i
+		end
+	end
+	local list = nil
+	for pc, i in code do
+		if (i.op == OP.JUMPIF or i.op == OP.JUMPIFNOT) and not i.dead then
+			local t = pc + 1 + i.d
+			local j2 = t > pc + i.size and endAt[t]
+			if j2 and j2.pc > pc and j2.a == i.a and not j2.dead
+				and ((i.op == OP.JUMPIF and j2.op == OP.JUMPIFNOT) or (i.op == OP.JUMPIFNOT and j2.op == OP.JUMPIF)) then
+				list = list or {}
+				table.insert(list, { j1 = pc, j2 = j2.pc })
+			end
+		end
+	end
+	return list
+end
+
 local function analyzeProto(chunk, p)
 	p.bufferedStores = nil
 	for _, i in p.code do
@@ -18777,6 +18976,16 @@ local function analyzeProto(chunk, p)
 	lap("prep")
 	local leaders = collapseValueRegions(chunk, p, leaders0) or computeLeaders(p)
 	lap("regions")
+	-- v16k fix_gij RD11 FB1: the retry at the end: J1 jumps to its re-test J2 (Structurer.threadedTests), J2 starts a block
+	if p.unthreadOn then
+		for _, pr in Structurer.threadedTests(p.code) or EMPTY_LIST do
+			local i = table.clone(p.code[pr.j1])
+			i.d = pr.j2 - pr.j1 - 1
+			i.jt = nil
+			p.code[pr.j1] = i
+			leaders[pr.j2] = true
+		end
+	end
 	markConstructors(p, leaders)
 	linkMultret(p)
 	computeDefUse(p, leaders, true)
@@ -19075,6 +19284,33 @@ local function analyzeProto(chunk, p)
 		p.nonConstDefs = nil
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
+	end
+	-- v16k fix_gij RD11 FB1: structuring failed: analyze once more from the original code with the threaded test pairs
+	-- un-threaded (above); keep that analysis only if it structures the function, else restore this one exactly (its
+	-- fields; the retry works on fresh code and locvars tables). Not for forced dispatch (its output stays the same).
+	if st.errors > 0 and not p.unthreadOn and not chunk.noUnthread and Structurer.threadedTests(p.origCode) then
+		local saved = table.clone(p)
+		local callers, hasUnusedHome = chunk.inlineCallers[p.id], chunk.hasUnusedHome
+		p.code = {}
+		for pc, i in p.origCode do
+			p.code[pc] = table.clone(i)
+		end
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
+		p.unthreadOn = true
+		local ok = pcall(analyzeProto, chunk, p)
+		if not ok or (p.structErrors or 0) > 0 then
+			chunk.inlineCallers[p.id], chunk.hasUnusedHome = callers, hasUnusedHome
+			for k in p do
+				if saved[k] == nil then
+					p[k] = nil
+				end
+			end
+			for k, v in saved do
+				p[k] = v
+			end
+		end
 	end
 end
 
@@ -19879,8 +20115,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return out
 		end
 	end
+	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
+		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
 		local ok, err = pcall(analyzeProto, chunk, p)
 		if not ok then
 			p.failed = tostring(err)
@@ -20036,6 +20275,48 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	end
 	if printer.retryOuter or printer.retryCtor then
 		return nil
+	end
+	-- v16k fix_scopes AO-f: a function printed over Luau's 200 active locals whose structure holds tail guards
+	-- (Structurer:markGuard) is analysed once more without them (Structurer:conditionalBody); one that still exceeds
+	-- the limit without them gets them back (tailGuardsKept: its text stays exactly the first attempt's). Monotone:
+	-- each function goes unflagged -> flagged -> kept at most once; every other function prints exactly as before
+	local undo = false
+	for id in outerSkip.noTailGuards or EMPTY_LIST do
+		if printer.overLimit and printer.overLimit[id] then
+			outerSkip.noTailGuards[id] = nil
+			outerSkip.tailGuardsKept = outerSkip.tailGuardsKept or {}
+			outerSkip.tailGuardsKept[id] = true
+			undo = true
+		end
+	end
+	if undo then
+		return nil
+	end
+	if printer.overLimit then
+		local function hasGuard(list)
+			for _, st in list do
+				if (st.t == "if" and st.guard) or (st.thenB and hasGuard(st.thenB)) or (st.elseB and hasGuard(st.elseB))
+					or (type(st.body) == "table" and hasGuard(st.body))
+				then
+					return true
+				end
+			end
+			return false
+		end
+		local again = false
+		for id in printer.overLimit do
+			local p = chunk.protos[id]
+			if p and p.ast and not (outerSkip.noTailGuards and outerSkip.noTailGuards[id])
+				and not (outerSkip.tailGuardsKept and outerSkip.tailGuardsKept[id]) and hasGuard(p.ast)
+			then
+				outerSkip.noTailGuards = outerSkip.noTailGuards or {}
+				outerSkip.noTailGuards[id] = true
+				again = true
+			end
+		end
+		if again then
+			return nil
+		end
 	end
 	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
 	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
