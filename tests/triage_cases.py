@@ -35,6 +35,7 @@ def cross_levels(build, cases):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
+    comparisons = 0
     for name, src in cases:
         allowed, opts = H.case_directives(src)
         originals = {cfg: H.run_program(src, *cfg) for cfg in H.CONFIGS}
@@ -53,15 +54,42 @@ def cross_levels(build, cases):
                     if target == o or not valid:
                         continue
                     status, got = cross_check(text, target, g, expected, alternate)
+                    comparisons += 1
                     if status != "pass":
                         reason = "mismatch" if status == "mismatch" else "execution/compile error"
                         print(f"FAIL [{mode}] {name} O{o}g{g}->O{target}g{g} {reason}: "
                               f"{expected[:100]!r} or {alternate[:100]!r}, got {got[:100]!r}")
+    print("Cross-level comparisons", comparisons)
+
+
+def inline_probe(build, cases):
+    from cross_power import attempt_counter
+    counted = attempt_counter(build)
+    for name, src in cases:
+        if not name.startswith(("BQ239_", "BQ192_", "R092_XO0", "R092_BQ_NORMAL")):
+            continue
+        for g in (1, 2):
+            ok, text, errors, attempts = counted(H.compile_src(src, 2, g))
+            assert ok and not errors, (name, g, text)
+            names = re.findall(r"\blocal function (\w+)\(", text)
+            calls = {fn: len(re.findall(rf"\b{fn}\(", text)) - 1 for fn in names}
+            print("ATTEMPTS", name, g, attempts, calls)
+            if name.startswith("BQ239_") and g == 2:
+                print(text)
 
 
 def main(build, path, shard):
     k, n = map(int, shard.split("/"))
     cases = H.load_cases(path)
+    confinement = path.name == "0239-inline-confinement.luau"
+    if confinement:
+        cases += H.load_cases("tests/regress.d/0192-bq41-line-attribution.luau")
+        cases += [case for case in H.load_cases("tests/regress.luau")
+                  if case[0].startswith(("R092_BQ_", "R092_CF", "R093_BQ_", "R092_XO", "R092_TWN",
+                                         "R092_NCOST", "R092_FRM", "R092_R5C_HELD1", "R041_", "R065a_", "R065b_"))]
+        for other in ("0035-inline-extent", "0035-ledger-folded-heads", "0041-nested-closure-copies"):
+            cases += H.load_cases(f"tests/regress.d/{other}.luau")
+        inline_probe(build, cases[k::n])
     if not cases or not 0 <= k < n <= 4:
         raise SystemExit("Expected sectioned tests and a zero-based shard K/N (N <= 4)")
     cross = []
@@ -75,7 +103,7 @@ def main(build, path, shard):
                     continue
                 print(f"CASE {name}")
                 out.write(f"--== {name}\n{src}\n")
-                if name.startswith(("BT_", "CF_", "CG_", "CH_", "CI_", "CJ_", "CO_",
+                if confinement or name.startswith(("BT_", "CF_", "CG_", "CH_", "CI_", "CJ_", "CO_",
                                     "CQ_", "CR_", "CS_", "DG_", "DH_", "DR_", "DT_", "R19_")):
                     cross.append((name, src))
         subprocess.run([sys.executable, "-u", Path(H.__file__), build, suite,

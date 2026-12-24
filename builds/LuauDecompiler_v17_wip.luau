@@ -7751,6 +7751,7 @@ end
 
 local feedsCall
 local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	local allowed = chunk.outerSkip.inlinePlan and chunk.outerSkip.inlinePlan[p.id]
 	-- local functions defined in this function: closure register -> callee
 	local cands = {}
 	for i in eachInsn(p) do
@@ -8250,6 +8251,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 			-- rather than emitting a missing/stale enclosing name (regress RDI11_definition_outside_printed_scope)
 			-- v16k deinline2 BQ: retain the original body when this site's printed call would add a frame.
 			if (chunk.outerSkip.inline[p.id] and chunk.outerSkip.inline[p.id][qs])
+				or (allowed and (not allowed[qs] or allowed[qs].callee ~= c.P.id or not c.R or allowed[qs].binding ~= c.pc))
 				or (c.outer and chunk.outerSkip[p.id] and chunk.outerSkip[p.id][qs]) then
 				continue
 			end
@@ -8343,6 +8345,9 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 				end
 			end
 			local m = matchInlined(c.P, c.P.origCode, c.caps, p, qs, feedsCall, lits, c.R and c.pc or nil)
+			if m and allowed and (allowed[qs].endpc ~= m.E or allowed[qs].target ~= m.T) then
+				continue
+			end
 			if m then
 				-- def-use on the current code (computed once, recomputed after every rewrite)
 				-- def-use of the original code (computed once: replacing a region only removes reads elsewhere)
@@ -8471,6 +8476,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 					end
 					-- v16k deinline2 BQ: print-time checks refuse only sites whose actual binding/body is unsafe.
 					local site = { caller = p.id, pc = qs, endpc = m.E, callee = c.P.id, target = m.T } -- #192 callee/target; v16k deinline2 BQ4.1: original-code coverage.
+					site.binding = c.R and c.pc
 					chunk.inlineUsers[c.P.id] = chunk.inlineUsers[c.P.id] or {}
 					table.insert(chunk.inlineUsers[c.P.id], site)
 					chunk.inlineCallers[p.id] = chunk.inlineCallers[p.id] or {}
@@ -19398,7 +19404,10 @@ local function analyzeProto(chunk, p)
 		end
 	end
 	linkMultret(p)
-	if p.deinlineOn then
+	if p.bqPrepared then
+		p.bqPrepared = nil
+	elseif p.deinlineOn then
+		chunk.bqRecheck = true
 		chunk.inlineCallers[p.id] = nil -- v16k deinline2 BQ4.1: coverage belongs to the final per-proto analysis.
 		if deinline(chunk, p) then
 			linkMultret(p)
@@ -20314,6 +20323,172 @@ local function bqInlineTail(chunk, p, site, sourceEnd, tails)
 	end
 end
 
+-- A folded residual can follow the target endpoint only when it cannot run
+-- user code and its owner cannot hide a nested call. In particular, arithmetic
+-- is permitted in the template, not in an unproved residual.
+local BQ_PASSIVE, BQ_NUMERIC = {}, {}
+for _, n in { "LOADNIL", "LOADN", "LOADB", "LOADK", "LOADKX", "MOVE", "NOT", "AND", "OR", "ANDK", "ORK",
+	"JUMP", "JUMPX", "JUMPIF", "JUMPIFNOT", "JUMPXEQKNIL", "JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "RETURN" } do
+	BQ_PASSIVE[OP[n]] = true
+end
+for _, n in { "MINUS", "ADD", "SUB", "MUL", "DIV", "ADDK", "SUBK", "MULK", "DIVK", "SUBRK", "DIVRK",
+	"JUMPIFEQ", "JUMPIFNOTEQ", "JUMPIFLT", "JUMPIFLE", "JUMPIFNOTLT", "JUMPIFNOTLE" } do
+	BQ_NUMERIC[OP[n]] = true
+end
+
+local function bqSimpleLeaf(chunk, f)
+	if f.bqSimple ~= nil then
+		return f.bqSimple
+	end
+	f.bqSimple = false
+	if f.nups ~= 0 or f.sizecode > 16 or next(f.p) or f.keepCallFrame or f.isvararg then
+		return false
+	end
+	for pc, i in f.origCode do
+		local t = jumpTarget(i)
+		if not f.lines[pc] or i.rawop or (not BQ_PASSIVE[i.op] and not BQ_NUMERIC[i.op]) or (t and t <= pc)
+			or (i.op == OP.RETURN and i.b ~= 2) or not chunk.inlineOwnLine(f, f.lines[pc]) then
+			return false
+		end
+	end
+	f.bqSimple = true
+	return true
+end
+
+-- Prove numeric operands from the original block, never from a debug type.
+-- Discard facts at every join and for registers a closure can write.
+local function bqNumericOps(p)
+	if p.bqNumbers then
+		return p.bqNumbers
+	end
+	local safe, known = {}, {}
+	local view = { code = p.origCode, sizecode = p.sizecode }
+	local leaders, refs = computeLeaders(view), refCapAll(view)
+	for i in eachInsn(view) do
+		if leaders[i.pc] then
+			table.clear(known)
+		end
+		local op = i.op
+		local key = if op == OP.LOADK then i.d elseif op == OP.LOADKX then i.aux
+			elseif op == OP.SUBRK or op == OP.DIVRK then i.b elseif op >= OP.ADDK and op <= OP.DIVK then i.c else nil
+		local numeric = key and p.k[key] and p.k[key].type == "number"
+		if BQ_NUMERIC[op] then
+			numeric = key == nil or numeric
+			local reads = readsWrites(i)
+			for _, r in reads do
+				if not known[r] then
+					numeric = false
+				end
+			end
+			safe[i.pc] = numeric
+		elseif op == OP.MOVE then
+			numeric = known[i.b]
+		elseif op == OP.LOADN or op == OP.LENGTH then
+			numeric = true
+		end
+		if op == OP.CALL or op == OP.GETVARARGS or op == OP.FORGLOOP or op == OP.RETURN or IGNORED[op] then
+			table.clear(known)
+		else
+			for _, r in writesOf(i) do
+				known[r] = numeric and not refs[r] or nil
+			end
+		end
+	end
+	p.bqNumbers = safe
+	return safe
+end
+
+-- In an observable mixture stay at the input endpoint. An exception must be
+-- independently frame-transparent, with no additional captures or enclosing
+-- inlinable caller whose cost could change. The match has already checked
+-- region entry, escapes, register mapping, extent and binding.
+local function bqTransparent(chunk, p, site)
+	if not site.binding or (p ~= chunk.main and not p.isvararg)
+		or not bqSimpleLeaf(chunk, chunk.protos[site.callee]) then
+		return false
+	end
+	for pc = site.pc, site.endpc - 1 do
+		local i = p.origCode[pc]
+		if i and not BQ_PASSIVE[i.op] and not bqNumericOps(p)[pc] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Freeze the positive list as well as the skips: removing a large match
+-- must not expose a new candidate inside the body it used to cover.
+local function bqRefusals(chunk, printing)
+	local skip, plan, dropped = chunk.outerSkip, {}, false
+	for id, sites in chunk.inlineCallers do
+		local p = chunk.protos[id]
+		for _, site in sites do
+			if not (skip.inline[id] and skip.inline[id][site.pc]) and not (skip[id] and skip[id][site.pc])
+				and bqTransparent(chunk, p, site) then
+				plan[id] = plan[id] or {}
+				plan[id][site.pc] = site
+			else
+				skip.inline[id] = skip.inline[id] or {}
+				skip.inline[id][site.pc] = true
+				dropped = true
+			end
+		end
+	end
+	if dropped or printing then
+		skip.inlinePlan = plan
+		skip.noInline = next(plan) == nil
+	end
+	return dropped
+end
+
+local function bqPrepareProto(chunk, p)
+	linkMultret(p)
+	local locals = p.locvars
+	if deinline(chunk, p) then
+		p.locvarsBefore = { list = locals }
+	end
+	p.bqPrepared = true
+end
+
+-- Decide after matching but before lifting. Roll back only callers with
+-- rewrites; the ordinary analysis will replay just the retained local sites.
+local function bqPrepare(chunk)
+	local skip = chunk.outerSkip
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		if p.deinlineOn then
+			local ok, err = pcall(bqPrepareProto, chunk, p)
+			if not ok then
+				p.failed = tostring(err)
+			end
+		end
+	end
+	if not next(chunk.inlineCallers) or skip.inlinePlan or chunk.inlineCoverageComplete() then
+		return
+	end
+	if not chunk.inlineGap then
+		skip.noInline = true
+	elseif not bqRefusals(chunk, false) then
+		return
+	end
+	skip.inlineGap = chunk.inlineGap
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		p.keepClosureDefs = nil
+		p.deinlineOn = not skip.noInline and skip.inlinePlan[id] ~= nil
+		if chunk.inlineCallers[id] then
+			p.bqPrepared, p.insns, p.kvInfo, p.locvarsByReg = nil, nil, nil, nil
+			for pc, i in p.origCode do
+				p.code[pc] = table.clone(i)
+			end
+			if p.locvarsBefore then
+				p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+			end
+		end
+	end
+	chunk.inlineUsers, chunk.inlineCallers, chunk.inlineLiterals = {}, {}, {}
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -20347,7 +20522,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		snapshotCode(p)
 		-- v16k deinline2 BQ: dispatch bodies/capture wrappers cannot preserve an inlined call's stack identity.
 		p.deinlineOn = options.deinline ~= false
-			and not outerSkip.noInline -- v16k deinline2 BQ4.1: a mixed chunk retries with all restorations disabled.
+			and not outerSkip.noInline and (not outerSkip.inlinePlan or outerSkip.inlinePlan[id] ~= nil)
 			and not (options.forceDispatch and options.dispatchFallback ~= false)
 			and p.lines ~= nil -- v16k deinline2 BQ/R13: g0 has no inlining provenance proof.
 		p.ctorSkip = ctorSkip[id]
@@ -20477,7 +20652,20 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 						-- Creating a closure is not executing its body. Ancestors are not available for inlining.
 						if not owner.isvararg and not ancestors[owner] and owner ~= created and tails[pc] ~= owner
 							and not bqBoundaryExempt(chunk, p, pc, i, line, owner, sourceEnd) then
-							chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
+							if not bqSimpleLeaf(chunk, owner) or not (BQ_PASSIVE[i.op] or i.op == OP.SETLIST) then
+								chunk.inlineGap = { caller = id, pc = pc, line = line, owner = owner.id }
+								return false
+							end
+							chunk.bqPassiveGap = true
+						end
+					end
+				end
+			end
+			if chunk.bqPassiveGap then
+				for _, sites in chunk.inlineCallers do
+					for _, site in sites do
+						if not bqSimpleLeaf(chunk, chunk.protos[site.callee]) then
+							chunk.inlineGap = { caller = site.caller, pc = site.pc, owner = site.callee }
 							return false
 						end
 					end
@@ -20824,17 +21012,26 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		end
 	end
 	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
+	if not outerSkip.noInline and options.deinline ~= false and not chunk.csDispatchAll and chunk.main.lines then
+		bqPrepare(chunk)
+	end
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
 		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
 		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
+		if p.failed then
+			chunk.bqRecheck = true
+			continue
+		end
 		local ok, err = pcall(analyzeProto, chunk, p)
 		if not ok then
 			p.failed = tostring(err)
+			chunk.bqRecheck = true
 		end
 	end
-	-- v16k deinline2 BQ4.1: every possible inline region must be restored, including nested callees.
-	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
+	-- A structuring retry can have replaced the initial per-proto matches.
+	if chunk.bqRecheck and next(chunk.inlineCallers) and not outerSkip.inlinePlan and not chunk.inlineCoverageComplete()
+		and (not chunk.inlineGap or bqRefusals(chunk, false)) then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end
@@ -20979,7 +21176,12 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		return nil
 	end
 	if printer.retryOuter then
-		outerSkip.noInline = true -- v16k deinline2 BQ4.1: printed-binding/cost refusals invalidate the entire chunk.
+		if outerSkip.bqPrintedRetry or not next(chunk.inlineCallers) then
+			outerSkip.noInline = true
+		else
+			bqRefusals(chunk, true)
+			outerSkip.bqPrintedRetry = true
+		end
 	end
 	if printer.retryOuter or printer.retryCtor then
 		return nil

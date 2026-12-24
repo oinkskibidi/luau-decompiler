@@ -1053,6 +1053,7 @@ end
 
 local feedsCall
 local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
+	local allowed = chunk.outerSkip.inlinePlan and chunk.outerSkip.inlinePlan[p.id]
 	-- local functions defined in this function: closure register -> callee
 	local cands = {}
 	for i in eachInsn(p) do
@@ -1552,6 +1553,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 			-- rather than emitting a missing/stale enclosing name (regress RDI11_definition_outside_printed_scope)
 			-- v16k deinline2 BQ: retain the original body when this site's printed call would add a frame.
 			if (chunk.outerSkip.inline[p.id] and chunk.outerSkip.inline[p.id][qs])
+				or (allowed and (not allowed[qs] or allowed[qs].callee ~= c.P.id or not c.R or allowed[qs].binding ~= c.pc))
 				or (c.outer and chunk.outerSkip[p.id] and chunk.outerSkip[p.id][qs]) then
 				continue
 			end
@@ -1645,6 +1647,9 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 				end
 			end
 			local m = matchInlined(c.P, c.P.origCode, c.caps, p, qs, feedsCall, lits, c.R and c.pc or nil)
+			if m and allowed and (allowed[qs].endpc ~= m.E or allowed[qs].target ~= m.T) then
+				continue
+			end
 			if m then
 				-- def-use on the current code (computed once, recomputed after every rewrite)
 				-- def-use of the original code (computed once: replacing a region only removes reads elsewhere)
@@ -1773,6 +1778,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 					end
 					-- v16k deinline2 BQ: print-time checks refuse only sites whose actual binding/body is unsafe.
 					local site = { caller = p.id, pc = qs, endpc = m.E, callee = c.P.id, target = m.T } -- #192 callee/target; v16k deinline2 BQ4.1: original-code coverage.
+					site.binding = c.R and c.pc
 					chunk.inlineUsers[c.P.id] = chunk.inlineUsers[c.P.id] or {}
 					table.insert(chunk.inlineUsers[c.P.id], site)
 					chunk.inlineCallers[p.id] = chunk.inlineCallers[p.id] or {}
