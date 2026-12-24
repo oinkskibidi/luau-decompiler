@@ -51,6 +51,9 @@ moved 38 cases from closed issues. Twelve names have a `_LEDGER` suffix
 to distinguish them from existing focused regressions.
 The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
+`regress.d/0074-mixed-declarations-local-limit.luau` adds five new cases for
+nested multiple assignments near the 200-local limit (#74). They are not
+ledger imports, so the counts above leave them out.
 
 For each new fix, add a new file under `tests/regress.d/`, for example
 `0094-two-result-local-limit.luau`. Start each case with `--== NAME`.
