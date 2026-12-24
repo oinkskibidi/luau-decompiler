@@ -6,6 +6,10 @@ on:
         description: Run behaviour triage instead (uses only new and tests, both repository paths)
         type: boolean
         default: false
+      coverage:
+        description: Map which code of new never runs over the suites and generators (uses only new and fuzz as a seed percentage)
+        type: boolean
+        default: false
       ref:
         description: Reference build (PATH or REF:PATH)
         type: string
@@ -54,6 +58,92 @@ env:
   SHARDS: ${{ inputs.shards }}
 
 jobs:
+  coverage:
+    if: inputs.coverage && !inputs.triage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Validate coverage inputs
+        id: paths
+        shell: bash
+        run: |
+          export LC_ALL=C
+          pattern="^($PATH_COMPONENT(/$PATH_COMPONENT)*)$"
+          if [[ ! "$NEW" =~ $pattern || ! "$FUZZ" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::Coverage requires a repository-relative new and fuzz as a percentage (1-999)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Decompile every input with the plain and the instrumented build
+        shell: bash
+        env:
+          K: ${{ matrix.shard }}
+        run: |
+          python -u tests/coverage_r1.py run "./$NEW" --shard "$K/4" --seed-scale "$FUZZ" \
+            --out "coverage-$K.json" | tee "coverage-$K.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.paths.outcome == 'success'
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.*
+          if-no-files-found: error
+          retention-days: 7
+
+  coverage-report:
+    needs: coverage
+    if: always() && inputs.coverage && !inputs.triage && needs.coverage.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate coverage inputs
+        shell: bash
+        run: |
+          export LC_ALL=C
+          pattern="^($PATH_COMPONENT(/$PATH_COMPONENT)*)$"
+          if [[ ! "$NEW" =~ $pattern || ! "$FUZZ" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::Coverage requires a repository-relative new and fuzz as a percentage (1-999)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+          path: shards
+      - name: Map counters to src/ and write the report
+        shell: bash
+        env:
+          STATUS: ${{ needs.coverage.result }}
+        run: |
+          python tests/coverage_r1.py report "./$NEW" shards/coverage-*.json --out coverage-report.md
+          head -40 coverage-report.md >> "$GITHUB_STEP_SUMMARY"
+          [[ "$STATUS" == success ]]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage-report.*
+          if-no-files-found: error
+          retention-days: 30
+
   triage:
     if: inputs.triage
     runs-on: ubuntu-24.04
@@ -99,7 +189,7 @@ jobs:
           retention-days: 7
 
   plan:
-    if: ${{ !inputs.triage }}
+    if: ${{ !inputs.triage && !inputs.coverage }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

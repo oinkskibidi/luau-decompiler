@@ -1147,6 +1147,37 @@ function Lifter:fastcallKind(pc)
 	return set[pc]
 end
 
+-- FASTCALL2 can read a local directly after computing its second argument. Its
+-- fallback copies the local at that same point, not before the argument call.
+function Lifter:lateFastcallCopy(i, call)
+	local a, b = call.args[1], call.args[2]
+	if not a or a.t ~= "reg" or not a.seq or not REF_CAPTURED[a.r]
+		or not b or b.t ~= "call" or not b.seq or b.seq >= a.seq or b.multret or b.fastcall
+		or not b.fn or (b.fn.t ~= "reg" and b.fn.t ~= "upval") then
+		return false
+	end
+	for _, arg in b.args do
+		if not isSimple(arg) then
+			return false
+		end
+	end
+	local p, chunk = self.p, self.chunk
+	local copy, result = self.seqInfo[a.seq], self.seqInfo[b.seq]
+	if not copy or not result or #p.blocks ~= 1 or not p.blocks[1].term or p.blocks[1].term.op ~= OP.RETURN
+		or chunk.inlineCallers[p.id] then
+		return false
+	end
+	local code = p.origCode
+	local inner, move = code[result.pc], code[copy.pc]
+	local fast = inner and code[inner.pc + inner.size]
+	if not inner or inner.op ~= OP.CALL or inner.c ~= 2 or inner.a ~= i.a + 2
+		or not fast or fast.op ~= OP.FASTCALL2 or fast.b ~= a.r or fast.aux ~= inner.a or fast.pc + 1 + fast.c ~= i.pc
+		or not move or move.pc ~= fast.pc + fast.size or move.op ~= OP.MOVE or move.b ~= a.r or move.a ~= i.a + 1 then
+		return false
+	end
+	return true
+end
+
 local function stmtKey(p, op, i, self)
 	if op == OP.SETTABLE then
 		return self:get(i.c)
@@ -1913,6 +1944,9 @@ function Lifter:lift1(i)
 			-- v16k fix-r4a: a builtin call (FASTCALL fallback): its function value is loaded after the arguments, in
 			-- the original and when the printed call is recompiled (evalOrder; regress R4A_C1)
 			call.fastcall = self:fastcallKind(i.pc)
+			if call.fastcall == "n" and B == 3 and self.mode == "main" and Lifter.csLate and CLOSURE_WRITTEN then
+				call.lateCopy = self:lateFastcallCopy(i, call)
+			end
 		end
 		if C == 1 then
 			self:emit({ t = "callstmt", call = call, pc = i.pc })

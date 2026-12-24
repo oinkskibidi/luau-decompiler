@@ -9,7 +9,7 @@ on:
       generator:
         description: Program generator
         type: choice
-        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4, fuzz_r5, fuzz_r6]
+        options: [fuzz_r1, fuzz_r2, fuzz_r3b, fuzz_r3a2, fuzz_r4, fuzz_r5, fuzz_r6, fuzz_r7, fuzz_r8]
         required: true
       seeds:
         description: 'Seed range (start:count)'
@@ -23,6 +23,10 @@ on:
         description: Comma-separated modes
         type: string
         default: normal,forced,roblox
+      cross:
+        description: Compare across optimization levels instead (normal and roblox only; ignores known)
+        type: boolean
+        default: false
       known:
         description: Optional repository-relative known failure file
         type: string
@@ -32,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: hunt-${{ github.ref }}-${{ inputs.build }}-${{ inputs.generator }}-${{ inputs.seeds }}-${{ inputs.modes }}-${{ inputs.known }}
+  group: hunt-${{ github.ref }}-${{ inputs.build }}-${{ inputs.generator }}-${{ inputs.seeds }}-${{ inputs.modes }}-${{ inputs.known }}-${{ inputs.cross }}
   cancel-in-progress: true
 
 env:
@@ -40,6 +44,7 @@ env:
   SEEDS: ${{ inputs.seeds }}
   SHARDS: ${{ inputs.shards }}
   MODES: ${{ inputs.modes }}
+  CROSS: ${{ inputs.cross }}
   KNOWN: ${{ inputs.known }}
 
 jobs:
@@ -53,7 +58,7 @@ jobs:
       - id: plan
         run: |
           ranges=$(python3 tests/hunt_r1.py plan --generator "$GENERATOR" --seeds "$SEEDS" \
-            --shards "$SHARDS" --modes "$MODES" --known "$KNOWN")
+            --shards "$SHARDS" --modes "$MODES" --cross "$CROSS" --known "$KNOWN")
           echo "ranges=$ranges" >> "$GITHUB_OUTPUT"
 
   hunt:
@@ -80,8 +85,13 @@ jobs:
           COUNT: ${{ matrix.count }}
           ID: ${{ matrix.id }}
         run: |
-          IFS=, read -ra modes <<< "$MODES"
-          python "tests/$GENERATOR.py" "./$BUILD" "$START" "$COUNT" "${modes[@]}" > "hunt-$ID.txt" 2>&1
+          if [[ "$CROSS" == true ]]; then
+            python tests/hunt_r1.py run-cross --generator "$GENERATOR" --build "./$BUILD" \
+              --seeds "$START:$COUNT" --shards 1 --modes "$MODES" > "hunt-$ID.txt" 2>&1
+          else
+            IFS=, read -ra modes <<< "$MODES"
+            python "tests/$GENERATOR.py" "./$BUILD" "$START" "$COUNT" "${modes[@]}" > "hunt-$ID.txt" 2>&1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -109,7 +119,7 @@ jobs:
           STATUS: ${{ needs.hunt.result }}
         run: |
           python3 tests/hunt_r1.py collect --generator "$GENERATOR" --seeds "$SEEDS" \
-            --shards "$SHARDS" --modes "$MODES" --known "$KNOWN" | tee -a "$GITHUB_STEP_SUMMARY"
+            --shards "$SHARDS" --modes "$MODES" --cross "$CROSS" --known "$KNOWN" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$STATUS" == success ]]
       - uses: actions/upload-artifact@v4
         if: always()

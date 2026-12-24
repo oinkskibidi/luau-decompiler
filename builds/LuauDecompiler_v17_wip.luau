@@ -3709,6 +3709,37 @@ function Lifter:fastcallKind(pc)
 	return set[pc]
 end
 
+-- FASTCALL2 can read a local directly after computing its second argument. Its
+-- fallback copies the local at that same point, not before the argument call.
+function Lifter:lateFastcallCopy(i, call)
+	local a, b = call.args[1], call.args[2]
+	if not a or a.t ~= "reg" or not a.seq or not REF_CAPTURED[a.r]
+		or not b or b.t ~= "call" or not b.seq or b.seq >= a.seq or b.multret or b.fastcall
+		or not b.fn or (b.fn.t ~= "reg" and b.fn.t ~= "upval") then
+		return false
+	end
+	for _, arg in b.args do
+		if not isSimple(arg) then
+			return false
+		end
+	end
+	local p, chunk = self.p, self.chunk
+	local copy, result = self.seqInfo[a.seq], self.seqInfo[b.seq]
+	if not copy or not result or #p.blocks ~= 1 or not p.blocks[1].term or p.blocks[1].term.op ~= OP.RETURN
+		or chunk.inlineCallers[p.id] then
+		return false
+	end
+	local code = p.origCode
+	local inner, move = code[result.pc], code[copy.pc]
+	local fast = inner and code[inner.pc + inner.size]
+	if not inner or inner.op ~= OP.CALL or inner.c ~= 2 or inner.a ~= i.a + 2
+		or not fast or fast.op ~= OP.FASTCALL2 or fast.b ~= a.r or fast.aux ~= inner.a or fast.pc + 1 + fast.c ~= i.pc
+		or not move or move.pc ~= fast.pc + fast.size or move.op ~= OP.MOVE or move.b ~= a.r or move.a ~= i.a + 1 then
+		return false
+	end
+	return true
+end
+
 local function stmtKey(p, op, i, self)
 	if op == OP.SETTABLE then
 		return self:get(i.c)
@@ -4475,6 +4506,9 @@ function Lifter:lift1(i)
 			-- v16k fix-r4a: a builtin call (FASTCALL fallback): its function value is loaded after the arguments, in
 			-- the original and when the printed call is recompiled (evalOrder; regress R4A_C1)
 			call.fastcall = self:fastcallKind(i.pc)
+			if call.fastcall == "n" and B == 3 and self.mode == "main" and Lifter.csLate and CLOSURE_WRITTEN then
+				call.lateCopy = self:lateFastcallCopy(i, call)
+			end
 		end
 		if C == 1 then
 			self:emit({ t = "callstmt", call = call, pc = i.pc })
@@ -4955,6 +4989,32 @@ local function isCopyLeaf(x)
 	end
 	return false
 end
+-- closureWrittenSet follows transitive SETUPVALs. Also require a completed,
+-- structured analysis for each capturing child; decline forwarded cells and
+-- restored inline bodies rather than relying on incomplete write information.
+local function readOnlyFastcallCopy(a)
+	local cs = Lifter.csLate
+	if not cs or not CLOSURE_WRITTEN or a.t ~= "reg" or not a.seq or CLOSURE_WRITTEN[a.r] then
+		return false
+	end
+	if not cs.knownCaptors then
+		local chunk = cs.chunk
+		local sites = Lifter.closureSites(chunk).byParent
+		local known = {}
+		for _, site in sites[cs.p.id] do
+			local q = chunk.protos[site.child]
+			for _, cap in site.caps do
+				if cap.a == 1 then
+					known[cap.b] = known[cap.b] ~= false and q ~= nil and not q.failed and q.structErrors == 0
+						and #site.caps == q.nups and not chunk.inlineCallers[q.id] and #sites[q.id] == 0
+				end
+			end
+		end
+		cs.knownCaptors = known
+	end
+	return cs.knownCaptors[a.r] == true
+end
+
 -- v16i: `parent` = nearest enclosing value that has an evaluation order (seq); recorded as e.orderParent so a
 -- violation can write out the outermost late value instead of a piece of it (findOrderViolation)
 local function evalOrder(e, list, parent)
@@ -4980,8 +5040,14 @@ local function evalOrder(e, list, parent)
 			if Lifter.csLate and Lifter.fastcallLike(e) then
 				Lifter.csMaybe = true -- v16k fix_k (CS v8): the late pass can reorder these arguments
 			end
-			for _, a in e.args do
-				evalOrder(a, list, me)
+			if e.lateCopy and readOnlyFastcallCopy(e.args[1]) then
+				-- The first argument is a read-only REF copy. Keep its real
+				-- position in the FASTCALL replay below, not a second, earlier read.
+				evalOrder(e.args[2], list, me)
+			else
+				for _, a in e.args do
+					evalOrder(a, list, me)
+				end
 			end
 		elseif not Lifter.fastcallLike(e) then
 			for _, a in e.args do
@@ -10673,6 +10739,9 @@ function Structurer:stageCondition(out, ch, ft, other, e, s, ctx)
 	self:appendStmts(thenB, tail.stmts)
 	local branch = table.clone(tail)
 	branch.cond, branch.stmts = Reg(r), {}
+	if self.forwardRecovery then
+		branch.prefixPreds = ch.inChain
+	end
 	local rest = {}
 	local nextPc = self:conditional(rest, branch, e, ctx)
 	-- v16j: orient a staged flag toward its actual consumer, not the bytecode's taken edge (regress R047-R053).
@@ -10915,6 +10984,148 @@ function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
 	return t
 end
 
+-- An inlined operand can branch around another operand *and* its test.
+-- Restrict staging to a forward, single-entry prefix with two normal exits.
+-- A fresh hoisted local starts nil; only the edge entering its block sets it.
+function Structurer:stageForward(out, ch, ft, other, e, ctx)
+	local s = ch.nodes[1].term.pc
+	if not self.forwardRecovery[s] or not ch.inChain or ft <= s or ft >= other or other >= e or other - ft > 200 then
+		return nil
+	end
+	local prefixPreds = ch.nodes[1].prefixPreds
+	local p, blocks, far = self.p, {}, nil
+	local pc = ft
+	while pc < other do
+		local b = p.blockAt[pc]
+		if not b or b.endPc <= pc or b.endPc > other then return nil end
+		pc = b.endPc
+		if not self.reachable[b] then continue end
+		if #blocks >= 24 or #b.succ ~= (b.cond and 2 or 1) then return nil end
+		for _, pred in b.preds do
+			if self.reachable[pred] then
+				if b.start == ft then
+					if not ch.inChain[pred.start] and not (prefixPreds and prefixPreds[pred.start])
+						and not (isJumpOnly(pred) and pred.start == ch.ft
+						and #pred.preds == 1 and ch.inChain[pred.preds[1].start]) then return nil end
+				elseif pred.start < ft or pred.start >= b.start then
+					return nil
+				end
+			end
+		end
+		for _, i in b.insns do
+			if i.deinlined or i.capRefs or i.capVals or i.op == OP.CLOSEUPVALS or i.op == OP.NEWCLOSURE
+				or i.op == OP.DUPCLOSURE or i.op == OP.CAPTURE or (i.op == OP.CALL and i.c == 0)
+				or (i.op == OP.GETVARARGS and i.b == 0) or (i.op == OP.CALL and i.b == 0)
+				or (i.op == OP.SETLIST and i.c == 0) then return nil end
+		end
+		if b.term and not (b.cond and COND_JUMPS[b.term.op] or b.term.op == OP.JUMP or b.term.op == OP.JUMPX) then
+			return nil
+		end
+		for _, dest in b.succ do
+			local t = dest.start
+			if t <= b.start or t > e then return nil end
+			if t > other then
+				if far and t ~= far then return nil end
+				far = t
+			end
+		end
+		table.insert(blocks, b)
+	end
+	if not far or #blocks < 2 then return nil end
+	local hoist, flags, body = self:hoistInfo(ft, other), {}, {}
+	local function flag(t)
+		if not flags[t] then
+			flags[t] = p.nextTemp()
+			table.insert(hoist, { r = flags[t], pc = s, name = "cond" })
+		end
+		return flags[t]
+	end
+	local function edge(t, at)
+		if t == other then return {} end
+		return { { t = "assign", targets = { Reg(flag(t)) }, values = { K(true, "boolean") }, pc = at } }
+	end
+	for _, b in blocks do
+		local stmts = table.clone(b.stmts)
+		if b.cond then
+			local at = b.term.pc
+			table.insert(stmts, { t = "if", cond = b.cond, thenB = edge(jumpTarget(b.term), at),
+				elseB = edge(b.endPc, at), pc = at, s = at, m = b.endPc, hoist = {} })
+		else
+			self:appendStmts(stmts, edge(b.succ[1].start, b.start))
+		end
+		if b.start == ft then
+			self:appendStmts(body, stmts)
+		else
+			table.insert(body, { t = "if", cond = Reg(flag(b.start)), thenB = stmts, pc = b.start,
+				s = b.start, m = b.endPc, hoist = self:hoistInfo(b.start, b.endPc) })
+		end
+	end
+	table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = body, pc = s, s = s, m = other, hoist = hoist })
+	-- The synthetic test represents the exits of the entire prefix. Keep
+	-- that information local to this branch, never on the original CFG.
+	local incoming = table.clone(ch.inChain)
+	for _, b in blocks do incoming[b.start] = true end
+	local branch = { start = other - 1, endPc = other, stmts = {}, cond = Reg(flag(far)), prefixPreds = incoming,
+		term = { op = OP.JUMPIF, pc = other - 1, size = 1, jt = far } }
+	return self:conditional(out, branch, e, ctx)
+end
+
+-- A dead end jump after a returning arm marks a shared one-block tail.
+-- One intervening sibling jumps over it; the siblings on both sides need it.
+function Structurer:siblingTail(out, b, ch, ft, other, e, ctx)
+	if ft >= other or other >= e then return nil end
+	local last = self:blockEndingAt(other)
+	if not last or not last.term or (last.term.op ~= OP.JUMP and last.term.op ~= OP.JUMPX) then return nil end
+	local x, s = jumpTarget(last.term), b.term.pc
+	local fl = self.sibling
+	if fl then
+		if e ~= fl.tail or x ~= fl.join or not self.reachable[last] or last.start < ft or ctx.cont ~= fl.cont
+			or fl.left >= ft or fl.right < other or fl.used then return nil end
+		-- Only the final jump may leave the arm: the assignment below must
+		-- not also run on a path reaching the shared tail directly.
+		local pc = ft
+		while pc < other do
+			local bb = self.p.blockAt[pc]
+			if not bb or bb.endPc <= pc or bb.endPc > other then return nil end
+			for _, dest in bb.succ do
+				if bb ~= last and (dest.start <= pc or dest.start >= other) then return nil end
+			end
+			pc = bb.endPc
+		end
+		fl.used = true
+		local sub = table.clone(ctx)
+		sub.depth = (ctx.depth or 0) + 1
+		local arm = self:range(ft, last.term.pc, sub)
+		table.insert(arm, { t = "assign", targets = { Reg(fl.r) }, values = { K(true, "boolean") }, pc = last.term.pc })
+		table.insert(out, { t = "if", cond = self:chainCond(ch, ft), thenB = arm, elseB = self:range(other, e, ctx),
+			pc = s, s = s, m = e, hoist = self:hoistInfo(s, e) })
+		return e
+	end
+	local tail = self.p.blockAt[x]
+	if not self.forwardRecovery[s] or self.reachable[last] or not ctx.cont or not tail or tail.term
+		or x <= other or tail.endPc ~= e or not self.reachable[tail] then return nil end
+	local left, right = x, other
+	for _, pred in tail.preds do
+		if self.reachable[pred] then
+			if pred.start < other or pred.start >= x then return nil end
+			left, right = math.min(left, pred.start), math.max(right, pred.start)
+		end
+	end
+	if left >= right then return nil end
+	fl = { r = self.p.nextTemp(), tail = x, join = e, left = left, right = right, cont = ctx.cont }
+	self.sibling = fl
+	table.insert(out, { t = "assign", targets = { Reg(fl.r) }, values = { K(false, "boolean") }, pc = s, localHint = "exited" })
+	local merge = self:conditionalBody(out, b, e, ctx)
+	self.sibling = nil
+	if merge ~= x or not fl.used then
+		self:unstructured(out, "unconfirmed shared tail", s)
+		return e
+	end
+	table.insert(out, { t = "if", cond = Un("not", Reg(fl.r)), thenB = table.clone(tail.stmts),
+		pc = x, s = x, m = e, hoist = self:hoistInfo(x, e) })
+	return e
+end
+
 function Structurer:conditionalBody(out, b, e, ctx)
 	local p = self.p
 	local ch = self:chain(b, e)
@@ -11052,6 +11263,10 @@ function Structurer:conditionalBody(out, b, e, ctx)
 	local staged = self:stageCondition(out, ch, ft, other, e, s, ctx)
 	if staged then
 		return staged
+	end
+	if self.forwardRecovery then
+		local recovered = self:siblingTail(out, b, ch, ft, other, e, ctx) or self:stageForward(out, ch, ft, other, e, ctx)
+		if recovered then return recovered end
 	end
 	if other > ft and other <= e then
 		local thenEnd, merge = other, other
@@ -12102,7 +12317,9 @@ function FuncCtx:freshDebugLocal(r, pc, var)
 				end
 			end
 		end
-		if starts then
+		-- The multi-local scan can only find a start for r at or after nextPc.
+		-- Check this after the direct positions: a recursive closure can start at pc.
+		if starts or #lvs == 0 or lvs[#lvs].startpc < nextPc then
 			break
 		end
 		startPc = FuncCtx.multiLocalStart(p, r, nextPc)
@@ -12445,11 +12662,24 @@ function Printer:rtPrelude()
 	return table.concat(lines, "\n") .. "\n"
 end
 
+-- Only wide windows can exhaust 255 registers alongside at most 200 locals.
+-- Use print sequences, not PCs: a copied exit can occur at two different depths.
+function Printer:noteWindow(fctx, width)
+	if width > 55 and not fctx.dispatch and fctx.blockNode then
+		local seq = fctx.seq
+		fctx.windows = fctx.windows or {}
+		local prior = fctx.windows[seq]
+		if not prior or prior.width < width then
+			fctx.windows[seq] = { at = seq, change = 0, width = width, root = fctx.localRoot }
+		end
+	end
+end
+
 -- v16k read2: the same declaration/sequence boundaries used by scope wrapping give the
 -- actual printed peak. Retry only constructor rewrites whose temporaries are active above 200 (R2).
 function Printer:checkCtorLocals(fctx)
 	local p = fctx.p
-	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable) then
+	if not p.ctorTempOwners or (not next(p.ctorTempOwners) and not fctx.splitTable and not fctx.windows) then
 		return
 	end
 	local roots = {}
@@ -12466,6 +12696,16 @@ function Printer:checkCtorLocals(fctx)
 			table.insert(events, { at = v.localEnd or ((fctx.seq or 0) + 0.5), change = -1, var = v })
 		end
 	end
+	-- A zero-change sample sees the locals before the statement declares its
+	-- results. Window widths never contribute to the local peak or owner checks.
+	local pressure
+	if fctx.windows then
+		for _, site in fctx.windows do
+			if roots[site.root] then
+				table.insert(roots[site.root], site)
+			end
+		end
+	end
 	local peak = 0
 	for _, events in roots do
 		table.sort(events, function(a, b)
@@ -12473,6 +12713,13 @@ function Printer:checkCtorLocals(fctx)
 		end)
 		local active, count = {}, 0
 		for _, event in events do
+			if event.width then
+				if count + event.width > 255 then
+					pressure = pressure or {}
+					pressure[event.at] = event.width
+				end
+				continue
+			end
 			count += event.change
 			active[event.var] = event.change == 1 or nil
 			peak = math.max(peak, count)
@@ -12502,6 +12749,20 @@ function Printer:checkCtorLocals(fctx)
 		self.retryCtor = true
 	end
 	p.printedLocalPeak = math.max(p.printedLocalPeak or 0, peak)
+	if fctx.windows then
+		local skip = self.chunk.ctorSkip[p.id]
+		if skip and skip.tightWrap then
+			-- A later chunk-wide retry can change the printed body and raise its peak independently of these cuts.
+			if peak > skip.tightWrap.peak then
+				skip.tightWrap.peak = peak
+			end
+		elseif pressure and peak <= 200 then
+			skip = skip or {}
+			self.chunk.ctorSkip[p.id] = skip
+			skip.tightWrap = { peak = peak, sites = pressure }
+			self.retryCtor = true
+		end
+	end
 end
 
 -- v16k fix-r4a R3b: the most locals active at one point of a printed function (root = its fctx.localRoot), counted on
@@ -12816,6 +13077,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		end
 		return obj .. "[" .. self:expr(key, fctx, 0) .. "]"
 	elseif t == "call" then
+		if #e.args >= 54 then
+			self:noteWindow(fctx, #e.args + (e.method and 2 or 1))
+		end
 		if e.method then
 			local s = self:interp(e, fctx)
 			if s then
@@ -12863,6 +13127,16 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local ls, rs
 		local checkFold = op == "+" or op == "*"
 		if RIGHT[op] then
+			if op == ".." and ctxPrec ~= prec and fctx.p.maxstack > 55 then
+				-- Luau reserves the right spine together, then evaluates calls
+				-- into scratch registers above it. Never reassociate its operands.
+				local width, part = 2, r
+				while part.t == "bin" and part.op == ".." do
+					width += 1
+					part = part.r
+				end
+				self:noteWindow(fctx, width + 2)
+			end
 			ls = self:expr(l, fctx, prec + 1)
 			rs = self:expr(r, fctx, prec)
 		else
@@ -13948,6 +14222,47 @@ function Printer:noteHoistable(fctx, out, vars, values)
 	end
 end
 
+-- Refine only a selected plain wrap, never the local-limit plans.
+function Printer:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
+	local tight = fctx.p.ctorSkip and fctx.p.ctorSkip.tightWrap
+	if not (tight and fctx.windows and #wraps > 0) then
+		return
+	end
+	-- A window inside a nested block cuts before its enclosing statement.
+	local seqAt, lineAt = node.seqAt, node.lineAt
+	local cuts = {}
+	for seq, width in tight.sites do
+		local site = fctx.windows[seq]
+		if site and site.root == fctx.localRoot and site.width == width
+			and seq > seqAt[1] and seq <= seqAt[node.N + 1] then
+			cuts[stmtOf(seq)] = true
+		end
+	end
+	for _, w in wraps do
+		local lo = w[1]
+		for m = lo + 1, w[2] do
+			if not cuts[m] then
+				continue
+			end
+			-- Keep every declaration used at or beyond the cut outside,
+			-- including closure captures and repeat's until condition.
+			local first, stop = nil, m
+			for n = m - 1, lo - 1, -1 do
+				if n == lo - 1 or (reach[n] and reach[n] >= stop) then
+					if first and lineAt[first] < lineAt[stop] then
+						node.tightWraps = node.tightWraps or table.clone(wraps)
+						table.insert(node.tightWraps, { first, stop - 1, tight = true })
+					end
+					first, stop = nil, n
+				elseif node.decls[n] then
+					first = n
+				end
+			end
+			lo = m
+		end
+	end
+end
+
 -- v16k fix_scopes: the candidate wraps of one block, as node.opts = { { wraps = { {a, b}, ... }, peak = P }, ... }:
 -- opts[1] is the v13b choice (no wraps when the block declares at most WRAP_LIMIT locals), opts[2] (only when
 -- opts[1] exceeds Luau's limit and opts[2] does better) the exact choice. peak = the most locals active at any point
@@ -14143,6 +14458,7 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local wraps = {}
 	if own > WRAP_LIMIT then
 		choose(1, N, active, 0, false, wraps)
+		self:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
 	end
 	-- the exact choice (computed only where the given choice exceeds the limit)
 	local function exactChoice()
@@ -14689,7 +15005,8 @@ function Printer:placeWraps(root)
 		local closedAt = pick.adjAt or {}
 		if #pick.wraps > 0 then
 			local endsAt = {}
-			for _, w in pick.wraps do
+			local wraps = if node.tightWraps and pick.wraps == node.opts[1].wraps then node.tightWraps else pick.wraps
+			for _, w in wraps do
 				-- v16k integ: read2's R2 bookkeeping (k12 did this in wrapScopes for its chosen wraps): a picked wrap
 				-- ends the printed locals declared inside it; wrap choice and emitted text unchanged.
 				-- v16k integ (D1 x read2 R2): a hoisting wrap's own hoisted locals (w.recs) are declared before its `do`:
@@ -14722,8 +15039,12 @@ function Printer:placeWraps(root)
 						v.localEnd = math.min(v.localEnd or math.huge, hi + 0.5)
 					end
 				end
-				endsAt[w[2]] = endsAt[w[2]] or {}
-				table.insert(endsAt[w[2]], w[1])
+				-- The extra ends count in checkCtorLocals, but must not change
+				-- which plan an inner block selects.
+				if not w.tight then
+					endsAt[w[2]] = endsAt[w[2]] or {}
+					table.insert(endsAt[w[2]], w[1])
+				end
 				table.insert(found, { first = node.lineAt[w[1]] + 1, last = node.lineAt[w[2] + 1], ind = node.indent,
 					recs = w.recs })
 			end
@@ -16249,7 +16570,7 @@ function Printer:assign(s, fctx, out)
 			end
 		end
 		local fx = self:fixfInit(v, fctx) -- v16k fix-f: typed before the new local exists
-		local name = self:newLocalName(fctx, r, s.pc, v)
+		local name = self:newLocalName(fctx, r, s.pc, v, s.localHint)
 		local declared = fctx:declare(r, name)
 		if v.t == "table" and #v.items == 0 and v.ntB == 0 and v.ntAux == 0
 			and not fctx.p.locvars and fctx.p.refCaptured[r] then
@@ -17031,6 +17352,48 @@ do
 		if not kind or kind == "V" or #e.args == 0 then
 			return fn
 		end
+		local pureMemo = {}
+		local function pureNumTree(tr)
+			if tr == "N" then
+				return true
+			elseif type(tr) ~= "table" or tr.lib then
+				return false
+			elseif tr.v then
+				local cached = pureMemo[tr.v]
+				if cached ~= nil then
+					return cached
+				end
+				pureMemo[tr.v] = false
+				local ok = not tr.v.fixfWritten and pureNumTree(tr.v.fixfTree)
+				pureMemo[tr.v] = ok
+				return ok
+			elseif tr.op == "neg" then
+				return pureNumTree(tr.x)
+			elseif tr.op == "arith" then
+				return pureNumTree(tr.l) and pureNumTree(tr.r)
+			end
+			return false
+		end
+		local function inertNum(a)
+			local t = a.t
+			if t == "k" then
+				return a.kind == "number" and FIXF_ALWAYS or nil
+			elseif t == "reg" or t == "upval" then
+				local v = fixfVar(a, fctx)
+				if not v or not v.fixfFolds or v.fixfWritten or v.fixfFolds == FIXF_PARAM
+					or not pureNumTree(v.fixfTree) then
+					return nil
+				end
+				return fixfNumber(fixfFold(a, fctx))
+			elseif t == "un" and a.op == "-" then
+				return inertNum(a.e)
+			elseif t == "bin" and FIXF_ARITH[a.op] then
+				local l = inertNum(a.l)
+				local r = l and inertNum(a.r)
+				return r and fixfAll(l, r) or nil
+			end
+			return nil
+		end
 		local c = FIXF_ALWAYS
 		for _, a in e.args do
 			if a.t == "reg" or a.t == "upval" then
@@ -17040,8 +17403,14 @@ do
 					return fn
 				end
 				c = fixfAll(c, fixfAnyKind(fixfFold(a, fctx)))
-			elseif a.kind == "vector" or (a.t ~= "k" and not Lifter.constTree(a)) then
+			elseif a.kind == "vector" then
 				return fn
+			elseif a.t ~= "k" and not Lifter.constTree(a) then
+				local ac = inertNum(a)
+				if not ac then
+					return fn
+				end
+				c = fixfAll(c, ac)
 			end
 		end
 		if c == FIXF_ALWAYS then
@@ -18206,6 +18575,15 @@ local function analyzeProto(chunk, p)
 			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
 			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
 			retry.sharedElse = previous.sharedElseWanted
+			ast = retry:range(0, p.sizecode, {})
+		end
+		if retry.errors > 0 and not deferRecovery and retry.failedConditions then
+			local previous = retry
+			retry = Structurer.new(chunk, p)
+			retry.conditionTemps, retry.loopExitRecovery, retry.singleExitRecovery = true, true, true
+			retry.tailExitRecovery, retry.valueTailStaging, retry.elseCopyRecovery = true, true, true
+			retry.boundaries, retry.earlyExitRecovery = previous.boundaries, previous.earlyExitRecovery
+			retry.sharedElse, retry.forwardRecovery = previous.sharedElse, previous.failedConditions
 			ast = retry:range(0, p.sizecode, {})
 		end
 		if retry.errors == 0 then

@@ -18,6 +18,8 @@
 > | Dec 2026 onward (this repository) | Claude Opus 5.5 | lead orchestrator; fallback solver for problems the others can't crack |
 > | Dec 2026 onward | GPT-6.3 Astra | first-line implementation |
 > | Dec 2026 onward | Gemini 4 Neon | independent review of every change |
+> | From Dec 20, 2026 | Claude Opus 5.5 (maximum effort) | sub-orchestrators that each lead one area of the work and send finished changes to the lead orchestrator |
+> | From Dec 20, 2026 | Gemini Helium (high effort) | first-line bug triage: reproduces and classifies new bugs, fixes the easy ones and hands the rest on |
 >
 > Work starts at medium reasoning effort and escalates to maximum effort, then
 > to Claude Opus 5.5, only when a problem resists.
@@ -34,6 +36,18 @@ the November 2, 2026 gate on its frozen suite, not the newer live regressions.
 generated from [src/](src/). [v15d](builds/LuauDecompiler_v15d_verified.luau) is the
 previous stable build and historical speed reference. See [build hashes and scope of
 verification](builds/BUILDS.md).
+
+## The owner's involvement
+
+The project owner doesn't write the decompiler, its tests or its reviews. The owner set the goal and
+the ground rules: behaviour first, readability second and speed third; one pull request per fix;
+every change reviewed by a different model; nothing promoted to stable without passing every test.
+The owner also chose the models and suggested changes to how the agents work, such as adding
+sub-orchestrators, giving new bugs to a triage model first, testing scaling as well as speed, and
+refactoring once v17 is stable.
+
+The lead orchestrator (Claude Opus 5.5) made the final decision on every suggestion. It adopted,
+adapted or declined each one after checking it against measurements and the project's rules.
 
 ## Use a build
 
@@ -95,8 +109,7 @@ dispatch and Roblox encoding modes. The gate also runs generated programs,
 historical seeds, malformed-input checks, style assertions, structural stress
 tests and a state-machine fallback count.
 
-Project agents run all checks on GitHub Actions, never on the owner's
-laptop. Check [available CI capacity](docs/TESTING.md#ci-capacity) first.
+Run all checks on GitHub Actions. Check [available CI capacity](docs/TESTING.md#ci-capacity) first.
 
 Pull requests and pushes to `main` run a reduced gate. Use **Actions →
 Correctness gate** for a full run and **Speed comparison** for isolated timing.

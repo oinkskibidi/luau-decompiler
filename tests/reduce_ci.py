@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 import harness_r3 as H
-from hunt_r1 import GENERATORS
+from hunt_r1 import CROSS_CONFIGS, CROSS_MODES, GENERATORS, cross_runner
 
 ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
 
@@ -39,16 +39,47 @@ def source_for(case_file, case_name, generator, seed):
     raise ValueError("Provide either case_file and case_name, or generator and seed")
 
 
+def trace_difference(expected, got):
+    pairs = zip_longest(ADDRESS.sub("<address>", expected).split("\n"),
+                        ADDRESS.sub("<address>", got).split("\n"))
+    return next(((a, b) for a, b in pairs if a != b), None)
+
+
 def oracle(build, config, mode, kind):
-    o, g = int(config[1]), int(config[3])
     first_difference = None
+
+    def mismatch(endpoints, got):
+        nonlocal first_difference
+        differences = tuple(trace_difference(expected, got) for expected in endpoints)
+        if None in differences:
+            return "address_only"
+        if first_difference is None:
+            first_difference = differences
+        elif differences != first_difference:
+            return "different_mismatch"
+        return "mismatch"
+
+    if "->" in config:
+        config = config.upper().replace("G", "g")
+        if config not in CROSS_CONFIGS or mode not in CROSS_MODES or kind in ("fbcount", "roblox_diff"):
+            raise ValueError("Unsupported cross config, mode or failure kind")
+        results = cross_runner(build, [mode], [config])
+
+        def cross_status(src):
+            _, _, result, endpoints, got = next(results(src))
+            if result == kind == "mismatch":
+                return mismatch(endpoints, got)
+            return result
+
+        return cross_status
+
+    o, g = int(config[1]), int(config[3])
     dec = H.Decompiler(build, ", forceDispatch=true" if mode == "forced" else "")
     if mode == "roblox":
         keep, offsets = H.code_offsets(build.read_text())
         plain = H.Decompiler(build)
 
     def status(src):
-        nonlocal first_difference
         bc = H.compile_src(src, o, g)
         if bc[:1] == b"\0":
             return "badtest"
@@ -63,15 +94,7 @@ def oracle(build, config, mode, kind):
             ok2, got = H.run_bytecode(H.compile_src(text, o, g))
             if not ok or not ok2:
                 return "rerun_failed"
-            pairs = zip_longest(ADDRESS.sub("<address>", expected).split("\n"),
-                                ADDRESS.sub("<address>", got).split("\n"))
-            difference = next(((a, b) for a, b in pairs if a != b), None)
-            if difference is None:
-                return "address_only"
-            if first_difference is None:
-                first_difference = difference
-            elif difference != first_difference:
-                return "different_mismatch"
+            return mismatch((expected,), got)
         if mode == "roblox" and result == "pass":
             note = "-- note: 24 trailing bytes after the chunk were ignored\n"
             if plain.decompile(bc)[1] != text.removeprefix(note):
@@ -118,7 +141,8 @@ def main():
     parser.add_argument("--case-name", default="")
     parser.add_argument("--generator", choices=("", *GENERATORS), default="")
     parser.add_argument("--seed", type=optional_seed)
-    parser.add_argument("--config", type=str.lower, choices=[f"o{o}g{g}" for o, g in H.CONFIGS], required=True)
+    configs = [f"o{o}g{g}" for o, g in H.CONFIGS] + [key.lower() for key in CROSS_CONFIGS]
+    parser.add_argument("--config", type=str.lower, choices=configs, required=True)
     parser.add_argument("--mode", choices=("normal", "forced", "roblox"), required=True)
     parser.add_argument("--kind", choices=("mismatch", "decomp_error", "recompile", "timeout",
                                            "harness", "roblox_diff", "fbcount"), required=True)
@@ -127,9 +151,9 @@ def main():
         parser.error("roblox_diff requires roblox mode")
     try:
         src = source_for(args.case_file, args.case_name, args.generator, args.seed)
+        status = oracle(args.build, args.config, args.mode, args.kind)
     except ValueError as error:
         parser.error(str(error))
-    status = oracle(args.build, args.config, args.mode, args.kind)
     reduced = reduce_case(src, status, args.kind)
     Path("reduced.luau").write_text(reduced)
     print(f"{args.kind} {args.config} {args.mode}: {len(src.splitlines())} → {len(reduced.splitlines())} lines")
