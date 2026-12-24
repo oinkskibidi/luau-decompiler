@@ -152,3 +152,34 @@ for _, v in D do
 	print(pcall(siteA, v))
 	print(pcall(siteB, v))
 end
+
+--== DC_FRI01_factory_closure_arity
+-- PRE-EXISTING (CA class, owner fix_p): at O2 Luau inlines factory(); the returned closure is created in main and called through
+-- the local f (a REAL call: f's initializer is a call, so Luau cannot inline it). Every build prints `local function fn1(arg1)`
+-- + `fn1(...)`, which Luau inlines when the text is recompiled at O2: debug.info(1, "a") then reports main's arity.
+-- Expected (original O2): `nested 1 false`; decompiled + recompiled O2: `nested 0 true` (same-config O2g0-g2, normal + roblox).
+local function factory(x) return function(y)
+    local n, v = debug.info(1, "a")
+    print("nested", n, v)
+    return x + y
+end end
+local f = factory(tonumber("3"))
+print(f(tonumber("4")))
+
+--== DC_FRI02_factory_closure_depth
+-- PRE-EXISTING (CA class): FRI01 observed through the stack depth instead of the arity (one frame fewer after re-inlining)
+local function depth(...)
+	local d = 0
+	while debug.info(d + 1, "f") do
+		d += 1
+	end
+	return d
+end
+local function factory(x)
+	return function(y)
+		print("depth", depth())
+		return x * y
+	end
+end
+local f = factory(tonumber("3"))
+print(f(tonumber("4")))
