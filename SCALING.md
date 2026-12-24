@@ -8585,3 +8585,189 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | upvalues | O2g0 | 192 | 2.134 | 1.766 | 2.494 | 2.153 |
 
 </details>
+
+## [Run 51664913221 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/51664913221/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `31f3f53d0de7b723136cc8b361a8f13a39aaef67:builds/LuauDecompiler_v17_wip.luau` @ `31f3f53d0de7b723136cc8b361a8f13a39aaef67` (sha256 `0075294ab61b`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.074 | 1.001 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.063 | 1.118 | 1.005 | 1.005 | same | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 1.967 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.950 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.996 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.219 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.962 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.811 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 2.000 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.182 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `5cc67382e60c5d1ef3ac8e3f08d505e69eb80548:builds/LuauDecompiler_v17_wip.luau` @ `5cc67382e60c5d1ef3ac8e3f08d505e69eb80548` (sha256 `ff272c5a963f`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.029 | 0.925 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.057 | 1.099 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 2.024 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.947 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.930 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.158 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.976 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.813 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 1.981 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.184 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `4064848ba3b4dde4355dad7be7d8ea5dc7fc585a:builds/LuauDecompiler_v17_wip.luau` @ `4064848ba3b4dde4355dad7be7d8ea5dc7fc585a` (sha256 `dc4dbbfeb4bc`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.028 | 0.893 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.030 | 1.061 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 2.044 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.875 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 2.025 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.054 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.971 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.795 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 2.003 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.081 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `96376c5022d9a4b44be4da4290615bdafd8f402f:builds/LuauDecompiler_v17_wip.luau` @ `96376c5022d9a4b44be4da4290615bdafd8f402f` (sha256 `178df74af4c2`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.031 | 0.915 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.035 | 1.072 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 1.979 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.923 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.959 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.130 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.935 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.841 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 2.004 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.095 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `7853bf1e7c6b81f3fad8b20fcf9d8f4836706c01:builds/LuauDecompiler_v17_wip.luau` @ `7853bf1e7c6b81f3fad8b20fcf9d8f4836706c01` (sha256 `bee3b317725e`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.055 | 0.944 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.000 | 1.054 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 1.989 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.938 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.965 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.197 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.890 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.913 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 1.896 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.110 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `904050d23528d44b5964b317c8b4c72ba9361b13:builds/LuauDecompiler_v17_wip.luau` @ `904050d23528d44b5964b317c8b4c72ba9361b13` (sha256 `f459d5336def`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.062 | 0.971 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.027 | 1.080 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 2.012 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.969 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.926 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.262 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.957 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.837 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 1.937 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.146 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `bff8c2533c61510cf505f700e1d568d9d6580cd3:builds/LuauDecompiler_v17_wip.luau` @ `bff8c2533c61510cf505f700e1d568d9d6580cd3` (sha256 `2df37aba850b`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.042 | 0.934 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.044 | 1.090 | 1.005 | 1.005 | same | PASS  |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 2.004 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.934 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.904 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.227 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.915 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.855 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 1.934 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.198 | 2.005 | 2.005 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `9f81ae725d84`)
+- Candidate: `4c0350c35c9a741d8e101951699430510e72d2f9:builds/LuauDecompiler_v17_wip.luau` @ `4c0350c35c9a741d8e101951699430510e72d2f9` (sha256 `82fadeb6acb7`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| elseif_locals | O1g2 | 512 | 1.194 | 1.016 | 0.913 | 1.006 | 1.006 | same | PASS  |
+| elseif_locals | O2g0 | 512 | 1.064 | 1.053 | 1.110 | 1.005 | 1.005 | same | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| elseif_locals | O1g2 | 64 | 1.906 | 2.043 | 1.990 | 1.990 |
+| elseif_locals | O1g2 | 128 | 1.986 | 1.954 | 2.003 | 2.003 |
+| elseif_locals | O1g2 | 256 | 2.176 | 1.924 | 2.011 | 2.011 |
+| elseif_locals | O1g2 | 512 | 2.406 | 2.126 | 2.006 | 2.006 |
+| elseif_locals | O2g0 | 64 | 1.721 | 1.926 | 1.984 | 1.984 |
+| elseif_locals | O2g0 | 128 | 1.883 | 1.849 | 1.999 | 1.999 |
+| elseif_locals | O2g0 | 256 | 2.041 | 1.932 | 2.010 | 2.010 |
+| elseif_locals | O2g0 | 512 | 2.140 | 2.229 | 2.005 | 2.005 |
+
+</details>
