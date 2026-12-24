@@ -2476,3 +2476,530 @@ local function run(a, b, c, d)
 end
 print(run(true, false, false, false), run(false, true, false, false))
 print(run(false, false, true, true), run(false, false, false, false))
+
+--== DA01_found_case_forin_tail
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for _, f in ipairs({}) do print("x", f()) end
+print(a)
+
+--== DA02_numeric_for_tail
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print("i", i) end
+print(a)
+
+--== DA03_while_tail
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+local i = 0
+while i < 2 do
+	i += 1
+	print("w", i)
+end
+print(a)
+
+--== DA04_repeat_tail
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+local i = 0
+repeat
+	i += 1
+	print("r", i)
+until i >= 2
+print(a)
+
+--== DA05_loop_not_adjacent
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+print("between", a)
+local t = {}
+for k = 1, 3 do t[k] = k * a end
+print(#t, t[3])
+
+--== DA06_in_function_body
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(p)
+	local a
+	if ((M.N(p) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+		a = 5
+	else
+		a = 10
+	end
+	for i = 1, 2 do
+		a += i
+	end
+	return a
+end
+print(g(3), g(20))
+
+--== DA07_two_swapped_in_chain
+--@ absent: state machine
+--@ present: N(4) >=
+--@ present: N(2) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) >= M.N(1)) and (M.N(2) > M.N(9))) or (M.N(4) >= M.N(4)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA08_not_swapped_in_chain
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if ((M.N(3) > M.N(10)) and not (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA09_or_and_mix
+--@ absent: state machine
+--@ present: N(2) >
+--@ present: N(3) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if (M.N(1) == 1 or M.N(2) > M.N(9)) and (M.N(3) >= M.N(4) or M.N(5) == 5) then
+	a = 5
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA10_nested_if_in_else
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if M.N(1) == 2 then
+	a = 1
+else
+	if ((M.N(3) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(1)) then
+		a = 5
+	else
+		a = 10
+	end
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA11_elseif_ladder
+--@ absent: state machine
+--@ present: N(2) >=
+--@ present: N(7) >=
+--@ present: N(1) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a
+if M.N(1) > M.N(2) then
+	a = 1
+elseif (M.N(3) > M.N(10) and M.N(2) >= M.N(9)) or 6 == M.N(1) then
+	a = 5
+elseif M.N(7) >= M.N(8) then
+	a = 7
+else
+	a = 10
+end
+for i = 1, 2 do print(i) end
+print(a)
+
+--== DA12_inside_loop_body
+--@ absent: state machine
+--@ present: N(2) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local s = 0
+for k = 1, 3 do
+	if ((M.N(k) > M.N(10)) and (M.N(2) >= M.N(9))) or (6 == M.N(k)) then
+		s += 1
+	else
+		s += 10
+	end
+	for j = 1, 2 do s += j end
+end
+print(s)
+
+--== DA13_value_context
+--@ absent: N(9) <=
+--@ absent: N(1) <
+--@ present: N(2) >=
+--@ present: N(5) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local b = M.N(2) >= M.N(9)
+local c = M.N(5) > M.N(1)
+print(b, c)
+
+--== DA14_if_assign_value_region
+--@ absent: N(9) <
+--@ present: N(2) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local x
+if M.N(2) > M.N(9) then
+	x = "gt"
+else
+	x = "le"
+end
+print(x)
+
+--== DA15_while_condition
+--@ absent: <=
+--@ present: N(5) >=
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local i = 0
+while M.N(5) >= M.N(i) do
+	i += 2
+end
+print(i)
+
+--== DA16_repeat_until_condition
+--@ absent: N(3) <
+--@ present: ) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local i = 0
+repeat
+	i += 1
+until M.N(i) > M.N(3)
+print(i)
+
+--== DA17_two_operand_and
+--@ absent: N(2) <
+--@ present: N(5) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a = 0
+if M.N(1) == 1 and M.N(5) > M.N(2) then
+	a = 1
+end
+print(a)
+
+--== DA18_return_value
+--@ absent: N(4) <
+--@ present: ) >=
+--@ present: ) >
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local function g(p)
+	return M.N(p) >= M.N(4), M.N(p) > M.N(4)
+end
+print(g(3), g(4), g(5))
+
+--== DA19_constant_left_kept
+-- DA: a constant evaluated before the other operand keeps its side (the Printer FLIP would load it after the call)
+--@ absent: >= 5
+--@ absent: > 3
+--@ present: 5 <=
+--@ present: 3 <
+local M = setmetatable({}, nil)
+function M.N(i)
+	return i
+end
+local a = 0
+if 5 <= M.N(9) then
+	a = 1
+end
+local b = 3 < M.N(2)
+print(a, b)
+
+--== RD2A_01_SV07_repeat_with_captured_locals
+-- read1 survey #2a (SV07): a repeat whose body locals are captured printed as `while true do .. if c then break end end`
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until g >= 2 or u > 7
+--@ absent: while true do
+local F = {}
+local g = 0
+repeat
+	g += 1
+	local u = g * 3
+	F[#F + 1] = function()
+		return u
+	end
+	local c = #F
+	F[#F + 1] = function()
+		c += 1
+		return c
+	end
+until g >= 2 or u > 7
+print(#F, F[1](), F[2](), F[3](), F[4]())
+
+--== RD2A_02_repeat_captured_simple_until
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until n >= 3
+--@ absent: while true do
+local F = {}
+local function build()
+	local n = 0
+	repeat
+		n += 1
+		local k = n * 10
+		F[#F + 1] = function()
+			return k
+		end
+	until n >= 3
+	return n
+end
+print(build(), F[1](), F[2](), F[3]())
+
+--== RD2A_03_repeat_captured_with_break
+-- O1/O2 only: at O0 the loop's exit is a bare CLOSEUPVALS falling into the return and the closed `break` jumps past it,
+-- so Structurer:loop's v13e continuation (tails) prints `while true` first (pre-existing, v4n too; not addressed here)
+--@ configs: O1g2 O2g2
+--@ present: until i >= 4
+--@ absent: while true do
+local F = {}
+local function run(stop)
+	local i = 0
+	repeat
+		i += 1
+		local v = i + 100
+		F[#F + 1] = function()
+			v += 1
+			return v
+		end
+		if i == stop then
+			break
+		end
+	until i >= 4
+	return i
+end
+print(run(2), run(9), #F, F[1](), F[1](), F[#F]())
+
+--== RD2A_04_repeat_captured_until_reads_captured
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until total > 20 or s > 8
+--@ absent: while true do
+local F = {}
+local total = 0
+repeat
+	local s = total + 3
+	F[#F + 1] = function()
+		s *= 2
+		return s
+	end
+	total += s
+until total > 20 or s > 8
+print(total, F[1](), F[#F]())
+
+--== RD2A_05_nested_repeat_captured
+--@ configs: O0g2 O1g2 O2g2
+--@ present: until b >= 2
+--@ present: until a >= 2
+--@ absent: while true do
+local F = {}
+local a = 0
+repeat
+	a += 1
+	local b = 0
+	repeat
+		b += 1
+		local p = a * 10 + b
+		F[#F + 1] = function()
+			return p
+		end
+	until b >= 2
+until a >= 2
+print(#F, F[1](), F[2](), F[3](), F[4]())
+
+--== RD2A_06_while_true_break_with_capture_stays_while
+-- control: a while-true loop ending in `if c then break end` with a captured local keeps its shape at O0 (its break
+-- closes the capture itself: `CLOSEUPVALS; JUMP exit`); at O1/O2 it is bytecode-identical to `repeat .. until n >= 3`
+-- (AMBIG), where printing the repeat is fine
+--@ configs: O0g2
+--@ present: while true do
+--@ absent: repeat
+local F = {}
+local n = 0
+while true do
+	n += 1
+	local q = n
+	F[#F + 1] = function()
+		return q
+	end
+	if n >= 3 then
+		break
+	end
+end
+print(n, F[1](), F[3]())
+
+--== SR1_36_compound_rhs_without_parentheses
+-- read1 survey item 4 (= style_survey SV11): Luau parses `x op= exp` with a whole expression on the right; bc92e7e8
+-- printed `value += (step or 1)` and `total += (a + (b or 0))`
+--@ configs: O0g2 O1g2 O2g2
+--@ present: value += step or 1
+--@ present: total += a + (b or 0)
+--@ absent: += (
+local function bump(value, step, a, b)
+	value += step or 1
+	local total = 0
+	total += a + (b or 0)
+	return value, total
+end
+print(bump(1, nil, 2, nil), bump(1, 5, 2, 3))
+
+--== SR1_37_compound_rhs_other_operators
+-- read1 survey item 4: `-=`, `*=`, `//=` with lower-precedence right-hand sides, a table field target and an
+-- if-expression on the right
+--@ configs: O0g2 O1g2
+--@ present: x -= a - b
+--@ present: y *= a + b
+--@ present: t.n //= a + 1
+--@ present: x += if a < b then 1 else 2
+--@ absent: = (
+local function ops(a, b)
+	local x, y = 100, 3
+	local t = {n = 50}
+	x -= a - b
+	y *= a + b
+	t.n //= a + 1
+	x += if a < b then 1 else 2
+	return x, y, t.n
+end
+print(ops(4, 1), ops(1, 4))
+
+--== SR1_38_local_without_nil_initializer
+-- read1 survey item 4 (= style_survey SV13): `local fib` and `local conn` printed as `local fib = nil` /
+-- `local conn = nil` (Luau compiles both forms to the same code)
+--@ configs: O0g2 O1g2
+--@ present: local fib
+--@ absent: = nil
+local fib
+fib = function(n)
+	if n < 2 then
+		return n
+	end
+	return fib(n - 1) + fib(n - 2)
+end
+local function connect(flag)
+	local conn
+	if flag then
+		conn = "on"
+	end
+	return conn
+end
+print(fib(10), connect(true), connect(false))
+
+--== DA_RD11_CF1_and_or_condition_with_else_then_any_loop_whole_function_state_machine
+-- fix_close close hunt (2026-11-04), readability, NOT close family (no capture in it): found by gen/mut_close.py seed 89
+-- (base FC_AX06 + the mutant's dump loop), reduced by line delta-debugging. An if/else whose condition is
+-- `(A and B) or C` with CALL operands, followed by ANY loop (for-in, numeric for, while; anywhere after it), turns the
+-- WHOLE function into a normal-mode state machine at O0 and O1 (g0-g2); O2 is structured. Correct output (behaviour
+-- passes), unreadable. Every build: v16j 9f81ae72, k16 789eb582, k28+sl3+a7 6fba9dc5, k43'' f273b9e4. Not triggered by
+-- `A or C`, `A and B`, local-variable operands, no else arm, or no loop after it. Structurer messages (diagnostic copy
+-- logging Structurer:unstructured) at O0g0: `conditional jump to 25 at pc 17` (the `and` arm's true edge into the
+-- then-block), `conditional jump to 27 at pc 23`, `unexpected jump to pc 28 at pc 26` (the then-arm's jump to the merge,
+-- which is the loop's setup). ROOT CAUSE (instrumented copy, Structurer:chain / conditionalBody logging): the middle
+-- operand `N(2) >= N(9)` compiles to `JUMPIFLE R(N(9)), R(N(2))` with N(2) evaluated first; the decompiler prints it in
+-- bytecode operand order `fn1(9) <= v3` and so must hoist `local v3 = fn1(2)` to keep the evaluation order. That
+-- statement makes the block fail Structurer:isCondOnly (`#b.stmts == 0`), so Structurer:chain stops at the first test
+-- (exits 11,19 instead of one 3-test chain with exits 25,27); the split chain is only structured by staging a `cond`
+-- flag AND duplicating the merge tail (without the loop the output is `cond = ...; if cond then if 6 == fn1(1) then
+-- v1 = 5 print(v1) return end else v1 = 5 print(v1) return end v1 = 10 print(v1)`), and a tail holding a loop is not
+-- duplicable -> state machine. Variants: the same condition written in bytecode order `(N(10) < N(3)) and (N(9) <=
+-- N(2))` or with only the FIRST operand swapped is structured at all levels; `A or (B > C)` / `A and (B > C)` too.
+-- Suggested fix direction (not implemented): print a comparison whose right operand was evaluated first as the swapped
+-- comparison (`N(2) >= N(9)`; Luau compiles `x >= y` to `LE y, x` with x evaluated first: same bytecode, no hoist).
+-- Ledger: an RD11 trigger (normal-mode state-machine fallbacks; fix_gij) or a lifter readability row -- lead decides.
+--@ absent: state machine
+local function N(i) return i end
+local a
+if ((N(3) > N(10)) and (N(2) >= N(9))) or (6 == N(1)) then
+	a = 5
+else
+	a = 10
+end
+for _, f in ipairs({}) do print("x", f()) end
+print(a)

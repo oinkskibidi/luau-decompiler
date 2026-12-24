@@ -669,7 +669,8 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		return e.code .. "(" .. self:exprList(e.args, fctx) .. ")"
 	elseif t == "bin" then
 		local op, l, r = e.op, e.l, e.r
-		if FLIP[op] and l.t == "k" and r.t ~= "k" then
+		-- v16k fix_close (DA): not a comparison whose orientation the lift took from the evaluation order (Lifter:cond)
+		if FLIP[op] and l.t == "k" and r.t ~= "k" and not e.srcOrder then
 			op = FLIP[op]
 			l, r = r, l
 		end
@@ -786,14 +787,35 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		-- on the indent. closure / iife raise Printer.SPEC_ABORT before any effect: the table is then rendered the
 		-- old way (copy with noSpec).
 		if not self.specTable and not e.reindented and not e.noSpec and #e.items > 0 then
-			local errors0, indent0 = self.errors, fctx.indent
+			-- v16k perf_c1 (AYC): scopes too: a closure's dispatch wrapper pushes one on this context
+			local errors0, indent0, scopes0 = self.errors, fctx.indent, #fctx.scopes
+			-- v16k perf_c1 (AYC-k): fix_f's cast markers "\3id\4" / "\5id\4" carry id = #self.fixfSites (one registration
+			-- per render) and count in the width test below. The old render of a closure-containing table (abort at its
+			-- first closure, then the double render) registers each of its sites again: a speculation that entered a
+			-- closure keeps its single render only if it registered no site; else it ends where the old one aborted, at
+			-- its first closure, the sites truncated to that point (as Printer:functionBody drops a discarded attempt's)
+			local sites0 = #self.fixfSites
+			self.specSites, self.specClosure = sites0, nil
 			self.specTable = true
 			local ok, res = pcall(self.expr, self, e, fctx, ctxPrec)
 			self.specTable = nil
+			local entered = self.specClosure
+			self.specClosure = nil
+			if ok and entered and #self.fixfSites > sites0 then
+				ok, res = false, Printer.SPEC_ABORT
+			end
 			if ok then
 				return res
 			elseif res ~= Printer.SPEC_ABORT then
 				error(res, 0)
+			end
+			if entered then
+				for k = #self.fixfSites, sites0 + 1, -1 do
+					self.fixfSites[k] = nil
+				end
+			end
+			while #fctx.scopes > scopes0 do
+				fctx:popScope()
 			end
 			self.errors, fctx.indent = errors0, indent0
 			local copy = table.clone(e)
@@ -1109,8 +1131,22 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 		local ind = string.rep("\t", base + 1)
 		return "{\n" .. ind .. table.concat(out, ",\n" .. ind) .. "\n" .. string.rep("\t", base) .. "}"
 	elseif t == "closure" then
+		-- v16k perf_c1 (AYC): a closure renders inside a speculation (its effects are idempotent since ledger BD), unless
+		-- a function of its subtree is printed through functionBody's dispatch pcall, which would catch an abort
+		if self.specTable and self:specDispatch(self.chunk.protos[e.proto]) then
+			error(Printer.SPEC_ABORT)
+		end
 		if self.specTable then
-			error(Printer.SPEC_ABORT) -- v16k perf_c1 (AY): state effects: the enclosing table renders the old way
+			-- v16k perf_c1 (AYC-k): a site registered since the speculation started: the old render registers it again
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			self.specClosure = true
+			local s = self:closure(e, fctx, nil)
+			if #self.fixfSites > self.specSites then
+				error(Printer.SPEC_ABORT)
+			end
+			return s
 		end
 		return self:closure(e, fctx, nil)
 	elseif t == "method" then
@@ -1150,6 +1186,92 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 	end
 	self.errors += 1
 	return "--[[?" .. tostring(t) .. "]]nil"
+end
+
+-- v16k perf_c1 (AYC): would P or a function nested in it be printed through Printer:functionBody's dispatch pcall (the
+-- same condition)? Cached on P (structErrors / failed / options are fixed while printing)
+-- v16k perf_c1 (R6): the walk runs on an explicit stack, not on the Luau call stack: accepted, unused ACYCLIC child
+-- metadata may nest any number of protos (a chain of ~20k overflowed the recursion this replaces). Frames = 4 slots
+-- (proto, list, last key, stage 1 = its children P.p / 2 = its closure constants P.k); `next` visits a list in the
+-- order of the former `for _, x in list` (plain table: array part, then hash part). Same protos in the same order, same
+-- early exit on the first true, same in-progress mark (R5) and the same cache writes in the same sequence as before.
+function Printer:specDispatch(P)
+	if not P then
+		return false
+	end
+	local v = P.specDispatch
+	if v ~= nil then
+		return v
+	end
+	local o, protos = self.options, self.chunk.protos
+	local st, n = {}, 0
+	local Q, r = P, false -- Q = a proto to enter (no cached answer); r = the answer the last finished walk returned
+	while true do
+		if Q then
+			if not Q.failed and ((Q.structErrors or 0) > 0 or o.forceDispatch) and o.dispatchFallback ~= false then
+				Q.specDispatch = true
+				r = true
+			else
+				-- v16k perf_c1 (R5): in progress = true. Accepted child metadata may be cyclic (a proto listing itself,
+				-- an ancestor or a proto that lists it back): a walk that returns to a proto in progress answers true ->
+				-- the speculation aborts and the table renders the old way (the base's double render). Never read when
+				-- the child graph is acyclic (then every answer is the one before).
+				Q.specDispatch = true
+				st[n + 1], st[n + 2], st[n + 3], st[n + 4] = Q, Q.p or {}, nil, 1
+				n += 4
+				r = false
+			end
+			Q = nil
+		end
+		if n == 0 then
+			return r
+		end
+		local F = st[n - 3]
+		if r then
+			-- a nested walk answered true: so does F (the former loops' break)
+			F.specDispatch = true
+			st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+			n -= 4
+		else
+			local list, key, stage = st[n - 2], st[n - 1], st[n]
+			local C, more = nil, false
+			while true do
+				local x
+				key, x = next(list, key)
+				if key == nil then
+					if stage == 2 then
+						break
+					end
+					-- v16k perf_c1 (R5): then the functions F's closure constants create (DUPCLOSURE): the printer
+					-- reaches them too. Compiler output also lists each of them as a child (no change there); otherwise
+					-- this edge can only turn a speculation into the old render
+					stage = 2
+					list = F.k or {}
+				elseif stage == 1 then
+					C, more = protos[x], true
+					break
+				elseif x.type == "closure" then
+					C, more = protos[x.proto], true
+					break
+				end
+			end
+			if more then
+				st[n - 2], st[n - 1], st[n] = list, key, stage
+				if C then
+					local cv = C.specDispatch
+					if cv == nil then
+						Q = C
+					else
+						r = cv
+					end
+				end
+			else
+				F.specDispatch = false
+				st[n - 3], st[n - 2], st[n - 1], st[n] = nil, nil, nil, nil
+				n -= 4
+			end
+		end
+	end
 end
 
 function Printer:capNames(e, fctx, rename)
@@ -1741,6 +1863,47 @@ end
 -- it (the same statement: the values are evaluated and assigned the same way). Not recorded: an empty constructor
 -- (Luau sizes `local t = {}` from the stores that follow it), a global or global path (a never-assigned local
 -- holding a builtin is called as the builtin), closures, `_`, and the dispatch printer (its own variables).
+-- v16k read1 (C4 k-line port, #62): after the whole chunk is printed (wraps and hoists placed), a line that
+-- Printer:assign marked with \17 (a new local whose every value is a nil constant) drops ` = nil` / ` = nil, nil`
+-- while it is still a declaration: `local fib` for `local fib = nil` (Luau compiles both alike). A declaration that
+-- fix_scopes' D1 planner hoisted before a wrap (`fib = nil` stays in place: the reset on every pass) loses only the
+-- marker; so does any marked line of another shape (kept as printed)
+function Printer:nilDeclResolve(body)
+	-- v16k perf_c1 (c4lin): gsub(body, "([^\n]*)\17", resolve) retried its greedy line scan at every position (cost ~
+	-- sum of squared line lengths). Same result in linear time: per line holding a "\17", the text from the line start
+	-- through its LAST "\17" becomes resolve(the text before that "\17"); every other byte is kept
+	local function resolve(line)
+		local decl, rest = string.match(line, "^(\t*local .-) = nil(.*)$")
+		if decl and string.gsub(rest, ", nil", "") == "" then
+			return decl
+		end
+		return line
+	end
+	local i = string.find(body, "\17", 1, true)
+	if not i then
+		return body
+	end
+	local out, from = {}, 1
+	while i do
+		local s = i
+		while s > from and string.byte(body, s - 1) ~= 10 do
+			s -= 1
+		end
+		local e = string.find(body, "\n", i, true)
+		local j = string.find(body, "\17", i + 1, true)
+		while j and (not e or j < e) do
+			i = j
+			j = string.find(body, "\17", i + 1, true)
+		end
+		table.insert(out, string.sub(body, from, s - 1))
+		table.insert(out, resolve(string.sub(body, s, i - 1)))
+		from = i + 1
+		i = j
+	end
+	table.insert(out, string.sub(body, from))
+	return table.concat(out)
+end
+
 function Printer:noteHoistable(fctx, out, vars, values)
 	if fctx.dispatch then
 		return
@@ -3967,7 +4130,9 @@ function Printer:assign(s, fctx, out)
 			end
 			self:fixfAssign(var, v, fctx) -- v16k fix-f
 			if v.t == "bin" and COMPOUND[v.op] and v.l.t == "reg" and v.l.r == r then
-				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1)))
+				-- v16k read1 (C4, #62): Luau parses `x op= exp` with a whole expression on the right (x op (exp)): no
+				-- parentheses around it (`x += (a + b)` printed for `x += a + b`)
+				self:line(out, fctx, var.name .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0))
 				return
 			end
 			if v.t == "closure" then
@@ -4136,7 +4301,11 @@ function Printer:assign(s, fctx, out)
 			self:line(out, fctx, name .. " = " .. str)
 			return
 		end
-		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str)
+		-- v16k read1 (C4, #62): `local fib` for `local fib = nil` (the same LOADNIL / constant-nil local in Luau). The
+		-- line keeps ` = nil` plus the marker \17 until the chunk is printed, so fix_scopes' D1 planner records and
+		-- hoists it exactly as before; Printer:nilDeclResolve then drops ` = nil` where it is still a declaration
+		local nilMark = (v.t == "k" and v.kind == "nil") and "\17" or ""
+		self:line(out, fctx, "local " .. name .. self:fixfMark(declared, fx) .. " = " .. str .. nilMark)
 		self:noteHoistable(fctx, out, { declared }, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -4231,7 +4400,15 @@ function Printer:assign(s, fctx, out)
 			noteWeb(fctx, tg.r, s.pc, #targets == 1 and values[1] or nil)
 			names[n] ..= self:fixfMark(vars[n], fxs[n])
 		end
-		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr)
+		-- v16k read1 (C4, #62): `local a, b` for `local a, b = nil, nil` (marker \17: see the single-target case)
+		local allNil = #values == #targets
+		for _, v in values do
+			if not (v.t == "k" and v.kind == "nil") then
+				allNil = false
+				break
+			end
+		end
+		self:line(out, fctx, "local " .. table.concat(names, ", ") .. " = " .. valueStr .. (allNil and "\17" or ""))
 		self:noteHoistable(fctx, out, vars, values) -- v16k fix_scopes D1: may move before a wrap (case R)
 		return
 	end
@@ -4287,7 +4464,8 @@ function Printer:assign(s, fctx, out)
 			tgSide = false
 		end
 		if v.t == "bin" and COMPOUND[v.op] and eqExpr(v.l, tg1) and not tgSide then
-			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, PREC[v.op] + (RIGHT[v.op] and 0 or 1))))
+			-- v16k read1 (C4, #62): the right-hand side is a whole expression (see the register case above)
+			self:line(out, fctx, guardLine(ts[1] .. " " .. v.op .. "= " .. self:expr(v.r, fctx, 0)))
 			return
 		end
 	end
