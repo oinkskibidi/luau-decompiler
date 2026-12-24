@@ -1,9 +1,8 @@
 # Testing the decompiler
 
-**Project agents: no local tests on the owner's laptop.** Reserve its CPU
-for agents. Use Git, `gh`, file editing and the read-only capacity helpers
-locally. Run every check on GitHub Actions, including actionlint, Python
-compilation, bundle tests, gates, hunts, reductions and benchmarks. Push a
+Run every check on GitHub Actions, including actionlint, Python compilation,
+bundle tests, gates, hunts, reductions and benchmarks. Locally, use only Git,
+`gh`, file editing and the read-only capacity helpers. Push a
 branch, open a PR and inspect `gh pr checks` and `gh run view --log-failed`.
 The Python examples below describe commands on a runner, not local validation.
 Runners use Python 3.12 and `python -m pip install -r requirements.txt` from
@@ -129,7 +128,7 @@ same format as `style`, with the respective part name as the first word.
 See [k55 suites](SUITES.md) for case directives, fixture setup and ungated files.
 
 Suite, module and fuzz keys use the failure kind before the colon, not the diagnostic
-text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`),
+text. Use the generator name (`fuzz_r1`, `fuzz_r2`, `fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7`, `fuzz_r8`),
 not its chunk name. Style and fallback keys identify one case/configuration.
 Historical seeds are tracked by seed number. Robustness uses the truncation
 offset for accepted truncations and non-string errors, or `flip` for a
@@ -210,7 +209,7 @@ This is a snapshot, not a reservation; coordinate concurrent launches.
 ## Hunting new failures (`hunt.yml`)
 
 Provide a repository-relative `build`, `generator` (`fuzz_r1`, `fuzz_r2`,
-`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5` or `fuzz_r6`), `seeds` as `start:count`, 1–8 `shards`,
+`fuzz_r3b`, `fuzz_r3a2`, `fuzz_r4`, `fuzz_r5`, `fuzz_r6`, `fuzz_r7` or `fuzz_r8`), `seeds` as `start:count`, 1–8 `shards`,
 comma-separated `modes`, and optionally a `known` file. For example:
 
 ```sh
@@ -224,6 +223,15 @@ for all keys (`generator [mode] seed config kind`); the step summary shows
 up to 500. Raw shard logs are separate artifacts. Known keys and `badtest`
 results are excluded. Finding a bug does not fail a hunt; invalid inputs,
 failed workers and missing or incomplete logs do.
+
+Set `cross=true` to run cross-level comparisons **instead** of the default
+same-level checks. Use `normal`, `roblox` or both; `forced` is ignored and
+cannot be the only mode. At each debug level, check O1 to O2 and O2 to O1.
+At g2 only, also check O0 to O1 and O0 to O2. The original must run at both
+levels. Decompile the first level's bytecode and compile the result at the
+second level. Its whole trace must match one of the two original traces.
+Cross runs ignore `known` and report keys like
+`cross:fuzz_r1 [normal] 80001 O1g1->O2g1 mismatch`.
 
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
@@ -257,9 +265,14 @@ with hand-written copies, long, reassigned, nested and multi-local constructors,
 `setfenv`. They also add new observers: `select("#", ...)` and `table.pack(...).n`
 through inlined calls, `getmetatable`/`rawequal`/`rawlen` identity,
 `coroutine.running`/`isyieldable` inside inlined helpers, and `xpcall` handlers
-that read `debug.info` frames. Use `--dump SEED` to reproduce one. The CI
-helper tests run seeds 0–44 and 1000000–1000063 on the reference VM at all
-nine configs.
+that read `debug.info` frames. From 2000000 onward, the five tuned families
+that found nothing on main are replaced. The new ones call small inlinable
+helpers that report their caller and stack depth from varied expression contexts,
+call multret helpers in truncating and expanding positions, compare closures with
+`rawequal` (shared versus fresh closures), and observe frames from inside coroutines
+and `xpcall` handlers. Use `--dump SEED` to reproduce one. The CI helper tests run
+seeds 0–44, 1000000–1000063 and 2000000–2000063 on the reference VM at all nine
+configs.
 
 `fuzz_r6` selects by `seed % 5`: byte strings and long brackets, adjacent
 floats and constant folding, compound proxy updates, iterator mutation and
@@ -268,6 +281,24 @@ length and two sums so replacement characters in a decoded trace cannot
 hide a single changed byte. Iteration updates existing entries only; numeric
 loops stop after at most 12 steps even when the next value rounds back to
 the current one. CI runs seeds 0–99 at all nine reference configurations.
+
+`fuzz_r7` selects by `seed % 4`: proxy operator logs, NaN and signed-zero
+branches and bounds, nested interpolation with logged calls, then fractional
+loops near 2^53. Small local helpers exercise inlining at O2. Numeric loops
+stop after at most 16 iterations even if the counter value stops advancing.
+Use `--dump SEED` to inspect a program. CI checks seeds 0–79 for successful
+reference execution at all nine configurations.
+
+`fuzz_r8` targets code that the first coverage map
+(`docs/COVERAGE_R1.md`) found unexecuted, selecting by `seed % 5`:
+- `repeat ... until` and `while` loops whose `continue` is the last back edge, with outer locals written after a
+  `continue` and captured.
+- Exponents of 2, 0.5 or 3 written as `k - x` or `k / x`.
+- Multiple results and varargs kept across calls, including nesting beyond the inline depth bound.
+- Functions with enough definitions and reads of one local to switch def-use analysis to its lazy mode.
+- Method calls on copied receivers inside value expressions.
+
+Every loop has an iteration cap. CI runs seeds 0–29 at all nine configs.
 
 ## Reducing a failure (`reduce.yml`)
 
@@ -290,6 +321,33 @@ verifies the result again. For `mismatch`, it ignores hexadecimal addresses
 even if earlier lines are removed. A non-reproducing input, including an
 `address_only` difference, fails the job. Copy the
 Luau source from the summary or download `reduced-case/reduced.luau`.
+
+For the example cross key, use the same build and `-f generator=fuzz_r1
+-f seed=80001 -f 'config=O1g1->O2g1' -f mode=normal -f kind=mismatch`.
+The reducer checks the full trace against both endpoints, rejects address-only
+differences from either and preserves the first differing line pair for each.
+
+## Coverage map (`equiv.yml`, `coverage=true`)
+
+`tests/coverage_r1.py` shows which decompiler code the suites and generators
+never execute. It inserts counter statements into a copy of the build on the
+same lines, so build line numbers do not change. Counters go at function
+entries, statement-level `then`/`elseif`/`else` arms, loop, `repeat` and `do`
+bodies, and the missing `else` of an if statement. If-expressions are left
+unchanged. Each of 4 shards decompiles its inputs with both the plain and the
+instrumented build, in normal and forced mode at all nine configs. Any
+difference between the two outputs fails the run. Inputs are the live suite
+(hand, regress, regress.d), `style`, `style_forced`, the module cases and
+fixtures, and about 300 seeds of each generator. `fuzz` scales the generator
+seed counts in percent (100 = the defaults in `GENERATOR_SEEDS`). The
+`coverage-report` artifact maps every counter to `src/` module and line. It
+lists uncovered functions and uncovered branches inside functions that ran,
+and the code only generators reach. Short `error(`/`assert(` bodies are
+skipped. `new` must be a repository path generated from the current `src/`.
+
+```sh
+ci_dispatch.sh equiv.yml BRANCH -f coverage=true -f new=builds/LuauDecompiler_v17_wip.luau -f fuzz=100
+```
 
 ## Relative speed
 
@@ -481,8 +539,11 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r3a2.py BUILD S N MODES` | Harder deterministic control-flow and lifetime cases. |
 | `fuzz_r3b.py BUILD S N MODES` | Inlining, expression order, constants and data. |
 | `fuzz_r4.py BUILD S N MODES` | Interacting effects, sparse moves, constant and register boundaries. |
+| `coverage_r1.py run BUILD --shard K/N --out F.json` | Statement coverage of a build over suites and generators; `report` maps it to `src/`. |
 | `fuzz_r5.py BUILD S N MODES` | Call frames after inlining, table layout, folding with a replaced environment, local and register limits. |
 | `fuzz_r6.py BUILD S N MODES` | Literal round trips, assignment order and iteration. |
+| `fuzz_r7.py BUILD S N MODES` | Proxy operators, floating-point conditions, interpolation and fractional loops. |
+| `fuzz_r8.py BUILD S N MODES` | Coverage-guided: repeat/continue, reverse constants, kept multret, lazy def-use, method order. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
 | `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |

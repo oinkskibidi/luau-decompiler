@@ -361,7 +361,9 @@ function FuncCtx:freshDebugLocal(r, pc, var)
 				end
 			end
 		end
-		if starts then
+		-- The multi-local scan can only find a start for r at or after nextPc.
+		-- Check this after the direct positions: a recursive closure can start at pc.
+		if starts or #lvs == 0 or lvs[#lvs].startpc < nextPc then
 			break
 		end
 		startPc = FuncCtx.multiLocalStart(p, r, nextPc)
