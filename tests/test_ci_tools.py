@@ -1,7 +1,8 @@
 """Small hosted checks for the manual workflow helpers."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ import fuzz_r7
 import fuzz_r8
 import harness_r3 as H
 import hunt_r1
+import scale_r3
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
@@ -70,6 +72,20 @@ class WorkflowTools(unittest.TestCase):
                 for i, build in enumerate(points[-1]["builds"]):
                     self.assertEqual(build["samples"], [initial] * 3 + [1] * 5 + [0.375 + i / 8])
                     self.assertEqual(build["cpu_ratio"], (0.75, 1)[i])
+
+    def test_scaling_family_configs(self):
+        args = ["scale_r3.py", "--base", "base", "--candidates", "copy", "--families", "straight,deinline_methods"]
+        build = {"spec": "test", "commit": "test", "sha256": "same"}
+        with (TemporaryDirectory() as tmp, chdir(tmp), patch("sys.argv", args),
+              patch("scale_r3.resolve", return_value=(build, b"")), patch("scale_r3.Runner") as runner):
+            runner.return_value.run.return_value = (2, b"output")
+            scale_r3.main()
+            shard = Path("scale-0.json")
+            rows = json.loads(shard.read_text())["rows"]
+            self.assertEqual([(r["family"], r["config"]) for r in rows],
+                             [("straight", "O2g0"), ("straight", "O1g2"),
+                              ("deinline_methods", "O2g1"), ("deinline_methods", "O2g2")])
+            self.assertEqual(scale_r3.report([shard]), 0)
 
     def test_scaling_verdict(self):
         def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):

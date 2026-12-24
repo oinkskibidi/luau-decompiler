@@ -449,7 +449,7 @@ If both builds have identical hashes, relative timing differences are A/A
 noise, not code changes. Dispatches append the report
 to `SCALING.md` on `speed-results`, including failing comparisons.
 
-Each family doubles its size parameter in O2g0 and O1g2. The base determines
+Each family doubles its size parameter in O2g0 and O1g2 by default. The base determines
 the last size (target 2–4 seconds, stopping before a projected overshoot or
 at a family cap). Compiler limits can make this much shorter. DU grows the
 backward child list chain of a compiled seed rather than source nesting.
@@ -462,6 +462,9 @@ grow loops with exits, arms with scoped locals and early returns respectively.
 and the length of their shared tail together, keeping nesting depth fixed.
 `many_captured` grows the number of distinct loop locals captured by reference,
 one closure per local, up to 192 to stay within the compiler's local limit.
+`deinline_methods` grows the number of module methods around two inlined
+`mirror` calls to expose whole-chunk retries (#192). It uses O2g1 and O2g2
+because O2 inlines the calls and de-inlining requires line information.
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive
@@ -485,7 +488,7 @@ avoids flagging constant savings as steeper growth while still catching
 quadratic growth from a small starting size. Linear
 families also require CPU and output-byte exponents at most 1.3. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #49, #64, #95–#102, #108 and #159–#161). They do not excuse new relative
+#41, #44, #46, #49, #64, #95–#102, #108, #159–#161, #168 and #192). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. A relative regression doesn't block promotion automatically. The lead weighs it
