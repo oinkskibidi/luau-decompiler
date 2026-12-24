@@ -71,7 +71,8 @@ order. Existing cases stay in place. Frozen snapshots do not read live files.
 The CI bundle job runs `tests/cross_power.py` across optimization and debug
 levels for saved reads and selected table-order cases. The entire trace must
 match one original endpoint, including both directions of the R19 and CG
-table-order comparisons in normal, forced and Roblox modes.
+table-order comparisons in normal, forced and Roblox modes. The computed-key
+case `DG_R19_UNKNOWN_MIX` still excludes forced O0-to-optimized pairs (#14).
 
 ## Non-gating behaviour triage
 
