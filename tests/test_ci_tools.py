@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -19,34 +21,70 @@ import fuzz_r8
 import harness_r3 as H
 import hunt_r1
 import scale_r3
+from check_robust_lanes import check_shard
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
+from robust_inputs import expected_inputs, lane_flips
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
+
+TESTS = Path(__file__).resolve().parent
+BUILD = TESTS.parent / "builds/LuauDecompiler_v17_wip.luau"
 
 
 class WorkflowTools(unittest.TestCase):
     def test_pr_gate_groups(self):
         common = [f"suite_{i}" for i in range(8)] + ["seeds", "style", "style_forced", "modules", "fbcount"]
         robust = [f"robust_{i}" for i in range(4)]
-        for draft, count in ((False, 8), (True, 2)):
-            with self.subTest(draft=draft):
+        for draft, count, lanes in ((False, 8, 1), (True, 2, 1), (False, 8, 8)):
+            with self.subTest(draft=draft, lanes=lanes):
                 env = dict(os.environ, BUILD="builds/LuauDecompiler_v17_wip.luau", TAG="pr",
                            FROZEN="", KNOWN="tests/known/v17_wip.txt", SUITE_SHARDS="8",
                            ROBUST_SHARDS="24", ROBUST_SUBSET="4", ROBUST="false" if draft else "true",
                            FUZZ1="0" if draft else "5000:200", FUZZ2="0" if draft else "350:100",
                            FUZZ3B="0", FUZZ3A2="0", SKIP="stress" if draft else "")
+                env.pop("ROBUST_LANES", None)
+                if lanes > 1:
+                    env["ROBUST_LANES"] = str(lanes)
                 plan = json.loads(subprocess.check_output(
                     ["bash", ".github/gate.sh", "--list-parts", "--groups", str(count)],
                     cwd=Path(__file__).resolve().parents[1], env=env))
                 groups = [group["parts"].split(",") for group in plan["groups"]]
-                expected = common if draft else common + robust + ["stress", "fuzz_r1_5000", "fuzz_r1_5100", "fuzz_r2_350"]
+                workers = robust if lanes == 1 else [f"{s}_lane_{i}" for s in robust for i in range(lanes)]
+                expected = common if draft else common + workers + ["stress", "fuzz_r1_5000", "fuzz_r1_5100", "fuzz_r2_350"]
                 self.assertEqual(len(groups), count)
                 self.assertCountEqual([part["name"] for part in plan["parts"]], expected)
                 self.assertCountEqual([part for group in groups for part in group], expected)
-                if not draft:
+                if lanes > 1:
+                    for i, group in enumerate(groups):
+                        self.assertEqual(group[:4], [f"{s}_lane_{i}" for s in robust])
+                elif not draft:
                     for shard in robust:
                         self.assertIn([shard], groups)
+
+    def test_robust_lane_offsets(self):
+        with TemporaryDirectory() as tmp:
+            suite = Path(tmp) / "small.luau"
+            suite.write_text('--== both\nreturn 1\n--== plain\n--@ modes: forced\nreturn "hello"\n'
+                             '--== encoded\n--@ modes: roblox\nreturn "' + "a" * 50000 + '"\n')
+            variants, points = check_shard(BUILD, suite, "0/1")
+            expected, _ = expected_inputs(H.load_cases(suite), 8)
+            self.assertEqual(variants, 12)
+            self.assertEqual(points, expected[1])
+
+    def test_robust_lane_mutations(self):
+        original = random.Random(1234)
+        streams = [random.Random(1234) for _ in range(8)]
+        for source in (bytes(range(70)), bytes(range(201)), b"short"):
+            expected = []
+            for _ in range(30):
+                b = bytearray(source)
+                for _ in range(original.randint(1, 4)):
+                    b[original.randrange(1, len(b))] = original.randrange(256)
+                expected.append(bytes(b))
+            for lane, rng in enumerate(streams):
+                self.assertEqual(list(lane_flips(rng, source, 300, lane, 8)), expected[lane::8])
+                self.assertEqual(rng.getstate(), original.getstate())
 
     def test_r7_reference(self):
         seeds = range(20 * len(fuzz_r7.FAMILIES))
@@ -343,6 +381,80 @@ class WorkflowTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reduce_case(src, status, "recompile")
         self.assertTrue(source_for("", "", "fuzz_r1", 0))
+
+
+class RobustLaneVerdict(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory(dir=TESTS, prefix="gate_")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        tag = root.name.removeprefix("gate_")
+        self.addCleanup((TESTS / f"log_gate_{tag}.txt").unlink, missing_ok=True)
+        (root / "hand_r1.luau").write_text("--== small\nreturn 1\n")
+        (root / "hand_r2.luau").write_text("")
+        (root / "regress.luau").write_text("")
+        known = root / "known.txt"
+        known.write_text("robust small O0g0 trunc 99999 # example\n")
+        self.cmd = [sys.executable, TESTS / "gate_r1.py", BUILD, tag, "--frozen", root, "--known", known,
+                    "--fuzz1", "0", "--fuzz2", "0", "--skip", "suite,seeds,stress,fbcount",
+                    "--robust-shards", "1", "--robust-lanes", "2"]
+        subprocess.run([*self.cmd, "--only", "robust_0_lane_0,robust_0_lane_1", "--fixed", "--jobs", "4"], check=True)
+        self.log = root / "robust_0_lane_1.txt"
+        self.meta = root / "robust_0_lane_1.meta.json"
+
+    def verdict(self, success=False):
+        proc = subprocess.run([*self.cmd, "--summarize"], text=True, stdout=subprocess.PIPE)
+        self.assertEqual(proc.returncode, 0 if success else 1, proc.stdout)
+        self.assertIn("VERDICT PASS" if success else "VERDICT FAIL", proc.stdout)
+        self.assertIn("1 xpass" if success else "0 xpass", proc.stdout)
+        return proc.stdout
+
+    def test_complete_lanes(self):
+        for lane in range(2):
+            name = f"robust_0_lane_{lane}"
+            cmd = json.loads((self.log.parent / f"{name}.meta.json").read_text())["cmd"]
+            self.assertEqual(cmd[1:3], ["memwatch_r1.py", "2500"])
+            self.assertEqual(cmd[-4:], ["--shard", "0/1", "--lane", f"{lane}/2"])
+            samples = (self.log.parent / f"{name}.rss.tsv").read_text()
+            self.assertRegex(samples, r"^\d+\t\d+\n")
+        out = self.verdict(success=True)
+        rollup = next(line for line in out.splitlines() if line.startswith("OK  robust_0 lanes=2 "))
+        original = subprocess.check_output([sys.executable, TESTS / "robust_r2.py", BUILD,
+                                            self.log.parent / "all.luau"], text=True)
+        counters = re.findall(r"(\w+)=(\d+)", original)
+        self.assertEqual(len(counters), 8)
+        self.assertEqual(re.findall(r"(\w+)=(\d+)", rollup.partition("lanes=2 ")[2]), counters)
+
+    def test_missing_lane(self):
+        self.log.unlink()
+        self.assertIn("BAD robust_0 failed or incomplete lanes: robust_0_lane_1", self.verdict())
+
+    def test_failed_lane(self):
+        meta = json.loads(self.meta.read_text())
+        meta["rc"] = 1
+        self.meta.write_text(json.dumps(meta))
+        self.assertIn("BAD robust_0_lane_1", self.verdict())
+
+    def test_stale_lane(self):
+        meta = json.loads((self.log.parent / "robust_0_lane_0.meta.json").read_text())
+        self.meta.write_text(json.dumps(meta))
+        self.assertIn("FAIL stale robust_0_lane_1", self.verdict())
+
+    def test_mismatched_lane(self):
+        text = self.log.read_text()
+        for field in ("chunks", "truncations", "corruptions", "decompiled", "nonstring_errors"):
+            with self.subTest(field=field):
+                self.log.write_text(re.sub(rf"\b{field}=\d+", f"{field}=99999", text))
+                self.assertIn("BAD robust_0_lane_1", self.verdict())
+
+    def test_lane_failure_attribution(self):
+        text = self.log.read_text().replace("accepted_truncations=0", "accepted_truncations=1")
+        self.log.write_text("TRUNC ACCEPTED small O0g0 2 / 40\n" + text)
+        out = self.verdict()
+        self.assertRegex(out, r"BAD robust_0_lane_1 .*\n +TRUNC ACCEPTED small O0g0 2 / 40")
+        (self.log.parent / "known.txt").write_text("robust small O0g0 trunc 2 # tracked\n"
+                                                 "robust small O0g0 trunc 99999 # example\n")
+        self.assertIn("XFAIL robust_0_lane_1: robust small O0g0 trunc 2", self.verdict(success=True))
 
 
 if __name__ == "__main__":

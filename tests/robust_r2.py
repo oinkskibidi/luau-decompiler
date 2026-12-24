@@ -1,26 +1,41 @@
-"""robust_r2.py BUILD TESTFILE [nflip] [--shard K/N] [--list-points] -- malformed-input checks. --shard K/N checks only the cases
+"""robust_r2.py BUILD TESTFILE [nflip] [--shard K/N] [--lane K/N] [--list-points [--raw-offsets]] -- malformed-input checks. --shard K/N checks only the cases
 whose index i has i % N == K (0 <= K < N), so N processes can run the whole check in parallel. r2 of robust_r1.py: identical checks, but for
 chunks longer than FULL bytes the truncations are sampled (both EDGE regions and every 7th interior position).
 Above BIG, use the smallest odd stride >= 7 that keeps the sum of interior prefix lengths at or below BIG's.
 Odd strides are coprime with the 4-byte instruction size, so every offset within instructions is still hit.
 The large generated regression cases (R054*, R058) made the exhaustive version quadratic in practice.
 --list-points only lists case, config, encoding, bytes, stride, count and SHA-256 of comma-separated offsets (TSV).
+--raw-offsets appends those offsets. --lane stripes each variant's truncations and each chunk's mutations by ordinal.
  1. every (sampled) strict truncation of every compiled case (plain and Roblox-encoded) must raise a clean error
  2. random byte corruption: decompile must return or raise a string error; never hang / crash the VM
  3. auto-detect ambiguity: count chunks whose plain AND 227-decoding both look valid
 """
-import hashlib, sys, random, time, pluau, harness_r3 as H
-from itertools import chain
-argv = sys.argv[1:]
-list_points = "--list-points" in argv
-if list_points:
-    argv.remove("--list-points")
-shard_k, shard_n = 0, 1
-if "--shard" in argv:
-    i = argv.index("--shard"); shard_k, shard_n = map(int, argv[i + 1].split("/")); del argv[i:i + 2]
-build, path = argv[0], argv[1]
-nflip = int(argv[2]) if len(argv) > 2 else 300
-src_dec = open(build).read()
+import argparse, hashlib, sys, random, time, pluau, harness_r3 as H
+from itertools import chain, islice
+from robust_inputs import BIG, DEFAULT_NFLIP, compiled_chunks, lane_flips, truncation_ranges
+
+
+def partition(value):
+    k, n = map(int, value.split("/"))
+    if not 0 <= k < n:
+        raise argparse.ArgumentTypeError("expected K/N with 0 <= K < N")
+    return k, n
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("build")
+parser.add_argument("path")
+parser.add_argument("nflip", nargs="?", type=int, default=DEFAULT_NFLIP)
+parser.add_argument("--shard", type=partition, default=(0, 1))
+parser.add_argument("--lane", type=partition, default=(0, 1))
+parser.add_argument("--list-points", action="store_true")
+parser.add_argument("--raw-offsets", action="store_true")
+args = parser.parse_intermixed_args()
+if args.raw_offsets and not args.list_points:
+    parser.error("--raw-offsets requires --list-points")
+shard_k, shard_n = args.shard
+lane, lanes = args.lane
+src_dec = open(args.build).read()
 L = pluau.Lua(); L.globals().set("DEC", L.load_chunk(src_dec, name="=dec")()[0])
 f = L.load_chunk("""local bc, key, forced, ctor, deinline = ...
 local o = {header=false, vectorCtor=ctor, deinline=deinline}
@@ -37,72 +52,51 @@ _k, offs = H.code_offsets(src_dec)
 def dec(bc, opts, forced=False):
     ok, ty, r = f(L.create_string(bc), 0, forced, *opts)
     return ok, ty, (r.as_bytes().decode(errors="replace") if hasattr(r, "as_bytes") else str(r))
-cases = [c for i, c in enumerate(H.load_cases(path)) if i % shard_n == shard_k]
-FULL, EDGE = 4096, 2048
-BIG = 49102  # Largest compiled variant at 821fbe2: R054d_guard_nesting_budget_across_nested_loops O2g2.
-MAX_INTERIOR_COST = sum(range(EDGE, BIG - EDGE, 7))
-
-
-def truncation_points(vlen):
-    if vlen <= FULL:
-        return 1, range(1, vlen)
-    stride = 7
-    interior = range(EDGE, vlen - EDGE, stride)
-    if vlen > BIG:
-        # Sum each candidate range in constant time, without walking the prefixes.
-        while len(interior) * (interior[0] + interior[-1]) // 2 > MAX_INTERIOR_COST:
-            stride += 2
-            interior = range(EDGE, vlen - EDGE, stride)
-    return stride, chain(range(1, EDGE), interior, range(vlen - EDGE, vlen))
-
-
+cases = H.load_cases(args.path)[shard_k::shard_n]
 trunc_acc = trunc_n = flips = flip_err = flip_ok = badtype = 0; ambig = 0; total = 0
-if not list_points:
+if not args.list_points:
     rng = random.Random(1234)
 t0 = time.time()
-for name, src in cases:
-    allowed, opts = H.case_directives(src)
+for name, O, g, opts, bc, allowed in compiled_chunks(cases):
+    total += 1
+    variants = []
     force_plain = "normal" not in allowed and "forced" in allowed
-    for O, g in ((0, 0), (2, 2), (1, 1)):
-        bc = H.compile_src(src, O, g)
-        if bc[:1] == b"\x00": continue
-        total += 1
-        variants = []
-        if "normal" in allowed or force_plain:
-            variants.append((bc, force_plain))
-        if "roblox" in allowed:
-            enc = H.roblox_encode(bc, offs(bc))[:-24]
-            if not list_points and amb(L.create_string(enc))[0]: ambig += 1; print("AMBIGUOUS", name, O, g, flush=True)
-            variants.append((enc, False))
-        for variant, forced in variants:
-            vlen = len(variant)
-            stride, points = truncation_points(vlen)
-            encoding = "plain" if variant is bc else "roblox"
-            if list_points:
-                offsets = list(points)
-                digest = hashlib.sha256(",".join(map(str, offsets)).encode()).hexdigest()
-                print(name, f"O{O}g{g}", encoding, vlen, stride, len(offsets), digest, sep="\t")
-                continue
-            if vlen > BIG:
-                print("TRUNC SAMPLE", name, f"O{O}g{g}", encoding, f"bytes={vlen} stride={stride}", flush=True)
-            for n in points:
-                trunc_n += 1
-                ok, ty, r = dec(variant[:n], opts, forced)
-                if ok: trunc_acc += 1; print("TRUNC ACCEPTED", name, f"O{O}g{g}", n, "/", len(variant), flush=True)
-                elif ty != "string": badtype += 1; print("NONSTRING ERROR", name, n, r[:100], flush=True)
-        if list_points:
+    if "normal" in allowed or force_plain:
+        variants.append((bc, force_plain))
+    if "roblox" in allowed:
+        enc = H.roblox_encode(bc, offs(bc))[:-24]
+        if lane == 0 and not args.list_points and amb(L.create_string(enc))[0]:
+            ambig += 1; print("AMBIGUOUS", name, O, g, flush=True)
+        variants.append((enc, False))
+    for variant, forced in variants:
+        vlen = len(variant)
+        stride, ranges = truncation_ranges(vlen)
+        points = islice(chain.from_iterable(ranges), lane, None, lanes)
+        encoding = "plain" if variant is bc else "roblox"
+        if args.list_points:
+            offsets = list(points)
+            raw = ",".join(map(str, offsets))
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            print(name, f"O{O}g{g}", encoding, vlen, stride, len(offsets), digest,
+                  *([raw] if args.raw_offsets else []), sep="\t")
             continue
-        flip_input, flip_forced = variants[0]
-        for _ in range(nflip // 10):
-            b = bytearray(flip_input)
-            for _ in range(rng.randint(1, 4)):
-                b[rng.randrange(1, len(b))] = rng.randrange(256)
-            flips += 1
-            ok, ty, r = dec(bytes(b), opts, flip_forced)
-            if ok: flip_ok += 1
-            elif ty != "string": badtype += 1; print("NONSTRING ERROR flip", name, r[:100], flush=True)
-            else: flip_err += 1
-if list_points:
+        if lane == 0 and vlen > BIG:
+            print("TRUNC SAMPLE", name, f"O{O}g{g}", encoding, f"bytes={vlen} stride={stride}", flush=True)
+        for n in points:
+            trunc_n += 1
+            ok, ty, r = dec(variant[:n], opts, forced)
+            if ok: trunc_acc += 1; print("TRUNC ACCEPTED", name, f"O{O}g{g}", n, "/", len(variant), flush=True)
+            elif ty != "string": badtype += 1; print("NONSTRING ERROR", name, n, r[:100], flush=True)
+    if args.list_points:
+        continue
+    flip_input, flip_forced = variants[0]
+    for b in lane_flips(rng, flip_input, args.nflip, lane, lanes):
+        flips += 1
+        ok, ty, r = dec(bytes(b), opts, flip_forced)
+        if ok: flip_ok += 1
+        elif ty != "string": badtype += 1; print("NONSTRING ERROR flip", name, r[:100], flush=True)
+        else: flip_err += 1
+if args.list_points:
     sys.exit(0)
 print(f"chunks={total} truncations={trunc_n} accepted_truncations={trunc_acc} ambiguous_autodetect={ambig}")
 print(f"corruptions={flips} decompiled={flip_ok} clean_errors={flip_err} nonstring_errors={badtype}  {time.time()-t0:.0f}s")

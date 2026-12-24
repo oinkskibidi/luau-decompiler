@@ -78,6 +78,14 @@ unless split with `--suite-shards N`. Robustness runs in six shards by default.
 `--chunk N` for fuzz chunk size (default 100) and `--fb` to count fuzz_r1
 fallbacks as well as suite fallbacks. Reduced runs do not qualify for promotion.
 
+`--robust-lanes N` splits each selected shard into `robust_K_lane_0` through
+`robust_K_lane_<N-1>`. The default `1` keeps the original `robust_K` command
+and log format. Skip whole shards, not individual lanes. Every lane compiles
+the same cases and takes every Nth offset starting at its lane index, restarting
+at zero for each variant. Each lane also generates the full seeded mutation
+sequence, checking only its share of each chunk's flips. Only lane zero checks
+encoding ambiguity and prints `TRUNC SAMPLE` diagnostics.
+
 For distributed runs, choose a fresh tag. A normal run **deletes** the
 matching `gate_TAG/` directory before rebuilding the suite. Each `--only`
 invocation first removes the logs and metadata of its selected parts.
@@ -92,7 +100,7 @@ options identical throughout:
    Workers report completion, not the verdict. A completed child with a
    nonzero exit is judged by the verdict. A worker launch or gate error fails
    the job; an unknown name exits 2.
-3. Run `--summarize` to judge the collected files without executing tests.
+3. Run `--summarize` to judge the collected files without repeating the checks.
    The normal gate and this command both write `log_gate_TAG.txt` and return
    0 for PASS or 1 for FAIL. Missing files, stale build hashes or normalized
    command fingerprints, nonzero part exits, incomplete logs
@@ -100,6 +108,16 @@ options identical throughout:
    (`badtest`) are reported separately. Historical seeds must have no remaining
    failures, the suite must have zero fallbacks and robustness must have no
    accepted truncations or non-string errors unless explicitly tracked below.
+
+With lanes enabled, the verdict recompiles the selected cases to count expected
+inputs without decompiling. It lists every lane, checks its counts, failure
+lines and corruption outcomes, then reports each original shard. `chunks` must
+match in every lane and is reported once; the remaining counters are summed.
+The shard must have all lanes passing and the original input totals before
+it can report XPASS. Failure keys stay unchanged. For offline memory analysis,
+lane artifacts also include `robust_K_lane_I.rss.tsv`: monotonic nanoseconds
+and child RSS in KiB, tab-separated without a header, from the existing
+memwatch samples. Compare timestamps only within a single runner.
 
 ## Known failures on development builds
 
@@ -157,6 +175,7 @@ workflow. All paths here are relative to the repository root.
 | `fuzz3b`, `fuzz3a2` | `0`, `0` | Same syntax for the harder generators |
 | `suite_shards`, `robust_shards` | `8`, `24` | Total partitions for each suite |
 | `robust_subset` | empty | How many initial robustness shards to include; empty means all |
+| `robust_lanes` | `1` | Number of workers per selected robustness shard |
 | `robust` | `true` | Boolean; all other inputs are strings |
 | `skip` | empty | Comma-separated part names to omit |
 | `groups` | `8` | Maximum number of groups |
@@ -170,8 +189,11 @@ and only the newest pending run is kept. Automatic runs use v17_wip and
 CI dispatch is strict unless `known` is supplied. The full `pr` profile
 uses eight groups, eight suite shards, fuzz
 `5000:200` and `350:100`, and the first four of 24 robustness shards.
-The planner uses rounded part timings to give each robustness shard its
-own group and distribute the other parts across the remaining four.
+Only non-draft pull requests opt into eight lanes per shard automatically.
+The planner gives each of the eight groups one lane from each shard first,
+then distributes the remaining parts. Pushes and manual CI keep the original
+four unsplit shards, each in its own group, and distribute other parts over
+the remaining four groups.
 Draft PRs use two groups with all eight suite shards, seeds, style and
 fallback counts against the same known file. They skip fuzz, robustness,
 stress and the speed screen. Marking a draft ready for review triggers
@@ -181,6 +203,14 @@ Before the gate, lint checks the workflows, tracked Python, Bash syntax
 and ShellCheck findings in `.github/gate.sh`,
 changed lines, workflow helpers and bundle tests. The bundle job verifies
 the generated file, globals and loading in all nine configurations.
+
+On non-draft PRs changing robustness input selection or the proof helper,
+lint also runs `python tests/check_robust_lanes.py BUILD TESTFILE` on the
+assembled live suite. For every variant in all 24 shards it sorts the eight
+lanes' raw offsets together (preserving duplicates) and compares the count
+and SHA-256 with the unlaned `--list-points` row. This dry check never
+decompiles or uploads raw lists. The small hosted tests also compare exact
+mutation bytes and the RNG state across successive chunks.
 
 ## CI capacity
 
@@ -574,7 +604,7 @@ paths, `TESTS` is a sectioned suite and `SRC` is one standalone source file.
 | `fuzz_r8.py BUILD S N MODES` | Coverage-guided: repeat/continue, reverse constants, kept multret, lazy def-use, method order. |
 | `seeds_r1.py BUILD 5 26 62 --modes normal,forced` | Replay selected fuzz_r1 seeds. |
 | `robust_r1.py BUILD TESTS [nflip]` | Check truncations and random corruptions; run under memwatch. |
-| `robust_r2.py BUILD TESTS [nflip] [--shard K/N]` | Shardable malformed-input checks. |
+| `robust_r2.py BUILD TESTS [nflip] [--shard K/N] [--lane I/L]` | Shardable malformed-input checks. `--list-points` lists truncation counts and hashes without decompiling; `--raw-offsets` appends the comma-separated offsets. |
 | `memwatch_r1.py 2500 python robust_r2.py BUILD TESTS` | Monitor child RSS in MB and stop over-limit runs. |
 | `resources_r1.py [MAX_JOBS]` | Show adaptive parallelism from CPU, memory and thermal data; `DECOMPILER_QUIET_FILE` overrides `tests/.quiet`. |
 | `style_r1.py BUILD style.luau [--show NAME]` | Check text assertions and behaviour in normal mode. |
