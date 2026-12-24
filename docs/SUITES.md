@@ -9,7 +9,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 113 | 108 imported ledger reproducers, one new multiline BT case and four `fuzz_r5` table cases; not a passing gate |
+| `open_bugs.luau` | 112 | 107 imported ledger reproducers, one new multiline BT case and four `fuzz_r5` table cases; not a passing gate |
 | `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
 | `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
@@ -35,7 +35,7 @@ sorting its printed entries to exclude unstable `pairs` order (runs 51676232146
 and 51676262517). The `s<seed>.luau` provenance entries hash the
 raw reductions before restoring the guarded `show` function where noted.
 
-Of the original 222 ledger cases, 114 are now gated and 108 remain in `open_bugs.luau`.
+Of the original 222 ledger cases, 115 are now gated and 107 remain in `open_bugs.luau`.
 Six cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
