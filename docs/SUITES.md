@@ -30,7 +30,7 @@ The counts above track the imported sections. Of the original 222 ledger cases,
 113 are now gated and 109 remain in `open_bugs.luau`. Six
 cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
-Another 26 moved after [the constructor, loop and vararg triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684183071).
+Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
 Three more moved after the [8c7fd64 refresh](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50661985011).
 Eight more moved with the fixes for [local and register pressure](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50656929857).
 Another three moved with the cross-level table-order fix for #69.
@@ -42,9 +42,9 @@ DF_RDCF2 moved to `style.luau` because it checks the absence of `if if`, not jus
 Three parameter-limit cases moved after [AO triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50653106723).
 Three DH and two DL cases moved after [k71–75 triage](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690880991).
 One CR case moved with the #152 fix, alongside a new regression case.
-Seven moved after the [wide register-window comparison](https://github.com/oinksmodels/luau-decompiler/actions/runs/50680896945).
-The RD11 inlined early return moved after the [#58 diagnostic](https://github.com/oinksmodels/luau-decompiler/actions/runs/50684798026).
-The [32b99c7 refresh](https://github.com/oinksmodels/luau-decompiler/actions/runs/50690835061)
+Seven moved after the wide register-window comparison (pre-migration run 50680896945).
+The RD11 inlined early return moved after the #58 diagnostic (pre-migration run 50684798026).
+The 32b99c7 refresh (pre-migration run 50690835061)
 moved 38 cases from closed issues. Twelve names have a `_LEDGER` suffix
 to distinguish them from existing focused regressions.
 The live `regress.luau` also retains
