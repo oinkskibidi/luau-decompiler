@@ -1,4 +1,4 @@
--- 114 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 5 fuzz_r5 reductions. See docs/SUITES.md.
+-- 111 non-gating cases: 105 imported ledger cases, one multiline BT residual (#8) and 5 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
@@ -3667,38 +3667,6 @@ local function factory(x)
 end
 local f = factory(tonumber("3"))
 print(f(tonumber("4")))
-
---== DM_DFV_OPEN_or_and_local
--- OPEN (not fixed by DF d1): value context. `(x == 1 or c) and y ~= 3` assigned to a local prints as
--- `local v = if arg1 == 1 then arg2 ~= 3 else arg3 and arg2 ~= 3`: tryValueRegion's walkFrom lifts the shared `y ~= 3`
--- block once per path, so the region tree has two copies and nothing to reduce; a source if-expression
--- `if A then Y else B and Y` (two Y blocks) is indistinguishable without block provenance.
---@ absent: then
-local M = setmetatable({}, nil)
-function M.f(x, y, c)
-	local v = (x == 1 or c) and y ~= 3
-	return v
-end
-print(M.f(1, 2, nil), M.f(2, 2, 1), M.f(2, 3, 1), M.f(1, 3, nil), M.f(2, 2, nil))
-
---== DM_DFV_OPEN_or_and_return_locals
---@ absent: then
-local M = setmetatable({}, nil)
-function M.f(a, b, y)
-	return (a or b) and y
-end
-print(M.f(1, nil, 3), M.f(nil, 1, false), M.f(nil, nil, 3), M.f(false, nil, 3))
-
---== DM_DFV_OPEN_or3_and_call_arg
---@ absent: then
-local M = setmetatable({}, nil)
-function M.g(...)
-	return select("#", ...), ...
-end
-function M.f(a, b, c, y)
-	return M.g((a or b or c) and y)
-end
-print(M.f(1, nil, nil, 3), M.f(nil, nil, 1, 4), M.f(nil, nil, nil, 5))
 
 --== DN_DNR_chain_D4_W1
 -- Independent chain depth 4, leaf body length 1.

@@ -352,9 +352,26 @@ print(s)
 --== S011_SN010_assign_value_regions_g2
 -- and/or / if-expression values assigned to an existing local were folded into the only read (`print(b or a)`)
 -- and the declaration `local x = 0` was left dangling
---@ configs: O0g2 O1g2 O2g2
+--@ configs: O1g2 O2g2
 --@ present: local x = 0
 --@ present: x = if a then 1 else 2
+--@ present: x = b or a
+--@ absent: print(if
+--@ absent: print(b or a)
+local a, b = ...
+local x = 0
+x = a and 1 or 2
+print(x)
+x = if b then 3 else 4
+print(x)
+x = b or a
+print(x)
+
+--== DM40_assign_value_regions_O0g2
+-- O0 shares the block for 2, while O1 and O2 remove the constant test.
+--@ configs: O0g2
+--@ present: local x = 0
+--@ present: x = a and 1 or 2
 --@ present: x = b or a
 --@ absent: print(if
 --@ absent: print(b or a)
@@ -4835,3 +4852,99 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== DM_DFV_OPEN_or_and_local
+-- #40: `(x == 1 or c) and y ~= 3` assigned to a local used to print as
+-- `local v = if arg1 == 1 then arg2 ~= 3 else arg3 and arg2 ~= 3`: tryValueRegion's walkFrom lifts the shared `y ~= 3`
+-- block once per path, so the region tree has two copies and nothing to reduce; a source if-expression
+-- `if A then Y else B and Y` (two Y blocks) is indistinguishable without block provenance.
+--@ absent: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c)
+	local v = (x == 1 or c) and y ~= 3
+	return v
+end
+print(M.f(1, 2, nil), M.f(2, 2, 1), M.f(2, 3, 1), M.f(1, 3, nil), M.f(2, 2, nil))
+
+--== DM_DFV_OPEN_or_and_return_locals
+--@ absent: then
+local M = setmetatable({}, nil)
+function M.f(a, b, y)
+	return (a or b) and y
+end
+print(M.f(1, nil, 3), M.f(nil, 1, false), M.f(nil, nil, 3), M.f(false, nil, 3))
+
+--== DM_DFV_OPEN_or3_and_call_arg
+--@ absent: then
+local M = setmetatable({}, nil)
+function M.g(...)
+	return select("#", ...), ...
+end
+function M.f(a, b, c, y)
+	return M.g((a or b or c) and y)
+end
+print(M.f(1, nil, nil, 3), M.f(nil, nil, 1, 4), M.f(nil, nil, nil, 5))
+
+--== DM40_STYLE_y_xandy
+--@ present: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	return if x == 1 then y ~= 3 else c and y ~= 3
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
+
+--== DM40_STYLE_xandy_y
+--@ present: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	return if c then t.p and y ~= 3 else y ~= 3
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
+
+--== DM40_STYLE_y_xory
+--@ present: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	local v = if c then y ~= 3 else t.p or y ~= 3
+	return v
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
+
+--== DM40_STYLE_y_y
+--@ present: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	return if x == 1 then t.q else t.q
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
+
+--== DM40_STYLE_calls
+--@ present: then
+local log = {}
+local function T(k, v)
+	table.insert(log, k)
+	return v
+end
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	return if T("a", c) then T("y", d) else T("b", t.p) and T("y", d)
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(table.concat(log, ','))
+table.clear(log)
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
+print(table.concat(log, ','))
+table.clear(log)
+
+--== DM40_STYLE_or_cond
+--@ present: then
+local M = setmetatable({}, nil)
+function M.f(x, y, c, d, t)
+	return if c or x == 2 then t.p else d
+end
+print(M.f(1, 2, nil, false, {p = 1, q = 2}))
+print(M.f(2, 2, 1, true, {p = false, q = 3}))
