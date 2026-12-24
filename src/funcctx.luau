@@ -128,9 +128,42 @@ function FuncCtx:uniqueName(base, numbered)
 	local sep = string.match(base, "%d$") and "_" or ""
 	while self:isTaken(base .. sep .. n) do
 		n += 1
+		if n == start + 1 and not hints[base] then
+			-- Ancestor scopes stay active while this child prints. Match the mode's start and
+			-- exact base so lower suffixes use the same separator (e.g. arg1_2).
+			local ancestor = self.parent
+			while ancestor do
+				local allHints = ancestor.nameHint
+				local inherited = allHints and allHints[start][base]
+				if inherited then
+					n = math.max(n, inherited)
+					break
+				end
+				ancestor = ancestor.parent
+			end
+		end
 	end
 	hints[base] = n
 	return base .. sep .. n
+end
+
+-- v16k fix_p (DL): compare old and corrected bindings with identical uniqueness and receiver rules.
+function FuncCtx:closureName(base, p, r, bindPc)
+	-- DK2: preserve a repeated definition's exact name only if no live binding is hidden.
+	if base and base ~= "_" and base ~= "self" and p.lines ~= nil and base == p.debugname
+		and self:isTaken(base) and self:canShadow(base, true, r) then
+		return base
+	end
+	local name = self:uniqueName(base or "fn", base == nil)
+	-- v16k read1: a closure reached by its printed name must not hide a method's receiver.
+	if name == "self" and bindPc then
+		local n = 2
+		while self:isTaken("self" .. n) do
+			n += 1
+		end
+		name = "self" .. n
+	end
+	return name
 end
 
 function FuncCtx:pushScope(newFunction)

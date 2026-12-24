@@ -11,7 +11,19 @@ Per metric: programs affected (program x config) and total occurrences.
   invented_vN            `vN` names that the source does not use (names lost / not inferred)
   argN_params            `argN` parameter names (no debug names, nothing inferred)
   continue_surplus       more `continue` than the source has
+  paren_empty_table      `({})` as a parenthesized expression (not a call `f({})`); strings and comments ignored
+  copy_field_store       `local a = b` used only by the next line's field or index store `a.k = ...`
+  local_functions        `local function NAME` definitions (more is better: functions restored by de-inlining)
+  local_function_calls   plain calls `name(` to those names (more is better: calls restored instead of printed
+                         inline); definitions, `obj.name(` and `obj:name(` are not counted
   lines                  total output lines (smaller is not always better; reported for context)
+
+Comparison over the suites and generators (one CI job per shard, normal mode, all nine configs):
+  readability_r1.py compare REF NEW --shard K/N --out F.json [--seed-scale PCT]
+  readability_r1.py report F.json... --out R.md
+Inputs are those of coverage_r1.py (suites, style, modules, generator seeds). Per metric, the report counts the
+program-configs where NEW reads worse than REF and where it reads better, with examples, and lists programs where
+NEW falls back to a state machine and REF does not.
 """
 import sys, re, json, collections, importlib, time
 import harness_r3 as H
@@ -20,6 +32,16 @@ WORD = re.compile(r"\b[A-Za-z_]\w*\b")
 SELF = re.compile(r"^\s*(?:local\s+)?([A-Za-z_]\w*) = \1\s*$")
 COPY = re.compile(r"^\s*local ([A-Za-z_]\w*) = ([A-Za-z_]\w*)\s*$")
 NOTE = "emitted as a state machine"
+LOCAL_FN = re.compile(r"^\s*local function ([A-Za-z_]\w*)", re.M)
+# `(` that opens a parenthesized expression, not a call: not after a name, `)`, `]`, `}` or a string end.
+PAREN_EMPTY = re.compile(r"(?<![\w)\]}\"'`])\(\{\}\)")
+STRINGS = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`",
+                     re.S)
+
+
+def strip_strings(text):
+    """Replace comments and string literals (contents included) with `""` so metrics see only code."""
+    return STRINGS.sub(lambda mm: "" if mm.group(0).startswith("--") else '""', text)
 
 
 def measure(src, text):
@@ -35,12 +57,161 @@ def measure(src, text):
     m["invented_vN"] = sum(1 for w in words if re.fullmatch(r"v\d+", w) and w not in srcw)
     m["argN_params"] = sum(1 for w in words if re.fullmatch(r"arg\d+", w) and w not in srcw)
     m["continue_surplus"] = max(0, len(re.findall(r"\bcontinue\b", text)) - len(re.findall(r"\bcontinue\b", src)))
+    code = strip_strings(text)
+    m["paren_empty_table"] = len(PAREN_EMPTY.findall(code))
+    m["copy_field_store"] = sum(1 for i in range(len(lines) - 1) if copy_then_store(lines, i))
+    defs = collections.Counter(LOCAL_FN.findall(code))
+    m["local_functions"] = sum(defs.values())
+    # Plain calls `name(`; definitions (`function name(`) and `obj.name(` / `obj:name(` are not matched.
+    m["local_function_calls"] = sum(len(re.findall(rf"(?<![.:\w])(?<!function ){n}\s*\(", code)) for n in defs)
     m["lines"] = len(lines)
     return m
 
 
+def copy_then_store(lines, i):
+    """`local a = b` whose next line stores into a field of a, and a is not read again before its next declaration."""
+    c = COPY.match(lines[i])
+    if not c or not re.match(rf"^\s*{c[1]}\s*(?:\.[A-Za-z_]\w*|\[[^\]]*\])\s*=[^=]", lines[i + 1]):
+        return False
+    pat = re.compile(rf"\b{c[1]}\b")
+    for later in lines[i + 2:]:
+        if re.match(rf"^\s*local {c[1]}\b", later):
+            return True
+        if pat.search(later):
+            return False
+    return True
+
+
+# Metrics where a larger value reads better; for all others a smaller value reads better.
+HIGHER_BETTER = {"local_functions", "local_function_calls"}
+CONTEXT = {"lines"}
+
+
+def worse(metric, ref, new):
+    return new < ref if metric in HIGHER_BETTER else new > ref
+
+
+def cmd_compare(argv):
+    import argparse
+    from pathlib import Path
+    from coverage_r1 import corpora
+    ap = argparse.ArgumentParser(prog="readability_r1.py compare")
+    ap.add_argument("ref")
+    ap.add_argument("new")
+    ap.add_argument("--shard", default="0/1")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed-scale", type=int, default=100)
+    a = ap.parse_args(argv)
+    k, n = map(int, a.shard.split("/"))
+    ref, new = H.Decompiler(a.ref), H.Decompiler(a.new)
+    rows, stats = [], collections.Counter()
+    t0 = time.time()
+    for index, (corpus, name, src, modes, opts) in enumerate(corpora(a.seed_scale)):
+        if index % n != k or "normal" not in modes:
+            continue
+        stats[f"inputs {corpus}"] += 1
+        for O, g in H.CONFIGS:
+            bc = H.compile_src(src, O, g)
+            if bc[:1] == b"\x00":
+                continue
+            okr, tr, _ = ref.decompile(bc, *opts)
+            okn, tn, _ = new.decompile(bc, *opts)
+            stats["decompiles"] += 2
+            if not okr:
+                stats["decompile errors ref"] += 1
+            if not okn:
+                stats["decompile errors new"] += 1
+            if not (okr and okn):
+                continue
+            mr, mn = measure(src, tr), measure(src, tn)
+            diff = {m: [mr[m], mn[m]] for m in mr if mr[m] != mn[m]}
+            stats["program-configs"] += 1
+            if diff:
+                rows.append([corpus, name, f"O{O}g{g}", diff])
+        if index % 400 == k:
+            print(f"# {index} inputs, {stats['program-configs']} program-configs, {time.time() - t0:.0f}s", flush=True)
+    Path(a.out).write_text(json.dumps({"shard": a.shard, "stats": dict(stats), "rows": rows}))
+    print(f"# shard {a.shard}: {stats['program-configs']} program-configs, {len(rows)} with differences, "
+          f"{time.time() - t0:.0f}s", flush=True)
+
+
+def cmd_report(argv):
+    import argparse
+    from pathlib import Path
+    ap = argparse.ArgumentParser(prog="readability_r1.py report")
+    ap.add_argument("shards", nargs="+")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    stats, rows = collections.Counter(), []
+    for path in a.shards:
+        d = json.loads(Path(path).read_text())
+        stats.update(d["stats"])
+        rows += d["rows"]
+    keys = list(measure("", "").keys())
+    worse_rows, better = collections.defaultdict(list), collections.Counter()
+    sm_new = []
+    for corpus, name, config, diff in rows:
+        for m, (r, v) in diff.items():
+            if worse(m, r, v):
+                worse_rows[m].append((corpus, name, config, r, v))
+            else:
+                better[m] += 1
+        if "state_machine" in diff and diff["state_machine"][0] == 0:
+            sm_new.append((corpus, name, config))
+
+    def programs(items):
+        return len({(c, nm) for c, nm, *_ in items})
+
+    out = ["# Readability comparison", "",
+           f"Program-configs compared: {stats['program-configs']} (normal mode, nine configs). Inputs: "
+           + ", ".join(f"{k.removeprefix('inputs ')} {v}" for k, v in sorted(stats.items()) if k.startswith("inputs "))
+           + ".",
+           f"Decompile errors: reference {stats['decompile errors ref']}, candidate {stats['decompile errors new']}.",
+           "", "Worse/better count program-configs where the candidate reads worse/better than the reference "
+           "(for local_functions and local_function_calls a larger value is better). Programs counts distinct inputs.",
+           "", "| Metric | Worse | Programs worse | Better | Examples (worse, largest change first) |", "|---|---|---|---|---|"]
+    # `lines` is context, not a symptom: reported separately below the ranked table.
+    order = sorted((m for m in keys if m not in CONTEXT), key=lambda m: -len(worse_rows[m]))
+    for m in order:
+        items = sorted(worse_rows[m], key=lambda x: -abs(x[4] - x[3]))
+        seen, ex = set(), []
+        for c, nm, cfg, r, v in items:
+            if (c, nm) not in seen:
+                seen.add((c, nm))
+                ex.append(f"{c} {nm} {cfg} {r}→{v}")
+            if len(ex) == 3:
+                break
+        out.append(f"| {m} | {len(items)} | {programs(items)} | {better[m]} | {'; '.join(ex)} |")
+    for m in CONTEXT:
+        out.append(f"| {m} (context only) | longer: {len(worse_rows[m])} | {programs(worse_rows[m])} | "
+                   f"shorter: {better[m]} | |")
+    out += ["", "## `({})` by config (candidate more / reference more)", "", "| Config | More in candidate | "
+            "Programs | More in reference |", "|---|---|---|---|"]
+    for cfg in sorted({row[2] for row in rows}):
+        w = [x for x in worse_rows["paren_empty_table"] if x[2] == cfg]
+        b = sum(1 for c, nm, cf, diff in rows if cf == cfg and "paren_empty_table" in diff
+                and diff["paren_empty_table"][1] < diff["paren_empty_table"][0])
+        out.append(f"| {cfg} | {len(w)} | {programs(w)} | {b} |")
+    out += ["", f"## State-machine fallback only in the candidate ({len(sm_new)} program-configs, "
+            f"{programs(sm_new)} programs)", ""]
+    for c, nm, cfg in sm_new[:60]:
+        out.append(f"- {c} {nm} {cfg}")
+    out += ["", "## Worse program-configs per metric (first 40 each)", ""]
+    for m in order:
+        if worse_rows[m]:
+            out.append(f"### {m}")
+            for c, nm, cfg, r, v in sorted(worse_rows[m], key=lambda x: -abs(x[4] - x[3]))[:40]:
+                out.append(f"- {c} {nm} {cfg}: {r} → {v}")
+            out.append("")
+    Path(a.out).write_text("\n".join(out) + "\n")
+    Path(a.out).with_suffix(".json").write_text(json.dumps({"stats": dict(stats), "rows": rows}))
+    print("\n".join(out[:30]))
+
+
 def main():
     args = sys.argv[1:]
+    if args and args[0] in ("compare", "report"):
+        return {"compare": cmd_compare, "report": cmd_report}[args[0]](args[1:])
     def opt(name, default):
         if name in args:
             i = args.index(name); v = args[i + 1]; del args[i:i + 2]; return v

@@ -551,6 +551,33 @@ local function joinMultiAssign(list, p)
 end
 local PROFILE = nil
 
+-- v16k fix_gij RD11 FB1: Luau threads the first test of `if A or B then` past B's re-test of the same register:
+-- `J1: JUMPIF r -> T ... J2: JUMPIFNOT r -> E` with J2 ending at T (likewise JUMPIFNOT r -> T over a JUMPIF r). Along
+-- the direct edge r is unchanged, so J1 -> J2 reaches T exactly as J1 -> T does. With statements in B (an O2-inlined
+-- helper) Structurer:chain cannot take B into the condition and J2's exit leaves the region of J1's if: the whole
+-- function fell back to the state machine. The pairs { j1, j2 } of `code` (a pc -> instruction table), or nil.
+function Structurer.threadedTests(code)
+	local endAt = {}
+	for pc, i in code do
+		if i.size then
+			endAt[pc + i.size] = i
+		end
+	end
+	local list = nil
+	for pc, i in code do
+		if (i.op == OP.JUMPIF or i.op == OP.JUMPIFNOT) and not i.dead then
+			local t = pc + 1 + i.d
+			local j2 = t > pc + i.size and endAt[t]
+			if j2 and j2.pc > pc and j2.a == i.a and not j2.dead
+				and ((i.op == OP.JUMPIF and j2.op == OP.JUMPIFNOT) or (i.op == OP.JUMPIFNOT and j2.op == OP.JUMPIF)) then
+				list = list or {}
+				table.insert(list, { j1 = pc, j2 = j2.pc })
+			end
+		end
+	end
+	return list
+end
+
 local function analyzeProto(chunk, p)
 	p.bufferedStores = nil
 	for _, i in p.code do
@@ -581,6 +608,16 @@ local function analyzeProto(chunk, p)
 	lap("prep")
 	local leaders = collapseValueRegions(chunk, p, leaders0) or computeLeaders(p)
 	lap("regions")
+	-- v16k fix_gij RD11 FB1: the retry at the end: J1 jumps to its re-test J2 (Structurer.threadedTests), J2 starts a block
+	if p.unthreadOn then
+		for _, pr in Structurer.threadedTests(p.code) or EMPTY_LIST do
+			local i = table.clone(p.code[pr.j1])
+			i.d = pr.j2 - pr.j1 - 1
+			i.jt = nil
+			p.code[pr.j1] = i
+			leaders[pr.j2] = true
+		end
+	end
 	markConstructors(p, leaders)
 	linkMultret(p)
 	computeDefUse(p, leaders, true)
@@ -880,6 +917,33 @@ local function analyzeProto(chunk, p)
 		p.noLiveRegionRefusal = true
 		return analyzeProto(chunk, p)
 	end
+	-- v16k fix_gij RD11 FB1: structuring failed: analyze once more from the original code with the threaded test pairs
+	-- un-threaded (above); keep that analysis only if it structures the function, else restore this one exactly (its
+	-- fields; the retry works on fresh code and locvars tables). Not for forced dispatch (its output stays the same).
+	if st.errors > 0 and not p.unthreadOn and not chunk.noUnthread and Structurer.threadedTests(p.origCode) then
+		local saved = table.clone(p)
+		local callers, hasUnusedHome = chunk.inlineCallers[p.id], chunk.hasUnusedHome
+		p.code = {}
+		for pc, i in p.origCode do
+			p.code[pc] = table.clone(i)
+		end
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+		p.locvarsByReg, p.inlinedLvCache, p.inlinedLvPreps, p.kvInfo, p.insns = nil, nil, nil, nil, nil
+		p.nonConstDefs = nil
+		p.unthreadOn = true
+		local ok = pcall(analyzeProto, chunk, p)
+		if not ok or (p.structErrors or 0) > 0 then
+			chunk.inlineCallers[p.id], chunk.hasUnusedHome = callers, hasUnusedHome
+			for k in p do
+				if saved[k] == nil then
+					p[k] = nil
+				end
+			end
+			for k, v in saved do
+				p[k] = v
+			end
+		end
+	end
 end
 
 function Decompiler._profile(on)
@@ -1039,6 +1103,15 @@ parseAuto = function(bytecode, options)
 	-- their exact bad-instruction counts (badCountWithKey: math.huge = that decoding fails), decode once. Same
 	-- decisions as the two full parses below, which remain for inputs where neither decoding works (exact error).
 	local okS, chunk = pcall(parseChunk, bytecode, options, true)
+	-- #206: if this structural parse fails, both full parses below fail too (they only add opcode decoding) and the
+	-- result is error(plain): raise it from one plain parse without the unused JUMPX threading. One that succeeds
+	-- falls through to the full path.
+	if not okS then
+		local okE, e = pcall(parseChunk, bytecode, options, nil, true)
+		if not okE then
+			error(e, 0)
+		end
+	end
 	if okS then
 		local inv = inverseMod256(ROBLOX_OPCODE_KEY)
 		local bP, bR = badCountWithKey(chunk, nil), badCountWithKey(chunk, inv)
@@ -1683,8 +1756,11 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 			return out
 		end
 	end
+	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
+		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
+		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
 		local ok, err = pcall(analyzeProto, chunk, p)
 		if not ok then
 			p.failed = tostring(err)
@@ -1841,6 +1917,48 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if printer.retryOuter or printer.retryCtor then
 		return nil
 	end
+	-- v16k fix_scopes AO-f: a function printed over Luau's 200 active locals whose structure holds tail guards
+	-- (Structurer:markGuard) is analysed once more without them (Structurer:conditionalBody); one that still exceeds
+	-- the limit without them gets them back (tailGuardsKept: its text stays exactly the first attempt's). Monotone:
+	-- each function goes unflagged -> flagged -> kept at most once; every other function prints exactly as before
+	local undo = false
+	for id in outerSkip.noTailGuards or EMPTY_LIST do
+		if printer.overLimit and printer.overLimit[id] then
+			outerSkip.noTailGuards[id] = nil
+			outerSkip.tailGuardsKept = outerSkip.tailGuardsKept or {}
+			outerSkip.tailGuardsKept[id] = true
+			undo = true
+		end
+	end
+	if undo then
+		return nil
+	end
+	if printer.overLimit then
+		local function hasGuard(list)
+			for _, st in list do
+				if (st.t == "if" and st.guard) or (st.thenB and hasGuard(st.thenB)) or (st.elseB and hasGuard(st.elseB))
+					or (type(st.body) == "table" and hasGuard(st.body))
+				then
+					return true
+				end
+			end
+			return false
+		end
+		local again = false
+		for id in printer.overLimit do
+			local p = chunk.protos[id]
+			if p and p.ast and not (outerSkip.noTailGuards and outerSkip.noTailGuards[id])
+				and not (outerSkip.tailGuardsKept and outerSkip.tailGuardsKept[id]) and hasGuard(p.ast)
+			then
+				outerSkip.noTailGuards = outerSkip.noTailGuards or {}
+				outerSkip.noTailGuards[id] = true
+				again = true
+			end
+		end
+		if again then
+			return nil
+		end
+	end
 	-- v16k read2 R29: implicit local prediction and CG follow target sizing; do not mix them with BT input pins.
 	if chunk.btPinned and (chunk.btTargetFollowing or chunk.cgUsed) and not outerSkip.btTargetOnly then
 		outerSkip.btTargetOnly = true
@@ -1866,6 +1984,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	if prelude then
 		body = prelude .. body
 	end
+	body = printer:nilDeclResolve(body) -- v16k read1 (C4 k-line port, #62): `local x = nil` -> `local x` after planning
 	local structErrors = 0
 	for id = 0, #chunk.protos do
 		local pr = chunk.protos[id]

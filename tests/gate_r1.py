@@ -6,6 +6,7 @@ Full correctness gate, parts run in parallel (correctness only -- never benchmar
   fuzz2   fuzz_r2 BUILD in chunks, modes normal forced roblox
   fuzz4   fuzz_r4 BUILD in chunks, modes normal forced roblox (opt-in)
   robust  memwatch_r1 2500 MB + robust_r2 BUILD all.luau, split into --robust-shards N parallel parts (default 6)
+  --robust-lanes N  stripe each selected robustness shard over N workers (default 1)
   style   style_r1 BUILD style.luau (readability assertions + behaviour, normal mode)
   style_forced  style_dispatch BUILD style_forced.luau (forced mode)
   modules  modules/harness_ck harness BUILD modules/regress_modules.luau normal forced roblox
@@ -17,6 +18,7 @@ Raw logs: gate_<TAG>/<part>.txt (pluau's 'Lua VM is being closed' noise removed)
 Verdict PASS only if every part printed '# COMPLETE' and there is no new failure other than 'badtest' (the original
 program itself fails to run, e.g. a non-terminating generated program); badtests are listed separately."""
 import argparse, json, sys, os, re, shutil, subprocess, time, hashlib, concurrent.futures as cf
+from collections import Counter
 from pathlib import Path
 from failure_keys import differential_key, read_known
 import suite_files
@@ -35,7 +37,8 @@ parser.add_argument("build")
 parser.add_argument("tag")
 for name, default in (("fuzz1", "5000:300"), ("fuzz2", "350:200"), ("fuzz3b", "0"), ("fuzz3a2", "0"), ("fuzz4", "0")):
     parser.add_argument("--" + name, default=default, metavar="S0:N")
-for name, default in (("chunk", 100), ("jobs", 9), ("suite-shards", 1), ("robust-shards", 6), ("groups", 1)):
+for name, default in (("chunk", 100), ("jobs", 9), ("suite-shards", 1), ("robust-shards", 6),
+                      ("robust-lanes", 1), ("groups", 1)):
     parser.add_argument("--" + name, type=positive, default=default)
 parser.add_argument("--robust-subset", type=int)
 parser.add_argument("--no-robust", action="store_true")
@@ -87,32 +90,46 @@ def seed_range(spec):
 
 
 nsh = args.robust_shards
+lanes = args.robust_lanes
+lane_groups = {}
 no_robust = args.no_robust or args.robust_subset == 0
+# Scheduling estimates in seconds, scaled from 24 robustness and 8 suite shards.
 if not no_robust:
     for k in range(args.robust_subset or nsh):
-        add(f"robust_{k}", 5000 / nsh, "memwatch_r1.py", "2500", py, "robust_r2.py", build, suite,
-            "--shard", f"{k}/{nsh}")
+        shard = f"robust_{k}"
+        cmd = ("memwatch_r1.py", "2500", py, "robust_r2.py", build, suite, "--shard", f"{k}/{nsh}")
+        if shard in skip:
+            skip.remove(shard)
+            continue
+        if lanes == 1:
+            add(shard, 60000 / nsh, *cmd)
+            continue
+        lane_groups[k] = [f"{shard}_lane_{i}" for i in range(lanes)]
+        for i, name in enumerate(lane_groups[k]):
+            if name in skip:
+                parser.error(f"cannot skip individual lane {name}; skip {shard} instead")
+            add(name, 60000 / nsh / lanes, *cmd, "--lane", f"{i}/{lanes}")
 for k in range(args.suite_shards):
     shard = ["--shard", f"{k}/{args.suite_shards}"] if args.suite_shards > 1 else []
-    add(f"suite_{k}" if shard else "suite", 500 / args.suite_shards, "harness_r3.py", build, suite,
+    add(f"suite_{k}" if shard else "suite", 1100 / args.suite_shards, "harness_r3.py", build, suite,
         "normal", "forced", "roblox", *shard)
-add("seeds", 40, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
-for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", f3b, 650),
+add("seeds", 20, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
+for gen, spec, cost in (("fuzz_r1", f1, 115), ("fuzz_r2", f2, 185), ("fuzz_r3b", f3b, 650),
                         ("fuzz_r3a2", f3a2, 360), ("fuzz_r4", args.fuzz4, 80)):
     start, count = seed_range(spec)
     for a in range(start, start + count, args.chunk):
         size = min(args.chunk, start + count - a)
         add(f"{gen}_{a}", cost * size / 100, f"{gen}.py", build, a, size, "normal", "forced", "roblox")
 if (source / "style.luau").exists():
-    add("style", 5, "style_r1.py", build, source / "style.luau")
+    add("style", 1, "style_r1.py", build, source / "style.luau")
 if not args.frozen or (source / "style_forced.luau").exists():
-    add("style_forced", 3, "style_dispatch.py", build, source / "style_forced.luau")
+    add("style_forced", 0.25, "style_dispatch.py", build, source / "style_forced.luau")
 if not args.frozen or (source / "modules/regress_modules.luau").exists():
-    add("modules", 8, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
+    add("modules", 1.3, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
         "normal", "forced", "roblox")
-add("stress", 670, "stress_r1.py", build, "--modes", "normal,roblox")
+add("stress", 40, "stress_r1.py", build, "--modes", "normal,roblox")
 s0, n = seed_range(f1) if args.fb else (0, 0)
-add("fbcount", 550 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
+add("fbcount", 180 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
 if skip:
     print(f"warning: --skip names not defined: {', '.join(sorted(skip))}", file=sys.stderr)
 if not parts:
@@ -140,6 +157,8 @@ if not args.summarize:
         for name in selected:
             for suffix in (".txt", ".meta.json"):
                 (logdir / (name + suffix)).unlink(missing_ok=True)
+            if "--lane" in parts[name]:
+                (logdir / f"{name}.rss.tsv").unlink(missing_ok=True)
 
 build_sha = hashlib.sha256(Path(build).read_bytes()).hexdigest()
 suite_text = suite_files.suite_text(source)
@@ -177,7 +196,10 @@ def fingerprint(cmd):
 def run(name):
     cmd = parts[name]
     t0 = time.time()
-    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    env = None
+    if "--lane" in cmd:
+        env = dict(os.environ, GATE_LANE_RSS=str(logdir / f"{name}.rss.tsv"))
+    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
     text = "\n".join(l for l in (p.stdout + p.stderr).splitlines() if l.strip() != "Lua VM is being closed")
     (logdir / f"{name}.txt").write_text(text + "\n")
     seconds = time.time() - t0
@@ -229,6 +251,20 @@ ok = True
 badtests = []
 xfail = set()
 completed = set()
+expected_shards = {}
+expected_lanes = {}
+lane_counts = {}
+if lane_groups:
+    import harness_r3 as H
+    from robust_inputs import expected_inputs
+
+    recount_start = time.perf_counter()
+    cases = H.parse_cases(suite_text)
+    for k, names in lane_groups.items():
+        expected_shards[k], striped = expected_inputs(cases[k::nsh], lanes)
+        for i, name in enumerate(names):
+            expected_lanes[name] = i, striped[i]
+    summary.append(f"# robust input recount: {time.perf_counter() - recount_start:.3f}s")
 
 
 def failure_key(name, line):
@@ -292,15 +328,44 @@ def covered(key):
     return family in completed
 
 
+def lane_summary(text, lane, expected):
+    rows = [line for line in text.splitlines() if line.startswith(("chunks=", "corruptions="))]
+    if len(rows) != 2 or not re.fullmatch(
+            r"chunks=\d+ truncations=\d+ accepted_truncations=\d+ ambiguous_autodetect=\d+\n"
+            r"corruptions=\d+ decompiled=\d+ clean_errors=\d+ nonstring_errors=\d+ +\d+s", "\n".join(rows)):
+        raise ValueError("missing or invalid lane summary")
+    counts = Counter({key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", " ".join(rows))})
+    inputs = counts["chunks"], counts["truncations"], counts["corruptions"]
+    if inputs != expected:
+        raise ValueError(f"lane chunks/truncations/corruptions={inputs}, expected {expected}")
+    for field, prefix in (("accepted_truncations", "TRUNC ACCEPTED "), ("nonstring_errors", "NONSTRING ERROR "),
+                          ("ambiguous_autodetect", "AMBIGUOUS ")):
+        if counts[field] != sum(line.startswith(prefix) for line in text.splitlines()):
+            raise ValueError(f"{field} differs from lane log")
+    if lane and counts["ambiguous_autodetect"]:
+        raise ValueError("ambiguity checks belong to lane 0")
+    flip_errors = len(re.findall(r"^NONSTRING ERROR flip ", text, re.M))
+    if counts["decompiled"] + counts["clean_errors"] + flip_errors != counts["corruptions"]:
+        raise ValueError("inconsistent lane corruption outcomes")
+    if counts["accepted_truncations"] + counts["nonstring_errors"] - flip_errors > counts["truncations"]:
+        raise ValueError("too many lane truncation failures")
+    return counts
+
+
 def judge(name, rc, dt, text):
     complete = "# COMPLETE" in text
-    if complete and rc == 0:
+    if name in expected_lanes:
+        complete = text.splitlines().count("# COMPLETE") == 1
+    elif complete and rc == 0:
         completed.add(name)
     real = []
+    tracked = []
 
     def record(key, line):
         if key in known:
             xfail.add(key)
+            if name in expected_lanes:
+                tracked.append(f"XFAIL {name}: {key}")
         else:
             real.append(line)
 
@@ -330,19 +395,46 @@ def judge(name, rc, dt, text):
         for case, config in hits:
             key = f"fbcount {case} {config}"
             record(key, key + ": suite test uses the state machine")
-    if name.startswith("robust"):
+    if name in expected_lanes:
+        try:
+            lane_counts[name] = lane_summary(text, *expected_lanes[name])
+        except ValueError as e:
+            real.append(f"{name}: {e}")
+    elif name.startswith("robust"):
         m = re.search(r"accepted_truncations=(\d+).*\n.*nonstring_errors=(\d+)", text)
         counts = (len(re.findall(r"^TRUNC ACCEPTED ", text, re.M)), len(re.findall(r"^NONSTRING ERROR ", text, re.M)))
         if not m or tuple(map(int, m.groups())) != counts:
             real.append("robust: missing summary or incomplete failure list")
     status = "OK " if complete and not real and rc == 0 else "BAD"
+    if name in expected_lanes and status == "OK ":
+        completed.add(name)
     summary.append(f"{status} {name:14s} rc={rc} {dt:6.0f}s complete={complete} real_fails={len(real)} | " + " | ".join(keep))
     summary.extend("      " + l[:220] for l in real[:30])
+    summary.extend("      " + line for line in tracked[:30])
     return status == "OK "
 
 
 for result in results:
     ok = judge(*result) and ok
+for k, names in lane_groups.items():
+    shard = f"robust_{k}"
+    failed = [name for name in names if name not in completed]
+    if failed:
+        summary.append(f"BAD {shard} failed or incomplete lanes: {', '.join(failed)}")
+        ok = False
+        continue
+    counts = Counter()
+    for name in names:
+        counts.update(lane_counts[name])
+    # Every lane compiled the same chunks; only the checks are partitioned.
+    counts["chunks"] = lane_counts[names[0]]["chunks"]
+    inputs = counts["chunks"], counts["truncations"], counts["corruptions"]
+    if inputs != expected_shards[k]:
+        summary.append(f"BAD {shard} chunks/truncations/corruptions={inputs}, expected {expected_shards[k]}")
+        ok = False
+        continue
+    completed.add(shard)
+    summary.append(f"OK  {shard} lanes={lanes} " + " ".join(f"{key}={value}" for key, value in counts.items()))
 if args.known:
     case_numbers = {case.strip(): i for i, case in enumerate(re.findall(r"^--== (.+)$", suite_text, re.M))}
     extra_cases = {name: set(re.findall(r"^--== (.+?)\s*$", path.read_text(), re.M))

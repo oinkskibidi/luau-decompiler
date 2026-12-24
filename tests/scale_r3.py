@@ -73,6 +73,18 @@ def many_captured(n):
     return "local values, count, step = ...\nlocal out = {}\nfor i = 1, count do\n" + body + "end\nreturn out"
 
 
+def deinline_methods(n):
+    # Each method's table store shares its header line; only the two mirror calls are inlined.
+    lines = ["local M = {}", "local function mirror(v)", "\tlocal w = v * 2", "\treturn w + 1", "end"]
+    for i in range(n):
+        lines += [f"function M.f{i}(t, a)", "\tlocal s = 0", "\tfor k = 1, #t do",
+                  f"\t\tif t[k] > a then s += t[k] * {i + 1} else s -= k end",
+                  "\tend", f"\treturn s, t.name{i}", "end"]
+    lines += ["local function useMirror(a)", "\tlocal x = mirror(a)", "\tlocal y = mirror(x)",
+              "\treturn x, y", "end", "return useMirror, M"]
+    return "\n".join(lines) + "\n"
+
+
 def inline(n, seed=0):
     # Preserve scale2's template weights and PRNG order.
     templates = [
@@ -146,6 +158,7 @@ class Family:
     cap: int
     issue: int | None = None
     expected: str = "linear"
+    configs: tuple[tuple[int, int], ...] = ((2, 0), (1, 2))
 
 
 # Size limits, not timeouts. Some compiler limits are much lower than the
@@ -158,12 +171,12 @@ FAMILIES = {
     "dn": Family(dn, 4, 32, 41),
     "dq": Family(lambda n: 'local s = "' + "ab" * (n // 2) + '"\nprint(#s, string.sub(s, 1, 3))', 4000, 64000, 44),
     "ds": Family(lambda n: folded(n, "do"), 250, 32000, 46),
-    "dv": Family(dv, 32, 512, 49),
+    "dv": Family(dv, 32, 512),
     "straight": Family(lambda n: "local function f(t)\n" + "t.x += 1\n" * n + "end\nreturn f", 256, 32768),
     "locals": Family(stress.do_blocks, 128, 4096, 108),
     "nested_if": Family(stress.source_nesting_locals, 12, 192, 102),
     "elseif": Family(stress.elseif_chain, 50, 800, 96),
-    "logic": Family(stress.and_chain, 32, 512, 99),
+    "logic": Family(stress.and_chain, 32, 512),
     "concat": Family(lambda n: "local x = ...\nreturn " + " .. ".join(["x"] * n), 15, 240),
     "closures": Family(stress.many_closures, 64, 2048, 98),
     "nested_functions": Family(lambda n: "return function()\n" * n + "return 1\n" + "end\n" * n, 8, 128, 95),
@@ -181,7 +194,7 @@ FAMILIES = {
     "fields": Family(lambda n: "local t = ...\nreturn t" + ".child" * n, 12, 192),
     "methods": Family(lambda n: "local t = ...\nreturn t" + ":next()" * n, 6, 96),
     "comparisons": Family(lambda n: "local x = ...\nreturn " + " and ".join(
-        f"x ~= {i}" for i in range(n)), 32, 512, 159),
+        f"x ~= {i}" for i in range(n)), 32, 512),
     "repeat_break": Family(lambda n: "local x, f = ...\n" +
         "repeat x = f(x) if x < 0 then break end until x == 0\n" * n + "return x", 32, 512),
     "interpolation": Family(lambda n: "local x = ...\nreturn `" + "a{x}" * n + "`", 12, 192),
@@ -193,6 +206,7 @@ FAMILIES = {
         f"if x == {i} then return {i} end\n" for i in range(n)) + "return -1", 64, 1024),
     "nested_captures": Family(nested_captures, 64, 1024),
     "many_captured": Family(many_captured, 12, 192, 168),
+    "deinline_methods": Family(deinline_methods, 32, 512, 192, configs=((2, 1), (2, 2))),
 }
 SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
 LIMIT = {"linear": 1.3}
@@ -322,7 +336,8 @@ def report(files):
     shards = [json.loads(path.read_text()) for path in files]
     builds = shards[0]["builds"]
     rows = [row for shard in shards for row in shard["rows"]]
-    expected = {(name, cfg) for name in shards[0]["names"] for cfg in ("O2g0", "O1g2")}
+    expected = {(name, f"O{opt}g{debug}") for name in shards[0]["names"]
+                for opt, debug in FAMILIES[name].configs}
     if (any(s["builds"] != builds or s["names"] != shards[0]["names"] for s in shards)
             or len(rows) != len(expected) or {(r["family"], r["config"]) for r in rows} != expected):
         raise ValueError("Missing, duplicate or incompatible scaling results")
@@ -381,7 +396,7 @@ def main():
         builds.append(info)
         runners.append(Runner(source))
     rows = [series(name, opt, debug, runners, screen) for name in names[args.shard::args.shards]
-            for opt, debug in ((2, 0), (1, 2))]
+            for opt, debug in FAMILIES[name].configs]
     Path(f"scale-{args.shard}.json").write_text(json.dumps({"builds": builds, "names": names, "rows": rows}))
 
 

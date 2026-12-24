@@ -486,12 +486,17 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 		if P.lines and q.lines then
 			lineChecked += 1
 			local line = P.lines[pp]
-			if line == q.lines[qp] then
+			local qline = q.lines[qp]
+			if line == qline then
 				lineSame += 1
 				-- v16k deinline2 R17: an inlined inner callee's lines cannot prove a call of this callee.
 				if line and line > 0 and not P.diAmbiguousLines[line] and DI_CHUNK.inlineOwnLine(P, line) then
 					lineProven = true
 				end
+			-- v16k deinline2 DH: a folded-away callee head cannot be replaced with caller-authored instructions.
+			elseif not (line and qline and line > 0 and qline > 0 and qline < line
+				and DI_CHUNK.inlineOwnLine(P, line) and DI_CHUNK.inlineOwnLine(P, qline)) then
+				return nil
 			end
 		end
 		local pr, pw = rawRW(pi)
@@ -530,6 +535,23 @@ local function matchInlined(P, PC, caps, q, qs, feedsCall, qs0lits, creationPc)
 	end
 	if not lineProven or lineSame * 10 < lineChecked * 6 then
 		return nil
+	end
+	-- v16k deinline2 DH: nested bodies can be supplied by separate calls, even with exact source lines.
+	if literalProtos or P.diOwnTemplate == false then
+		return nil
+	end
+	-- v16k deinline2 DH: inspect only viable matches; original template provenance is immutable within this chunk.
+	if P.diOwnTemplate == nil then
+		for pc, i in PC do
+			if i.op ~= OP.GETUPVAL and i.op ~= OP.SETUPVAL and i.op ~= OP.RETURN then
+				local line = P.lines[pc]
+				if not line or line <= 0 or not DI_CHUNK.inlineOwnLine(P, line) then
+					P.diOwnTemplate = false
+					return nil
+				end
+			end
+		end
+		P.diOwnTemplate = true
 	end
 	-- without line info: a region that is the caller's whole body is a copy of the function, not a call site
 	if not q.lines then
@@ -1802,6 +1824,105 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 	return changed
 end
 
+-- #99: an and / or chain into one register (`x = a and b and c`) is a run of JUMPIF / JUMPIFNOT candidates on that
+-- register with one target and only straight-line code between them. Collapsing it from the innermost jump makes
+-- each try see the collapsed tail as one instruction, so the size check refuses it after a few operands and every
+-- outer try then walks the whole tail again (superlinear). chainRuns maps the last candidate of a run of 3 or more
+-- to its first, which collapseValueRegions tries over the whole chain before the rest of the run
+-- #159: a chain of comparisons into one register (`return x ~= 0 and x ~= 1 ...`) does not test the register; it sets
+-- it to the short-circuit result (one LOADB T, k without a jump) before each comparison jump. Returns the key of such
+-- a link (nil when the straight-line code between the jumps is anything else)
+local function loadbLinkKey(p, from, to)
+	local T = nil
+	local q = from
+	while q < to do
+		local i = p.code[q]
+		if jumpTarget(i) or i.op == OP.RETURN then
+			return nil
+		end
+		if i.op == OP.LOADB then
+			if T ~= nil then
+				return nil
+			end
+			T = i.a
+		end
+		q += i.size
+	end
+	if T == nil then
+		return nil
+	end
+	q = from
+	while q < to do
+		local i = p.code[q]
+		if i.op ~= OP.LOADB then
+			for _, w in writesOf(i) do
+				if w == T then
+					return nil
+				end
+			end
+		end
+		q += i.size
+	end
+	return "loadb " .. T
+end
+
+local function chainRuns(p, cands)
+	local runHead = {}
+	local first, runKey = 1, nil
+	for n = 2, #cands + 1 do
+		local j, prev = cands[n], cands[n - 1]
+		local key = nil
+		if j ~= nil and jumpTarget(j) == jumpTarget(prev) and jumpTarget(j) > j.pc then
+			if (j.op == OP.JUMPIF or j.op == OP.JUMPIFNOT) and (prev.op == OP.JUMPIF or prev.op == OP.JUMPIFNOT)
+				and j.a == prev.a then
+				key = j.a
+				local q = prev.pc + prev.size
+				while q < j.pc do
+					local i = p.code[q]
+					if jumpTarget(i) or i.op == OP.RETURN then
+						key = nil
+						break
+					end
+					q += i.size
+				end
+			else
+				key = loadbLinkKey(p, prev.pc + prev.size, j.pc)
+			end
+		end
+		-- a run is one key throughout: a link with another key starts a new run at its first candidate
+		if key == nil or (runKey ~= nil and key ~= runKey) then
+			if n - 1 - first >= 2 then
+				runHead[n - 1] = first
+			end
+			first = if key == nil then n else n - 1
+		end
+		runKey = key
+	end
+	return runHead
+end
+
+-- Fields of p a failed try can fill in (caches built from the current code, flags read later). The chain head is
+-- tried before today's order, so a failure must leave them as they were: the fallback then runs exactly as before
+local CHAIN_STATE = { "liveRegionRefused", "regionFlow", "refCapAll", "rtHelpers", "nonConstDefs", "bufferedStores",
+	"valueCaptured", "liveCap", "fastcallCalls", "crReach", "crNR", "cqRefCaps" }
+
+local function tryChainHead(chunk, p, head, leaders, badPc, members)
+	local saved = {}
+	for k, name in CHAIN_STATE do
+		local v = p[name]
+		saved[k] = if type(v) == "table" then table.clone(v) else v
+	end
+	-- each member adds about two walks (its exit to the target and the path that continues the chain), so the path
+	-- count is linear in members; the budget / blocker shortcuts of later candidates assume the default budget
+	if tryValueRegion(chunk, p, head, leaders, badPc, nil, nil, 120 + 2 * members) then
+		return true
+	end
+	for k, name in CHAIN_STATE do
+		p[name] = saved[k]
+	end
+	return false
+end
+
 -- returns the leaders of the final instruction stream when they are known (last iteration changed nothing)
 function collapseValueRegions(chunk, p, leaders0)
 	local stable = nil
@@ -1830,7 +1951,14 @@ function collapseValueRegions(chunk, p, leaders0)
 		-- Reverse order puts every remembered blocker after the next jump.
 		-- A collapse changes the instruction stream, invalidating both shortcuts.
 		local badPc, budgetPc, budgetEnd
+		local runHead = chainRuns(p, cands)
 		for n = #cands, 1, -1 do
+			local h = runHead[n]
+			local head = h and cands[h]
+			if head and not head.dead and p.code[head.pc] == head and tryChainHead(chunk, p, head, leaders, badPc, n - h) then
+				changed = true
+				badPc, budgetPc, budgetEnd = nil, nil, nil
+			end
 			local j = cands[n]
 			if not j.dead and p.code[j.pc] == j then
 				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
