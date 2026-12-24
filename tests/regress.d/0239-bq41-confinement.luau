@@ -66,7 +66,9 @@ local function f(x)
 end
 local function run(v, ...)
 	local a = f(v)
+	print("first", a)
 	local b = f(5)
+	print("second", b)
 	local c = f(8)
 	return a, b, c
 end
@@ -118,9 +120,12 @@ return f
 --== DH_BQ239_R07_THREAD
 -- Execute one copy outside and one inside the coroutine; observe thread and frame together.
 local main = coroutine.running()
+local function see(k, ...)
+	print(k, coroutine.running() == main, debug.info(2, "a"))
+end
 local function f(x)
 	local k = x * 5
-	print(k, coroutine.running() == main, debug.info(1, "a"))
+	see(k)
 	return k - 1
 end
 local function run(v, ...)
@@ -320,7 +325,8 @@ return f
 -- Refusing only one caller cannot protect a single trace that executes two sibling closures.
 local function f(x)
 	local k = x * 2
-	print(k, debug.info(1, "a"))
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
 	return k + 7
 end
 local function outer(v, ...)
@@ -377,9 +383,10 @@ return f
 
 --== DH_BQ239_R20_INLINE_DEPTH
 -- The leaf is also reached through a chain longer than the O2 inlining depth budget.
--- Its specialized copy and the direct call share an observer, even across retained frames.
+-- Distinguish f from any wrapper, not which wrapper the compiler stopped at.
 local function see(k, ...)
-	print(k, debug.info(2, "a"))
+	local n, vararg = debug.info(2, "a")
+	print(k, n == 1 and not vararg)
 end
 local function f(x)
 	local k = x * 2
@@ -588,10 +595,11 @@ print(pcall(right, 1))
 return flip, bool
 
 --== DH_BQ239_N01_FOLDED_CHILD
--- outer's own proto already contains a folded inner copy. Restoring outer alone adds a frame.
+-- outer's own proto contains a folded inner copy. Restoring only the direct call mixes frames.
 local function inner(x)
 	local k = x * 3
-	print(k, debug.info(1, "a"))
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
 	return k + 1
 end
 local function outer(y)
@@ -610,7 +618,8 @@ return inner, outer
 -- Specializing outer's scale leaves the generic child match inside an uncovered outer region.
 local function inner(x)
 	local k = x * 3
-	print(k, debug.info(1, "a"))
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
 	return k + 1
 end
 local function outer(y, scale)
@@ -698,7 +707,8 @@ return child, parent
 -- The same parent expands in two callers. Only one specializes the child's argument.
 local function child(x)
 	local k = x * 5
-	print(k, debug.info(1, "a"))
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
 	return k + 1
 end
 local function parent(v)
@@ -715,4 +725,28 @@ local function right(...)
 end
 print(pcall(left, 3))
 print(pcall(right))
+return child, parent
+
+--== DH_BQ239_N07_UPVALUE_CHILD
+-- A GETUPVAL-only child leaves a gap in parent itself, without disqualifying parent's
+-- own template. The direct and specialized copies must agree on the observer's caller.
+local saved = tonumber("7")
+local function child()
+	return saved
+end
+local function see(k, ...)
+	print(k, debug.info(2, "a"))
+end
+local function parent(v)
+	local a = child()
+	local k = v * 3
+	see(k)
+	return a + k
+end
+local function run(v, ...)
+	local a = parent(v)
+	local b = parent(2)
+	return a, b
+end
+print(pcall(run, 5))
 return child, parent
