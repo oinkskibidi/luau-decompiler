@@ -12539,6 +12539,20 @@ function FuncCtx:uniqueName(base, numbered)
 	local sep = string.match(base, "%d$") and "_" or ""
 	while self:isTaken(base .. sep .. n) do
 		n += 1
+		if n == start + 1 and not hints[base] then
+			-- Ancestor scopes stay active while this child prints. Match the mode's start and
+			-- exact base so lower suffixes use the same separator (e.g. arg1_2).
+			local ancestor = self.parent
+			while ancestor do
+				local allHints = ancestor.nameHint
+				local inherited = allHints and allHints[start][base]
+				if inherited then
+					n = math.max(n, inherited)
+					break
+				end
+				ancestor = ancestor.parent
+			end
+		end
 	end
 	hints[base] = n
 	return base .. sep .. n
