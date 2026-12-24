@@ -7449,3 +7449,59 @@ The nine **XFAIL** rows were `dv` (closed #49), `guards` (#100), `logic` (#99), 
 | upvalues | O2g0 | 192 | 1.993 | 1.979 | 2.153 | 2.153 |
 
 </details>
+
+## [Run 51585325389 · attempt 1](https://github.com/oinksmodels/luau-decompiler/actions/runs/51585325389/attempts/1)
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `5bc4e665721d3ee30e7fb885570fe50b7e05b9c8` (sha256 `9f81ae725d84`)
+- Candidate: `builds/LuauDecompiler_v17_wip.luau` @ `5bc4e665721d3ee30e7fb885570fe50b7e05b9c8` (sha256 `1dedac232e96`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| returns | O1g2 | 4096 | 1.224 | 1.247 | 1.141 | 1.034 | 1.034 | same | FAIL time |
+| returns | O2g0 | 4096 | 1.255 | 1.257 | 1.138 | 1.033 | 1.033 | same | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| returns | O1g2 | 128 | 1.889 | 1.997 | 2.026 | 2.026 |
+| returns | O1g2 | 256 | 1.865 | 1.837 | 2.049 | 2.049 |
+| returns | O1g2 | 512 | 2.048 | 2.012 | 2.024 | 2.024 |
+| returns | O1g2 | 1024 | 2.050 | 2.112 | 2.015 | 2.015 |
+| returns | O1g2 | 2048 | 2.191 | 2.278 | 2.065 | 2.065 |
+| returns | O1g2 | 4096 | 2.491 | 2.473 | 2.032 | 2.032 |
+| returns | O2g0 | 128 | 1.877 | 1.934 | 2.025 | 2.025 |
+| returns | O2g0 | 256 | 1.970 | 1.942 | 2.047 | 2.047 |
+| returns | O2g0 | 512 | 2.098 | 2.105 | 2.023 | 2.023 |
+| returns | O2g0 | 1024 | 2.003 | 2.090 | 2.014 | 2.014 |
+| returns | O2g0 | 2048 | 2.273 | 2.303 | 2.063 | 2.063 |
+| returns | O2g0 | 4096 | 2.505 | 2.481 | 2.031 | 2.031 |
+
+</details>
+
+- Base: `builds/LuauDecompiler_v16j_verified.luau` @ `5bc4e665721d3ee30e7fb885570fe50b7e05b9c8` (sha256 `9f81ae725d84`)
+- Candidate: `25f2c28a334cf723c265e231137921b8c79b977d:builds/LuauDecompiler_v17_wip.luau` @ `25f2c28a334cf723c265e231137921b8c79b977d` (sha256 `ade7738ad2c7`)
+
+| Family | Config | Max n | CPU p base | CPU p cand | CPU q | Bytes p base | Bytes p cand | Output | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| returns | O1g2 | 4096 | 1.224 | 1.277 | 1.187 | 1.034 | 1.034 | same | FAIL time |
+| returns | O2g0 | 4096 | 1.255 | 1.267 | 1.138 | 1.033 | 1.033 | same | FAIL time |
+
+<details><summary>Per-doubling ratios</summary>
+
+| Family | Config | n | CPU base | CPU cand | Bytes base | Bytes cand |
+|---|---|---:|---:|---:|---:|---:|
+| returns | O1g2 | 128 | 1.889 | 1.982 | 2.026 | 2.026 |
+| returns | O1g2 | 256 | 1.865 | 1.858 | 2.049 | 2.049 |
+| returns | O1g2 | 512 | 2.048 | 2.068 | 2.024 | 2.024 |
+| returns | O1g2 | 1024 | 2.050 | 2.057 | 2.015 | 2.015 |
+| returns | O1g2 | 2048 | 2.191 | 2.306 | 2.065 | 2.065 |
+| returns | O1g2 | 4096 | 2.491 | 2.548 | 2.032 | 2.032 |
+| returns | O2g0 | 128 | 1.877 | 1.937 | 2.025 | 2.025 |
+| returns | O2g0 | 256 | 1.970 | 1.939 | 2.047 | 2.047 |
+| returns | O2g0 | 512 | 2.098 | 2.101 | 2.023 | 2.023 |
+| returns | O2g0 | 1024 | 2.003 | 2.090 | 2.014 | 2.014 |
+| returns | O2g0 | 2048 | 2.273 | 2.335 | 2.063 | 2.063 |
+| returns | O2g0 | 4096 | 2.505 | 2.482 | 2.031 | 2.031 |
+
+</details>
