@@ -1981,6 +1981,22 @@ function Printer:tightWrapCuts(node, fctx, wraps, stmtOf, reach)
 	end
 end
 
+-- The plan list of a block that adds no wraps, shared per peak: placeWraps, planD and planX only read node.opts* (planX
+-- clones a list before extending it), and a plan without wraps is never compared with node.tightWraps.
+function Printer:emptyPlan(peak)
+	local plans = self.emptyPlans
+	if not plans then
+		plans = {}
+		self.emptyPlans = plans
+	end
+	local opts = plans[peak]
+	if not opts then
+		opts = { { wraps = {}, peak = peak } }
+		plans[peak] = opts
+	end
+	return opts
+end
+
 -- v16k fix_scopes: the candidate wraps of one block, as node.opts = { { wraps = { {a, b}, ... }, peak = P }, ... }:
 -- opts[1] is the v13b choice (no wraps when the block declares at most WRAP_LIMIT locals), opts[2] (only when
 -- opts[1] exceeds Luau's limit and opts[2] does better) the exact choice. peak = the most locals active at any point
@@ -1994,7 +2010,8 @@ function Printer:wrapScopes(node, fctx, sc, list0, seqAt, active)
 	local own = active + #sc.list - list0
 	-- A leaf with no declarations cannot lower its inherited peak, even above the limit.
 	if #node.kids == 0 and (own <= WRAP_LIMIT or own == active) then
-		local opts = { { wraps = {}, peak = own } }
+		local plans = self.emptyPlans
+		local opts = plans and plans[own] or self:emptyPlan(own)
 		node.peak, node.hpeak, node.cpeak, node.dpeak = own, own, own, own
 		node.opts, node.optsB, node.optsC, node.optsD = opts, opts, opts, opts
 		return
@@ -2722,7 +2739,7 @@ function Printer:placeWraps(root)
 		end
 		-- closedAt[m] = this block's locals ended by the picked wraps before statement m (D1: minus the ones hoisted
 		-- ahead of their statement, pick.adjAt)
-		local closedAt = pick.adjAt or {}
+		local closedAt = pick.adjAt or (#pick.wraps > 0 and {} or EMPTY_LIST) -- written only below, with wraps
 		if #pick.wraps > 0 then
 			local endsAt = {}
 			local wraps = if node.tightWraps and pick.wraps == node.opts[1].wraps then node.tightWraps else pick.wraps
@@ -2991,7 +3008,7 @@ function Printer:hoist(s, fctx, out)
 	if frame and frame.stmts[frame.index] == s then
 		frame.hoist = hoist
 	end
-	if not hoist then
+	if not hoist or next(hoist) == nil then
 		return
 	end
 	local names = {}
@@ -3760,20 +3777,43 @@ function FuncCtx:defsWithin(r, s, m)
 		end
 		p.defPcs = defs
 	end
-	local key = r .. ":" .. s .. ":" .. m
-	local res = cache[key]
+	-- per register, then per range (numeric keys: no key string per call)
+	local byReg = cache[r]
+	if not byReg then
+		byReg = {}
+		cache[r] = byReg
+	end
+	local byS = byReg[s]
+	if not byS then
+		byS = {}
+		byReg[s] = byS
+	end
+	local res = byS[m]
 	if res == nil then
 		res = true
-		for _, q in p.defPcs[r] or EMPTY_LIST do
-			if q >= s and q < m then
-				local lo, hi = p.webSpan(p.webOf(q, r))
-				if not (lo and hi and lo >= s and hi < m) then
-					res = false
-					break
-				end
+		-- defPcs lists are in pc order (p.insns): the definitions in [s, m) are one run, found by binary search
+		local list = p.defPcs[r] or EMPTY_LIST
+		local lo, hi = 1, #list + 1
+		while lo < hi do
+			local mid = (lo + hi) // 2
+			if list[mid] < s then
+				lo = mid + 1
+			else
+				hi = mid
 			end
 		end
-		cache[key] = res
+		for k = lo, #list do
+			local q = list[k]
+			if q >= m then
+				break
+			end
+			local wlo, whi = p.webSpan(p.webOf(q, r))
+			if not (wlo and whi and wlo >= s and whi < m) then
+				res = false
+				break
+			end
+		end
+		byS[m] = res
 	end
 	return res
 end
@@ -3827,6 +3867,13 @@ local function otherWeb(fctx, var, r, pc, values)
 		end
 		nested = true
 	end
+	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
+	-- variable, whatever the value looks like (`x = tmp` / `y = x` in a swap, a temporary moved into x at -O0;
+	-- style_names SN001-SN005). (Checked before the value walks below: every check up to the web test only rejects,
+	-- and none has side effects, so their order does not change the result.)
+	if liveLocvar(p, r, pc) then
+		return false
+	end
 	-- `x = x + 1`: the new value reads the old one -> an update of the same variable
 	-- v16k fix_k (AP): not when the value captures r BY VALUE: Luau copies a local into a closure only when that local
 	-- is never assigned again, so this write starts another variable (two O2-inlined IIFEs reusing one temporary:
@@ -3835,12 +3882,6 @@ local function otherWeb(fctx, var, r, pc, values)
 	-- A discarded lift can only leave an extra candidate for the exact expression check.
 	local captured = values and p.valueCaptured and p.valueCaptured[r] and capturesByValue(values, r)
 	if not captured and values and MENTIONS_REG and MENTIONS_REG(values, r) then
-		return false
-	end
-	-- v16j: with debug info, a write while a debug local of r is live assigns that local: it never starts another
-	-- variable, whatever the value looks like (`x = tmp` / `y = x` in a swap, a temporary moved into x at -O0;
-	-- style_names SN001-SN005)
-	if liveLocvar(p, r, pc) then
 		return false
 	end
 	local w = p.webOf(pc, r)
@@ -5015,6 +5056,15 @@ do
 	function Printer:fixfInit(v, fctx)
 		if not v then
 			return nil
+		end
+		-- A call of anything but a typed or folded builtin (or `str`:format) has no type, alias or fold: the walks below
+		-- would return nil
+		if v.t == "call" then
+			local path = not v.method and fixfPath(v.fn, fctx)
+			if not (path and (FIXF_BUILTIN[path] or FIXF_FOLD[path] or path == fctx.printer.options.vectorCtor))
+				and v.method ~= "format" then
+				return nil
+			end
 		end
 		local tree = fixfTree(v, fctx)
 		local path = fixfPath(v, fctx)
