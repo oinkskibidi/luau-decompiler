@@ -88,31 +88,32 @@ def seed_range(spec):
 
 nsh = args.robust_shards
 no_robust = args.no_robust or args.robust_subset == 0
+# Scheduling estimates in seconds, scaled from 24 robustness and 8 suite shards.
 if not no_robust:
     for k in range(args.robust_subset or nsh):
-        add(f"robust_{k}", 5000 / nsh, "memwatch_r1.py", "2500", py, "robust_r2.py", build, suite,
+        add(f"robust_{k}", 60000 / nsh, "memwatch_r1.py", "2500", py, "robust_r2.py", build, suite,
             "--shard", f"{k}/{nsh}")
 for k in range(args.suite_shards):
     shard = ["--shard", f"{k}/{args.suite_shards}"] if args.suite_shards > 1 else []
-    add(f"suite_{k}" if shard else "suite", 500 / args.suite_shards, "harness_r3.py", build, suite,
+    add(f"suite_{k}" if shard else "suite", 1100 / args.suite_shards, "harness_r3.py", build, suite,
         "normal", "forced", "roblox", *shard)
-add("seeds", 40, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
-for gen, spec, cost in (("fuzz_r1", f1, 170), ("fuzz_r2", f2, 80), ("fuzz_r3b", f3b, 650),
+add("seeds", 20, "seeds_r1.py", build, *SEEDS, "--modes", "normal,forced")
+for gen, spec, cost in (("fuzz_r1", f1, 115), ("fuzz_r2", f2, 185), ("fuzz_r3b", f3b, 650),
                         ("fuzz_r3a2", f3a2, 360), ("fuzz_r4", args.fuzz4, 80)):
     start, count = seed_range(spec)
     for a in range(start, start + count, args.chunk):
         size = min(args.chunk, start + count - a)
         add(f"{gen}_{a}", cost * size / 100, f"{gen}.py", build, a, size, "normal", "forced", "roblox")
 if (source / "style.luau").exists():
-    add("style", 5, "style_r1.py", build, source / "style.luau")
+    add("style", 1, "style_r1.py", build, source / "style.luau")
 if not args.frozen or (source / "style_forced.luau").exists():
-    add("style_forced", 3, "style_dispatch.py", build, source / "style_forced.luau")
+    add("style_forced", 0.25, "style_dispatch.py", build, source / "style_forced.luau")
 if not args.frozen or (source / "modules/regress_modules.luau").exists():
-    add("modules", 8, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
+    add("modules", 1.3, "modules/harness_ck.py", "harness", build, source / "modules/regress_modules.luau",
         "normal", "forced", "roblox")
-add("stress", 670, "stress_r1.py", build, "--modes", "normal,roblox")
+add("stress", 40, "stress_r1.py", build, "--modes", "normal,roblox")
 s0, n = seed_range(f1) if args.fb else (0, 0)
-add("fbcount", 550 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
+add("fbcount", 180 + 170 * n / 100, "fbcount_r2.py", build, s0, n, "--tests", suite)
 if skip:
     print(f"warning: --skip names not defined: {', '.join(sorted(skip))}", file=sys.stderr)
 if not parts:
