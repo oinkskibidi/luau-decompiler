@@ -127,7 +127,7 @@ FAMILIES.update({
     "wrap_groups_two_levels": (wrap_groups_two_levels, [12]),
     "nested_loops_two_guards_while": (lambda n: nested_loops_two_guards("while", n), [350]),
     "nested_loops_two_guards_repeat": (lambda n: nested_loops_two_guards("repeat", n), [300]),
-    "and_chain": (and_chain, [100, 400]),
+    "and_chain": (and_chain, [100, 400, 512]),
     "deep_loops": (deep_loops, [60, 80]),
     "many_closures": (many_closures, [150]),
 })

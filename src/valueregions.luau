@@ -201,6 +201,45 @@ local function containsNode(e, node, seen)
 	return false
 end
 
+-- containsNode(e, MARK) with a memo of MARK-free nodes for one tryValueRegion call (#99: a long and / or chain checks
+-- every suffix, which was quadratic). Expression trees are immutable once built, except table constructors and
+-- iife nodes, which gain items after creation; so neither those nor any node containing one is memoized (plain lists
+-- such as args are walked but not memoized themselves). Returns found, cacheable.
+local function hasMark(e, memo, seen)
+	if e == MARK then
+		return true, true
+	end
+	if memo[e] then
+		return false, true
+	end
+	if seen[e] then
+		return false, false
+	end
+	seen[e] = true
+	local cacheable = e.t ~= "table" and e.t ~= "iife"
+	for _, v in e do
+		if type(v) == "table" then
+			local found, c = hasMark(v, memo, seen)
+			if found then
+				return true, true
+			end
+			if not c then
+				cacheable = false
+			end
+		end
+	end
+	if cacheable and e.t then
+		memo[e] = true
+	end
+	return false, cacheable
+end
+
+-- Counts an embedding of x into a tree the region returns (see the dup checks in walkFrom).
+local function hand(handed, x)
+	handed[x] = (handed[x] or 0) + 1
+	return x
+end
+
 local function replaceNode(e, node, with, memo)
 	if e == node then
 		return with
@@ -246,7 +285,7 @@ local function treeSize(e, limit)
 end
 
 --[[v16k integ (kH): local ASSIGNS_LOCAL declared at H4]] -- v16j: (p, r, pc) -> the write assigns a live debug local (defined with the block code)
-function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
+function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd, budget0)
 	local f = j.pc + j.size
 	local t = jumpTarget(j)
 	if not t or t <= f or (badPc and badPc < t) then
@@ -449,7 +488,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 		end
 	end
 
-	local budget = 120
+	local budget = budget0 or 120
+	local markFree, handed = {}, {} -- #99: hasMark memo; embeddings of each value into returned trees (hand)
 	do
 		-- number of walkFrom calls needed to enumerate every path (mirrors walkFrom's segmentation)
 		local memoCalls = {}
@@ -603,7 +643,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 			end
 			return sum
 		end
-		local function walkFrom(startPc, cur, assigned)
+		local function walkFrom(startPc, cur, assigned, tested)
 			budget -= 1
 			if budget < 0 then
 				error({ regionFail = "budget" })
@@ -612,11 +652,12 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if not assigned and not preAssigned then
 					error({ regionFail = "unassigned path" })
 				end
-				return cur
+				return hand(handed, cur)
 			end
 			local L = Lifter.new(chunk, p, "region")
 			L.known = regionKnown -- v16k fix-f DB: the region's exact summaries (Lifter:set, Lifter:get)
 			local state = { cur = cur, assigned = assigned, uses = 0, sum = summarize(cur, nil, regionKnown) }
+			state.tested = tested
 			L.regionRead = function(r, conditional)
 				if r == T then
 					-- v16k fix_k (BM): T's current value is kept outside `pending`, so a read that only some paths
@@ -631,7 +672,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					if state.uses > 1 and not isSimple(state.cur) then
 						error({ regionFail = "dup" })
 					end
-					return state.cur
+					return hand(handed, state.cur)
 				end
 				if written[r] and r > T and startPc ~= j.pc then
 					error({ regionFail = "temp read before write" })
@@ -644,7 +685,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if r == T then
 					-- v16j: T is kept outside pending; its old value needs the same dead-effect guard
 					-- as an overwritten temporary (regress CTOR_V11/V12).
-					if state.uses == 0 and (state.sum.side or state.cur.t == "table") then
+					if state.uses == 0 and not state.tested and (state.sum.side or state.cur.t == "table") then
 						error({ regionFail = "discarded target effect" })
 					end
 					-- v16k fix_k: a store into a register whose cell a closure shares (sharedCell) is visible to that
@@ -663,6 +704,7 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 					state.sum = sum
 					state.assigned = true
 					state.uses = 0
+					state.tested = nil
 					return true
 				end
 				if r < T then
@@ -718,25 +760,33 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if op == OP.JUMPIFNOT then
 					truthyPc, falsyPc = fall, taken
 				end
-				local tr = walkFrom(truthyPc, v, state.assigned)
+				-- #99: the continuing path starts with the tested value v (tested): every return of this block below puts v
+				-- into the tree (as the and / or left operand, the if-expression condition, or the value itself), so a
+				-- write of T on that path does not discard v's effect. A sub-walk's tree can contain v only through an
+				-- embedding counted by hand (regionRead, the value at M, this block's results), so when a walk added
+				-- none, its tree has no v and the dup search is skipped
+				local h0 = handed[v] or 0
+				local tr = walkFrom(truthyPc, v, state.assigned, true)
+				local h1 = handed[v] or 0
 				local fa = walkFrom(falsyPc, MARK, state.assigned)
+				local h2 = handed[v] or 0
 				if fa == MARK then
 					fa = v
 				end
-				if tr == v and not containsNode(fa, MARK) then
+				if tr == v and not hasMark(fa, markFree, {}) then
 					if fa == v then
-						return v
+						return hand(handed, v)
 					end
-					if containsNode(fa, v) and not isSimple(v) then
+					if h2 > h1 and containsNode(fa, v) and not isSimple(v) then
 						error({ regionFail = "dup" })
 					end
-					return Bin("or", v, fa)
+					return Bin("or", hand(handed, v), fa)
 				end
-				if fa == v and not containsNode(tr, MARK) then
-					if containsNode(tr, v) and not isSimple(v) then
+				if fa == v and not hasMark(tr, markFree, {}) then
+					if h1 > h0 and containsNode(tr, v) and not isSimple(v) then
 						error({ regionFail = "dup" })
 					end
-					return Bin("and", v, tr)
+					return Bin("and", hand(handed, v), tr)
 				end
 				if not isSimple(v) then
 					error({ regionFail = "dup" })
@@ -745,7 +795,8 @@ function tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
 				if sharedCell(T) then
 					error({ regionFail = "captured target store" })
 				end
-				return IfE(v, replaceNode(tr, MARK, v), replaceNode(fa, MARK, v))
+				hand(handed, v)
+				return IfE(v, replaceNode(tr, MARK, hand(handed, v)), replaceNode(fa, MARK, hand(handed, v)))
 			end
 			local c = L:cond(term)
 			ordered(c, term.pc)

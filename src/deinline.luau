@@ -1824,6 +1824,58 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 	return changed
 end
 
+-- #99: an and / or chain into one register (`x = a and b and c`) is a run of JUMPIF / JUMPIFNOT candidates on that
+-- register with one target and only straight-line code between them. Collapsing it from the innermost jump makes
+-- each try see the collapsed tail as one instruction, so the size check refuses it after a few operands and every
+-- outer try then walks the whole tail again (superlinear). chainRuns maps the last candidate of a run of 3 or more
+-- to its first, which collapseValueRegions tries over the whole chain before the rest of the run
+local function chainRuns(p, cands)
+	local runHead = {}
+	local first = 1
+	for n = 2, #cands + 1 do
+		local j, prev = cands[n], cands[n - 1]
+		local link = j ~= nil and (j.op == OP.JUMPIF or j.op == OP.JUMPIFNOT) and (prev.op == OP.JUMPIF or prev.op == OP.JUMPIFNOT)
+			and j.a == prev.a and jumpTarget(j) == jumpTarget(prev) and jumpTarget(j) > j.pc
+		local q = prev.pc + prev.size
+		while link and q < j.pc do
+			local i = p.code[q]
+			if jumpTarget(i) or i.op == OP.RETURN then
+				link = false
+			end
+			q += i.size
+		end
+		if not link then
+			if n - 1 - first >= 2 then
+				runHead[n - 1] = first
+			end
+			first = n
+		end
+	end
+	return runHead
+end
+
+-- Fields of p a failed try can fill in (caches built from the current code, flags read later). The chain head is
+-- tried before today's order, so a failure must leave them as they were: the fallback then runs exactly as before
+local CHAIN_STATE = { "liveRegionRefused", "regionFlow", "refCapAll", "rtHelpers", "nonConstDefs", "bufferedStores",
+	"valueCaptured", "liveCap", "fastcallCalls", "crReach", "crNR", "cqRefCaps" }
+
+local function tryChainHead(chunk, p, head, leaders, badPc, members)
+	local saved = {}
+	for k, name in CHAIN_STATE do
+		local v = p[name]
+		saved[k] = if type(v) == "table" then table.clone(v) else v
+	end
+	-- each member adds about two walks (its exit to the target and the path that continues the chain), so the path
+	-- count is linear in members; the budget / blocker shortcuts of later candidates assume the default budget
+	if tryValueRegion(chunk, p, head, leaders, badPc, nil, nil, 120 + 2 * members) then
+		return true
+	end
+	for k, name in CHAIN_STATE do
+		p[name] = saved[k]
+	end
+	return false
+end
+
 -- returns the leaders of the final instruction stream when they are known (last iteration changed nothing)
 function collapseValueRegions(chunk, p, leaders0)
 	local stable = nil
@@ -1852,7 +1904,14 @@ function collapseValueRegions(chunk, p, leaders0)
 		-- Reverse order puts every remembered blocker after the next jump.
 		-- A collapse changes the instruction stream, invalidating both shortcuts.
 		local badPc, budgetPc, budgetEnd
+		local runHead = chainRuns(p, cands)
 		for n = #cands, 1, -1 do
+			local h = runHead[n]
+			local head = h and cands[h]
+			if head and not head.dead and p.code[head.pc] == head and tryChainHead(chunk, p, head, leaders, badPc, n - h) then
+				changed = true
+				badPc, budgetPc, budgetEnd = nil, nil, nil
+			end
 			local j = cands[n]
 			if not j.dead and p.code[j.pc] == j then
 				local ok, bad, limit = tryValueRegion(chunk, p, j, leaders, badPc, budgetPc, budgetEnd)
