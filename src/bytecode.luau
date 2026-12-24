@@ -219,12 +219,12 @@ function decodeCode(words, sizecode, opKeyInverse, noThread)
 	-- v16k gen_r5c (CZ): Luau's BytecodeBuilder::expandJumps gives every jump OP whose offset is >= 10922 (once any
 	-- offset of the function exceeds 16 bits) a trampoline in front of it: `JUMP +1; JUMPX target; OP -2`. The rest of
 	-- the decompiler expects ordinary jumps (the generic-for case read the JUMPX as the FORGLOOP: regress CZ01-CZ03), so
-	-- loop trampolines are threaded here: OP jumps where its JUMPX leads (chains followed) and the two slots become
-	-- NOPs in place (pcs, sizes, lineinfo and the debug info's pc ranges are unchanged); a jump into a threaded slot is
-	-- retargeted the same way. Threaded: the for-loop instructions, backward jumps (loop latches) and forward jumps to the
-	-- exit of a loop that contains them (break, a while test). Not threaded (printed as today, as a state machine): other
-	-- forward jumps -- if / else / elseif and a jump to a loop latch, which is the same bytecode as an `if` ending the
-	-- body -- because the structured path for a huge `if` value region is quadratic (separate performance item).
+	-- every trampoline is threaded here: OP jumps where its JUMPX leads (chains followed) and the two slots become NOPs
+	-- in place (pcs, sizes, lineinfo and the debug info's pc ranges are unchanged); a jump into a threaded slot is
+	-- retargeted the same way. #58: forward jumps (if / else / elseif, `continue` and an `if` ending a loop body, an `if`
+	-- around a whole loop) are threaded too. They were left as trampolines, which the structurer cannot express (the
+	-- function became a state machine: CZ04, CZ05), while the structured path for a huge `if` value region was
+	-- quadratic (#29, fixed).
 	if hasJumpX and not noThread then -- noThread: an error-only parse (#206, parseChunk's errorOnly)
 		local isJump = {}
 		for _, n in { "JUMP", "JUMPBACK", "JUMPIF", "JUMPIFNOT", "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ",
@@ -232,8 +232,6 @@ function decodeCode(words, sizecode, opKeyInverse, noThread)
 			"FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT", "FORGLOOP" } do
 			isJump[OP[n]] = true
 		end
-		local forOp = { [OP.FORNPREP] = true, [OP.FORNLOOP] = true, [OP.FORGPREP] = true, [OP.FORGPREP_INEXT] = true,
-			[OP.FORGPREP_NEXT] = true, [OP.FORGLOOP] = true }
 		-- slot -> where executing it leads: a trampoline's `JUMP +1` -> its OP, its JUMPX -> the JUMPX's target
 		local via, tramps, nslots = {}, {}, 0
 		for tpc = 2, sizecode - 1 do
@@ -256,42 +254,16 @@ function decodeCode(words, sizecode, opKeyInverse, noThread)
 			end
 			return t
 		end
-		-- loops: every latch (FORNLOOP / FORGLOOP, any backward jump) with its head and exit, by resolved targets
-		local loops = {}
-		for q = 0, sizecode - 1 do
-			local i = code[q]
-			if i and via[q] == nil and isJump[i.op] then
-				local t = lead(via, q + 1 + i.d)
-				if t <= q or i.op == OP.FORNLOOP or i.op == OP.FORGLOOP then
-					table.insert(loops, { h = t, l = q, x = lead(via, q + i.size) })
-				end
-			end
-		end
-		local keep, own = {}, {}
+		local keep = {}
 		for _, tpc in tramps do
-			local t = lead(via, tpc - 1)
-			local ok = forOp[code[tpc].op] or t <= tpc
-			if not ok then
-				for _, L in loops do
-					if L.h <= tpc and tpc < L.l and t == L.x then
-						ok = true
-						break
-					end
-				end
-			end
-			if ok then
-				keep[tpc - 2] = true
-				keep[tpc - 1] = true
-			else
-				own[tpc] = true -- an unthreaded OP keeps jumping to its own JUMPX
-			end
+			keep[tpc - 2] = true
+			keep[tpc - 1] = true
 		end
-		-- every live edge into any trampoline slot (D-offset jumps, JUMPX, LOADB's skip; the owning OP of a threaded one
-		-- and the slots of a RETAINED trampoline included) is retargeted to where executing that slot leads, chains
-		-- followed through every trampoline (Luau's own labels never point into a slot, so for compiler output only the
-		-- threaded OPs change); only a retained trampoline's own OP keeps its edge to its own JUMPX. Then the slots of
-		-- threaded trampolines become NOPs, and the result is checked: if any live jump still targets a NOP slot (a
-		-- cycle of slots), the function is left exactly as decoded.
+		-- every live edge into any trampoline slot (D-offset jumps, JUMPX, LOADB's skip; the owning OP of each trampoline
+		-- included) is retargeted to where executing that slot leads, chains followed through every trampoline (Luau's
+		-- own labels never point into a slot, so for compiler output only the owning OPs change). Then the slots become
+		-- NOPs, and the result is checked: if any live jump still targets a NOP slot (a cycle of slots), the function is
+		-- left exactly as decoded.
 		local undo = {}
 		local function set(i, f, v)
 			table.insert(undo, { i, f, i[f] })
@@ -299,7 +271,7 @@ function decodeCode(words, sizecode, opKeyInverse, noThread)
 		end
 		for q = 0, sizecode - 1 do
 			local i = code[q]
-			if i and not keep[q] and not own[q] then
+			if i and not keep[q] then
 				if isJump[i.op] then
 					if via[q + 1 + i.d] ~= nil then
 						set(i, "d", lead(via, q + 1 + i.d) - (q + 1))
