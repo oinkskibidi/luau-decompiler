@@ -1,4 +1,4 @@
--- 113 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
+-- 112 non-gating cases: 107 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
@@ -10473,16 +10473,6 @@ local function bump(value, step, a, b)
 	return value, total
 end
 print(bump(1, nil, 2, nil), bump(1, 5, 2, 3))
-
---== RD_survey_SV12_interpolated_string_tail_argument
--- survey PAREN_simple: an interpolated string as the last argument keeps the single-result parentheses of the
--- string.format call it compiles to (`log("x", (`...`))`), although the interpolated form always truncates
---@ present: print("id", `n={n}`)
---@ absent: (`n=
-local function show(n)
-	print("id", `n={n}`)
-end
-show(3)
 
 --== RD_survey_SV13_forward_declared_local_without_nil
 -- survey LOCAL_nil_init: `local fib` prints as `local fib = nil`

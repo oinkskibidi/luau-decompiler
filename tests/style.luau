@@ -4835,3 +4835,15 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== RD_survey_SV12_interpolated_string_tail_argument
+-- survey PAREN_simple: an interpolated string as the last argument keeps the single-result parentheses of the
+-- string.format call it compiles to (`log("x", (`...`))`), although the interpolated form always truncates
+-- Scoped to O0g2/O1g2/O2g2 because g0/g1 rename parameter `n` to `arg1` (the `(`n=` absent check holds across all 9).
+--@ configs: O0g2 O1g2 O2g2
+--@ present: print("id", `n={n}`)
+--@ absent: (`n=
+local function show(n)
+	print("id", `n={n}`)
+end
+show(3)
