@@ -4835,3 +4835,85 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== I202_STYLE_COMPARE_TAIL
+-- issue 202: a staged flag whose tail is a comparison held in a register is already a boolean: no `not not`
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: not not
+local LOG = {}
+local function D(s, k)
+	local r = string.byte(s, k) == 49
+	LOG[#LOG + 1] = tostring(r)
+	return r
+end
+local function f(a, s)
+	if a and string.byte(s, 1) == 49 then
+		return 1
+	end
+	return 0
+end
+local function g(a, s)
+	while true do
+		if #s > 1 and D(s, 1) then
+			return 1
+		elseif not D(s, 2) then
+			return 2
+		end
+		return 3
+	end
+end
+print(f(true, "1"), f(true, "0"), f(false, "1"), g(nil, "1"), g(true, "10"), g(true, "01"), table.concat(LOG, ","))
+
+--== I202_STYLE_RAWEQUAL_TAIL
+-- issue 202: rawequal compiled as a builtin FASTCALL returns a boolean: no `not not`
+--@ configs: O2g0 O2g1 O2g2
+--@ absent: not not
+local function h(x, y, z)
+	if x and rawequal(y, z) then
+		return "same"
+	elseif y == z then
+		return "eq"
+	end
+	return "none"
+end
+local t = {}
+print(h(true, t, t), h(true, t, {}), h(false, 1, 1), h(1, 2, 2))
+
+--== I202_STYLE_VALUE_TAIL_KEPT
+-- issue 202: a tail that may hold a non-boolean (a call's result) keeps its truth conversion
+--@ configs: O2g0 O2g1 O2g2
+--@ present: not not
+local function pick(n)
+	if n == 1 then
+		return "s"
+	elseif n == 2 then
+		return 0
+	end
+	return nil
+end
+local function k(a, n)
+	if a and pick(n) then
+		return "t"
+	elseif n > 2 then
+		return "big"
+	end
+	return "none"
+end
+print(k(true, 1), k(true, 2), k(true, 3), k(false, 1), k(nil, 3))
+
+--== I202_STYLE_REBOUND_RAWEQUAL_KEPT
+-- issue 202: a program that rebinds rawequal gets no FASTCALL: the call can return any value and keeps `not not`
+--@ configs: O2g0 O2g1 O2g2
+--@ present: not not
+rawequal = function(x, y)
+	return x == y and "yes" or nil
+end
+local function m(a, x, y)
+	if a and rawequal(x, y) then
+		return 1
+	elseif x then
+		return 2
+	end
+	return 3
+end
+print(m(true, 1, 1), m(true, 1, 2), m(false, 1, 1), m(true, nil, 2))
