@@ -520,6 +520,11 @@ one closure per local, up to 192 to stay within the compiler's local limit.
 `deinline_methods` grows the number of module methods around two inlined
 `mirror` calls to expose whole-chunk retries (#192). It uses O2g1 and O2g2
 because O2 inlines the calls and de-inlining requires line information.
+`guards` grows the number of `continue` guards in one `while` loop. At its
+cap of 16000, also used by the screen, the guards take about 48K instruction
+words at O2g0, past Luau's 16-bit jump range, so the compiler inserts JUMPX
+trampolines (#58); with stable as the base, its quadratic guard cost (#100)
+ends the series near n=1000.
 Each runner uses a separate VM
 in one process, warming each build once per size, then alternating builds
 for three rounds. At the last size (including screen caps and adaptive

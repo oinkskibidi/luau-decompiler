@@ -197,6 +197,15 @@ class WorkflowTools(unittest.TestCase):
                 refs = [b for _, op, a, b, *_ in chunk.protos[chunk.main].code if op == OP["CAPTURE"] and a == 1]
                 self.assertEqual(len(set(refs)), family.cap)
 
+    def test_scaling_guards_jumpx(self):
+        from bundle.luaubc import OP
+
+        family = FAMILIES["guards"]
+        for config in family.configs:
+            with self.subTest(config=config):
+                chunk = Chunk(H.compile_src(family.source(family.cap), *config))
+                self.assertIn(OP["JUMPX"], {op for proto in chunk.protos for _, op, *_ in proto.code})
+
     def test_suite_assembly(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -180,7 +180,8 @@ FAMILIES = {
     "concat": Family(lambda n: "local x = ...\nreturn " + " .. ".join(["x"] * n), 15, 240),
     "closures": Family(stress.many_closures, 64, 2048, 98),
     "nested_functions": Family(lambda n: "return function()\n" * n + "return 1\n" + "end\n" * n, 8, 128, 95),
-    "guards": Family(lambda n: stress.guards_plain("while", n), 125, 2000, 100),
+    # Crosses the 16-bit jump range at the cap, so the compiler inserts JUMPX trampolines (#58).
+    "guards": Family(lambda n: stress.guards_plain("while", n), 125, 16000, 100),
     "line": Family(lambda n: "local x = ...; return x" + " + x" * n, 25, 200),
     "functions": Family(lambda n: "local t = {}\n" + "".join(
         f"function t.f{i}(x) return x + {i} end\n" for i in range(n)) + "return t", 128, 4096),
@@ -208,7 +209,7 @@ FAMILIES = {
     "many_captured": Family(many_captured, 12, 192, 168),
     "deinline_methods": Family(deinline_methods, 32, 512, 192, configs=((2, 1), (2, 2))),
 }
-SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024}
+SCREEN = {"cb": 1000, "db": 1000, "de": 500, "du": 8192, "dn": 16, "dv": 128, "straight": 1024, "guards": 16000}
 LIMIT = {"linear": 1.3}
 
 
