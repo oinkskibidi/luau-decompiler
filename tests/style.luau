@@ -2477,6 +2477,17 @@ end
 print(run(true, false, false, false), run(false, true, false, false))
 print(run(false, false, true, true), run(false, false, false, false))
 
+--== S036_DI_cast_marker_table_wrap
+--@ configs: O0g0 O0g1
+--@ present: return {aa = 1 + 2 + arg1, bb = 3 + 4 + arg2, cc = 5 + 6 + arg3, dd = 7 + 8 + arg4, e = ""}
+-- Issue #36 (DI): deferred cast markers (`\3id\4` / `\5id\4`) were counted
+-- toward a table constructor's 100-column single-line width before removal,
+-- forcing a table shorter than 100 columns to wrap onto multiple lines at O0g0/O0g1.
+local function f(a, b, c, d)
+	return {aa = (1 + 2) + a, bb = (3 + 4) + b, cc = (5 + 6) + c, dd = (7 + 8) + d, e = ""}
+end
+print(f(1, 2, 3, 4).aa)
+
 --== DA01_found_case_forin_tail
 --@ absent: state machine
 --@ present: N(2) >=
