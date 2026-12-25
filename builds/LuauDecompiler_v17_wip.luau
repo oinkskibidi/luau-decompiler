@@ -13707,9 +13707,9 @@ end
 -- later keyed item (which then lands exactly as in the input), and they write nil over nil without a resize because
 -- every keyed item before them is an array slot in [1, np] or one of at most 2^(B-1) distinct hash keys, so no rehash
 -- can change the array first.
-function Printer:splitArrayPad(e, items, predArr, hpad, fctx)
+function Printer:splitArrayPad(e, items, predArr, hpad, fctx, eligible)
 	local aux = e.ntAux or 0
-	if aux == 0 or not e.ntB or aux > ((fctx.p and fctx.p.sizecode) or 0) then
+	if not eligible or aux == 0 or not e.ntB or aux > ((fctx.p and fctx.p.sizecode) or 0) then
 		return 0
 	end
 	local np, nh, last = 0, hpad, nil
@@ -14449,7 +14449,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			end
 		end
 		local out = table.create(self:leadingArrayPad(e, items, hpad, fctx, intKeys and pad == 0 and not arrayField), "nil")
-		local splitPad, splitPadAt = (intKeys and pad == 0 and not arrayField) and self:splitArrayPad(e, items, predArr, hpad, fctx)
+		local splitPad, splitPadAt = self:splitArrayPad(e, items, predArr, hpad, fctx, intKeys and pad == 0 and not arrayField)
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
 		local errors0 = self.errors
