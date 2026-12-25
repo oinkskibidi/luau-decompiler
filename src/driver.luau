@@ -1567,6 +1567,96 @@ local function bqInlineTail(chunk, p, site, sourceEnd, tails)
 	end
 end
 
+-- #192 E4: a chunk can observe call frames only through foreign code or a frame API. Without any, every value it can
+-- call is its own closure or one of these functions (whose callbacks are again its own closures), and every frame is
+-- invisible: a restored call and its inlined body behave the same. "fn" roots may be read directly; "lib" roots only
+-- through a constant field path (the table itself could be iterated, aliased or given foreign entries).
+local BQ_FRAME_SAFE = {}
+for _, n in { "print", "type", "typeof", "tostring", "tonumber", "select", "pairs", "ipairs", "next", "rawget",
+	"rawset", "rawequal", "rawlen", "setmetatable", "assert", "pcall", "xpcall", "unpack", "_VERSION" } do
+	BQ_FRAME_SAFE[n] = "fn"
+end
+for _, n in { "math", "string", "table", "bit32", "buffer", "utf8", "vector", "os" } do
+	BQ_FRAME_SAFE[n] = "lib"
+end
+
+-- Root name and path length of a GETGLOBAL (1) / GETIMPORT, false for other instructions, "?" when unreadable.
+local function bqGlobalRoot(p, i)
+	if i.op == OP.GETGLOBAL then
+		local k = p.k[i.aux]
+		return k and k.type == "string" and k.value or "?", 1
+	elseif i.op == OP.GETIMPORT then
+		local k = p.k[i.d]
+		local depth = k and k.type == "import" and bit32.rshift(k.id, 30) or 0
+		local root = depth >= 1 and p.k[bit32.band(bit32.rshift(k.id, 20), 1023)]
+		return root and root.type == "string" and root.value or "?", depth
+	end
+	return false, 0
+end
+
+-- `error` read into R at pc is used only as a direct call whose level is absent or a constant 0 / 1 loaded right
+-- before the call (level 2+ names a caller frame: position present or absent with inlining).
+local function bqDirectErrorCall(p, pc, R)
+	local q, prev = pc + p.origCode[pc].size, nil
+	while q < p.sizecode do
+		local i = p.origCode[q]
+		if not i then
+			return false
+		end
+		if i.op == OP.CALL and i.a == R then
+			if i.b == 1 or i.b == 2 then
+				return true
+			end
+			return i.b == 3 and prev ~= nil and prev.op == OP.LOADN and prev.a == R + 2 and (prev.d == 0 or prev.d == 1)
+				and not bqJumpsInto(p, q, prev.pc, q)
+		end
+		local reads, writes = readsWrites(i)
+		if table.find(reads, R) or table.find(writes, R) or i.op == OP.GETVARARGS or i.op == OP.RETURN then
+			return false
+		end
+		prev = i
+		q += i.size
+	end
+	return false
+end
+
+-- E4: the first frame-observation channel in the chunk ("kind:detail"), or false. Conservative: any global outside
+-- BQ_FRAME_SAFE (debug, getfenv/setfenv, _G, shared, require, loadstring, coroutine, getmetatable, every
+-- unknown or host name), a library table read as a value, `error` outside a direct constant-level call, and every
+-- way foreign code can call the chunk's closures with its own arguments: a global write, the main chunk's varargs
+-- and returned values. Out of contract: stack depth at the call / C-stack limits, error position line numbers.
+local function bqFrameChannel(chunk)
+	local found = chunk.bqFrameChannel
+	if found ~= nil then
+		return found
+	end
+	found = false
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		for pc, i in p.origCode do
+			local root, depth = bqGlobalRoot(p, i)
+			if root == "error" and depth == 1 then
+				found = not bqDirectErrorCall(p, pc, i.a) and "error:" .. id .. ":" .. pc
+			elseif root then
+				local safe = BQ_FRAME_SAFE[root]
+				found = (not safe or (safe == "lib" and depth < 2) or (safe == "fn" and depth > 1)) and "global:" .. root
+			elseif i.op == OP.SETGLOBAL then
+				found = "setglobal:" .. id .. ":" .. pc
+			elseif p == chunk.main and (i.op == OP.GETVARARGS or (i.op == OP.RETURN and i.b ~= 1)) then
+				found = "main:" .. OPNAMES[i.op]
+			end
+			if found then
+				break
+			end
+		end
+		if found then
+			break
+		end
+	end
+	chunk.bqFrameChannel = found
+	return found
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -2087,7 +2177,8 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		end
 	end
 	-- v16k deinline2 BQ4.1: every possible inline region must be restored, including nested callees.
-	if next(chunk.inlineCallers) and not chunk.inlineCoverageComplete() then
+	-- #192 E4: unless no frame can be observed; an unrestored inline copy is then just code.
+	if next(chunk.inlineCallers) and bqFrameChannel(chunk) and not chunk.inlineCoverageComplete() then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end
