@@ -1378,6 +1378,9 @@ function bqBoundaryExempt(chunk, p, pc, i, line, F, sourceEnd)
 	if created and pc < created then
 		return true
 	end
+	do
+		return false -- measurement variant (b): no boundary-line exemption
+	end
 	if (line ~= F.linedefined and line ~= sourceEnd(F)) or bqHoldsInline(chunk, F, sourceEnd) then
 		return false
 	end
