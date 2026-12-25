@@ -1,0 +1,29 @@
+name: Probe 192 cross-level stepa2
+on:
+  push:
+    branches: [oinkskibidi-192-xl-stepa2]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: mkdir -p .scratch && git show 0756f70fd7ac07726d9201a8d5f594a663e304c5:builds/LuauDecompiler_v17_wip.luau > .scratch/base.luau
+      - run: python -u tests/probe192/cross.py ${{ matrix.shard }} 8 | grep -v "Lua VM is being closed" | tee cross-${{ matrix.shard }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-${{ matrix.shard }}
+          path: cross-${{ matrix.shard }}.txt
