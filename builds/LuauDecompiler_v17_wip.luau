@@ -13426,11 +13426,11 @@ function Printer:rtRef(name, fctx)
 		-- BT r5 (#8): the self-move grows the array part exactly like SETLIST (tmove with t = 1 resizes iff
 		-- last > sizearray, the same luaH_resizearray call); table.move into the table alone would not
 		local move, select = self:rtRef("move", fctx), self:rtRef("select", fctx)
-		return "(function(t, i, ...) local n = " .. select .. "(\"#\", ...) " .. move .. "(t, 1, i + n - 1, 1, t) "
+		return "(function(t, i, ...) local n = " .. select .. "(\"#\", ...); " .. move .. "(t, 1, i + n - 1, 1, t); "
 			.. move .. "({...}, 1, n, i, t) end)"
 	elseif name == "setlistgrow" then
 		local move = self:rtRef("move", fctx)
-		return "(function(s, f, e, i, t) " .. move .. "(t, 1, i + e - f, 1, t) " .. move .. "(s, f, e, i, t) end)"
+		return "(function(s, f, e, i, t) " .. move .. "(t, 1, i + e - f, 1, t); " .. move .. "(s, f, e, i, t) end)"
 	end
 	local lib = Printer.rtLib[name]
 	local global = lib and (lib .. "." .. name) or name
