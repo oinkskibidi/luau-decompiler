@@ -14,6 +14,9 @@ BQ192_CALLS = {
     "BQ192_IIFE": ("bump(", 2), "BQ192_CLOSING_LINE_CONSUMER": ("shift(", 2),
     "BQ192_PLAIN_PREDICATE_TAIL": ("weight(", 2), "BQ192_COMPARISON_TAIL": ("weight(", 2),
     "BQ192_REVERSED_COMPARISON": ("weight(", 2),
+    "BQ192_NEG_TAIL_OTHER_CONSUMER": ("mirror(", 3),
+    "BQ192_NEG_ADJACENT_SPECIALIZED_TAIL": ("mirror(", 1),
+    "BQ192_NEG_INLINED_FUNCTION_EXPRESSION": ("bump(", 2),
 }
 
 
@@ -50,6 +53,7 @@ def compare(build):
     cases.extend(load_cases("tests/regress.d/0194-saved-receivers.luau"))
     cases.extend(load_cases("tests/regress.d/0193-unsized-grouping.luau"))
     cases.extend(load_cases("tests/regress.d/0192-bq41-line-attribution.luau"))
+    cases.extend(load_cases("tests/regress.d/0239-inline-confinement.luau"))
     fastcalls = load_cases("tests/regress.d/0005-fastcall-captured-argument.luau")
     cases.extend(case for case in fastcalls if case[0] != "AO_S384_LOCAL_LIMIT")
     keep, offsets = code_offsets(Path(build).read_text())
@@ -80,11 +84,18 @@ def compare(build):
                     if mode == "normal":
                         _, again, _, attempts = counted(data)
                         assert again == text and attempts == 1, (name, source, attempts)
-                # A negative keeps at least one restorable call, so the coverage check runs and refuses: an exemption
-                # or gate that wrongly lets the chunk through takes one attempt.
-                if name.startswith("BQ192_NEG_") and source[0] == 2 and source[1] > 0 and mode == "normal":
-                    attempts = counted(data)[3]
-                    assert attempts == 2, (name, source, attempts)
+                # The planner refuses observable mixtures before lifting. A retry
+                # count alone no longer distinguishes refusal from restoration.
+                if name.startswith(("BQ192_NEG_", "BQ239_")) and source[0] == 2 and source[1] > 0 and mode == "normal":
+                    if name not in BQ192_CALLS:
+                        _, again, _, attempts = counted(data)
+                        assert again == text and attempts == 1, (name, source, attempts)
+                    if name.startswith("BQ192_NEG_H_") or name in (
+                            "BQ192_NEG_OBSERVABLE_STORE", "BQ192_NEG_OVERLAPPING_ONE_LINE_OWNERS",
+                            "BQ192_NEG_NESTED_RESIDUAL", "BQ239_ANONYMOUS_OBSERVED"):
+                        assert plain.decompile(data, None, False) == (ok, text, errors), (name, source, text)
+                    if name == "BQ239_ANONYMOUS_AND_NAMED":
+                        assert re.search(r"\bfunction\(", text) and text.count("flip(") == 2, (name, source, text)
                 if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.
