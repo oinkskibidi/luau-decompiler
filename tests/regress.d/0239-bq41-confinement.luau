@@ -848,3 +848,86 @@ end
 print(pcall(run, 5))
 print("after", debug.info(1, "a"))
 return weight, bool
+
+--== BQ239_C01_COMPUTED_LEVEL
+-- The level is not in a constant operand. Position agreement detects an added
+-- Lua frame at only one of the protected calls, even with debug info stripped.
+local level = tonumber("2")
+local function f(x)
+	local k = x * 3
+	print(k)
+	error("end", level)
+end
+local function generic(v, ...)
+	f(v)
+end
+local function folded(...)
+	f(4)
+end
+local ok, msg = pcall(generic, 8)
+local other, second = pcall(folded)
+print(ok, other, (msg == "end") == (second == "end"))
+return f
+
+--== BQ239_C02_ERROR_VALUE
+-- The error import is outside f. Passing it through a vararg selector preserves
+-- the level-2 channel at the eventual invocation, not at the selector call.
+local function pick(...)
+	return select(2, ...)
+end
+local raise = pick(false, error)
+local function f(x)
+	local k = x + 3
+	print(k)
+	raise("end", 2)
+end
+local function generic(v, ...)
+	f(v)
+end
+local function folded(...)
+	f(4)
+end
+local ok, msg = pcall(generic, 8)
+local other, second = pcall(folded)
+print(ok, other, (msg == "end") == (second == "end"))
+return f
+
+--== BQ239_C03_DYNAMIC_LIBRARY
+-- Neither the library name nor the frame API is imported. Resolve the field
+-- from the environment at runtime, then call it in the two copies of f.
+local lib = rawget(_G, table.concat({ "de", "bug" }))
+local info = lib[table.concat({ "in", "fo" })]
+local function f(x)
+	local k = x * 3
+	local n, vararg = info(1, "a")
+	print(k, n, vararg)
+	return k + 1
+end
+local function run(v, ...)
+	local a = f(v)
+	local b = f(4)
+	return a, b
+end
+print(pcall(run, 7))
+return f
+
+--== BQ239_C04_LATE_INDEX
+-- Install the method after both the receiver and f exist. The read inside f
+-- invokes it even though no debug access appears in the arithmetic template.
+local mt = {}
+local t = setmetatable({}, mt)
+local function f(obj, x)
+	local k = x * 2
+	return obj[k]
+end
+local function run(obj, v, ...)
+	local a = f(obj, v)
+	local b = f(obj, 4)
+	return a, b
+end
+mt.__index = function(_, key, ...)
+	print(key, debug.info(2, "a"))
+	return key
+end
+print(pcall(run, t, 7))
+return f

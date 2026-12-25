@@ -28,6 +28,7 @@ BQ239_CALLS = {
     "A07": {"flip": 2}, "A08": {"flip": 2, "bool": 2},
     "E01": {"observed": 0, "bool": 2}, "E02": {"observed": 0, "bool": 2},
     "E03": {"observed": 0, "bool": 2}, "E04": {"weight": 1, "bool": 2},
+    **{f"C{i:02d}": {"f": 0} for i in range(1, 5)},
 }
 
 
