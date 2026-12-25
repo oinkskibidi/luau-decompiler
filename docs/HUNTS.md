@@ -5,7 +5,26 @@ Seed ranges are inclusive. Same-level batches run all nine compiler configuratio
 `tests/known/v17_wip.txt` entries. They count failing combinations of seed,
 configuration, mode and failure kind, not distinct bugs.
 For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
-Run ids refer to the pre-migration CI history.
+Run IDs below the `05f600b` sweep refer to the pre-migration history.
+
+## Same-level regression sweep on `05f600b`
+
+Across 18,520 seeds, **499,901 checks passed**. Four mismatch keys came
+from one `fuzz_r3b` seed. The remaining 135 checks were excluded because
+five original `fuzz_r2` programs timed out (134070, 134112, 134695, 136084
+and 136515).
+
+| Generator | Seeds | Build SHA-256 prefix | Run ID | Checks passed | New keys |
+|---|---|---|---|---:|---:|
+| `fuzz_r6` | 5704–9407 | `82fadeb6acb7` | `51676236632` | 100,008 | 0 |
+| `fuzz_r7` | 5704–9407 | `82fadeb6acb7` | `51677374787` | 100,008 | 0 |
+| `fuzz_r3b` | 110504–114207 | `82fadeb6acb7` | `51679297911` | 100,004 | 4 |
+| `fuzz_r2` | 132904–136607 | `82fadeb6acb7` | `51684908507` | 99,873 | 0 |
+| `fuzz_r4` | 159704–163407 | `82fadeb6acb7` | `51686828468` | 100,008 | 0 |
+
+Seed `111891` differed in normal and roblox modes at O2g0 and O2g1.
+The 90-line reduction reproduced the mismatch in normal mode at O2g0
+(run 51687524234).
 
 ## Regression sweep
 
