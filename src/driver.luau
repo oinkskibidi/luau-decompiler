@@ -387,6 +387,42 @@ local function inertValue(e)
 	return false
 end
 
+-- #250: does a value hold a closure that captures its own register (Lifter: `dest`, the register NEWCLOSURE writes)?
+-- `local function f` compiles to NEWCLOSURE R + CAPTURE VAL/REF R: Luau stores the closure in R before the captures
+-- are processed, so that upvalue is the closure itself. A multiple assignment evaluates every value before it assigns
+-- any target, and `local .., f = .., function .. f .. end` cannot even name the new f: joined, the capture would read
+-- R's previous value (O2: `local v5, v6 = .., function(n) .. v1(n - 1) end` called a number). Captures of other
+-- targets need no check here: a target assigned earlier in the window is refused by joinMultiAssign's mentionsReg test
+-- (a capture is { kind = "reg", r = .. }), and one assigned later is captured before its store in both forms.
+local function capturesOwnRegister(values)
+	local seen = {}
+	local function visit(x)
+		if type(x) ~= "table" or seen[x] then
+			return false
+		end
+		seen[x] = true
+		if x.t == "closure" and x.caps and x.dest then
+			for _, c in x.caps do
+				if c.kind == "reg" and c.r == x.dest then
+					return true
+				end
+			end
+		end
+		for _, v in x do
+			if type(v) == "table" and visit(v) then
+				return true
+			end
+		end
+		return false
+	end
+	for _, v in values do
+		if visit(v) then
+			return true
+		end
+	end
+	return false
+end
+
 local function joinMultiAssign(list, p)
 	local function isRegAssign(x)
 		return x and x.t == "assign" and #x.targets == 1 and #x.values == 1 and x.targets[1].t == "reg"
@@ -517,6 +553,9 @@ local function joinMultiAssign(list, p)
 			if it.kind == "temp" and seenT[it.tp.r] then
 				ok = false
 			end
+		end
+		if ok and capturesOwnRegister(values) then
+			ok = false
 		end
 		-- v16i: Luau compiles a multiple assignment by storing each local target as soon as its value is computed
 		-- (only syntactic reads of a target force a temporary). A value that can run code (call, metamethod,

@@ -1963,6 +1963,28 @@ local function main(a)
 end
 print(main(2), main(-1))
 
+--== RD_SV16_branch_constructor_local_keeps_name
+-- The unused constructor should retain its debug name after the branch test.
+--@ configs: O0g2 O1g2
+--@ present: local labels = {"a", "b"}
+local function bumpLog(s, n)
+	return n
+end
+local function f(guard)
+	if guard == 0 then
+		print("zero")
+	elseif 1000 * guard >= bumpLog("boss", 8) - guard then
+		local labels = { "a", "b" }
+	else
+		local rounds = 0
+		repeat
+			rounds += 1
+		until rounds >= 2
+	end
+	return guard
+end
+print(f(1), f(-1), f(0))
+
 --== S020_SR1_18_ctor_in_nested_loop_keeps_name
 -- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
 -- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP09_nested_while_ctor,

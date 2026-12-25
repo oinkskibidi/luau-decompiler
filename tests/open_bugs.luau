@@ -3545,6 +3545,205 @@ do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >=
 do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >= 1 end
 print(s)
 
+--== CF_SA2_loop_bound_self_assign
+-- #236: fails on v16j too.
+-- #207 probe: `n = n` keeps the loop bound a run-time value, so Luau -O2 neither unrolls the loop nor folds math.floor.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local n = 2
+    n = n
+    for i = 1, n do
+        print(i, math.floor(i / 2))
+    end
+end
+run()
+
+--== CF_SA2_written_local_function
+-- #236 and #237: fails on v16j too.
+-- #207 probe: `f = f` marks f written, so Luau -O2 does not inline it and math.floor stays a run-time call.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function f(x)
+    return math.floor(x / 2)
+end
+f = f
+print(f(1), f(3))
+
+--== CF_SA2_constant_local
+-- #236: fails on v16j too.
+-- #207 probe: `c = c` keeps c a run-time value; unwritten, Luau -O2 folds math.floor(c / 2).
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 3
+    c = c
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_BV_175_folding_env2_1004179
+-- #236: fails on v16j too.
+-- Issue #175: residual of #9/#31 after #133. O2 drops the redundant `c = c`
+-- self-assignment, leaving `math.floor(c / 2)` as a FASTCALL whose argument is
+-- arithmetic over an unwritten constant local. Printer:runtimeBuiltin must
+-- group `(math.floor)` so recompiling at O2 does not fold it.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, max = function(...) return "max?" .. tostring((...)) end}, {__index = base.math})
+local function f(x)
+end
+local function u()
+    return -8
+end
+local K = -9
+local function make(x)
+    return function()
+        local c = -4
+        c = c
+        local function getc()
+            return c
+        end
+        print(bit32.band(K, 7), math.sqrt(u() * u()), math.floor(c / 2), string.byte("A"), string.byte("A"), math.max(2 ^ 2 - 7, 1))
+        for i = -2, 2 do
+        end
+    end
+end
+local g2 = make(2)()
+
+--== CF_BV_175_nested_unary_and_later_write
+-- #236: fails on v16j too.
+-- Issue #175 guard: an arithmetic argument referencing a local written later
+-- must not force grouping, while an unwritten numeric expression with unary
+-- minus must keep the runtime lookup.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run(x)
+    local c = -6
+    c = c
+    local d = 4
+    print(math.floor(-c / 2), math.floor(d / 2))
+    d = x
+    return d
+end
+print(run(10))
+
+--== CF_BV_176_loop_bound_self_assign
+-- #236: fails on v16j too.
+-- PR #176 NIT F2: an unrolled numeric for-loop variable (v.fixfLoop, no
+-- fixfTree) inside arithmetic (math.floor(i / 2)) was left ungrouped when the
+-- loop bound survived folding because of a redundant self-assignment.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, abs = function(...) return "abs?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+	local n = 2
+	n = n
+	for i = 1, n do
+		print(i, math.abs(i), math.floor(i / 2))
+	end
+end
+run()
+
+--== CF_SA3_paren_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 5
+    c = (c)
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_SA3_typed_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 5
+    c = c :: number
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_SA3_conditional_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run(flag)
+    local c = 5
+    if flag then
+        c = c
+    end
+    print(math.floor(c / 2))
+end
+run(false)
+run(true)
+
+--== CF_SA3_multi_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c, d = 5, 7
+    c, d = c, d
+    print(math.floor(c / 2), math.floor(d / 2))
+end
+run()
+
+--== CF_SA4_dead_branch_write_inlining
+-- #237: fails on v16j too.
+-- A write under a constant-false condition leaves no bytecode at O1/O2 but keeps `half` written, so Luau -O2 does not inline it.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local DEBUG = false
+local function half(x)
+    return math.floor(x / 2)
+end
+if DEBUG then
+    half = print
+end
+print(half(1), half(3))
+
+--== CF_SA4_dead_branch_write_frame_depth
+-- #237: fails on v16j too.
+local DEBUG = false
+local function depth()
+    local d = 0
+    while debug.info(d + 1, "f") do
+        d += 1
+    end
+    return d
+end
+local function probe(x)
+    return x + depth()
+end
+if DEBUG then
+    probe = print
+end
+print(probe(1))
+
+--== CF_SA4_if_false_write_inlining
+-- #237: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function half(x)
+    return math.floor(x / 2)
+end
+if false then
+    half = nil
+end
+print(half(5))
+
+--== CF_SA4_unwritten_inlining_control
+-- #237: passing control for the inlining cases (which fail on v16j too).
+-- Control: unwritten helper; O2 inlines it in the source too, so folding is expected at O2.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function half(x)
+    return math.floor(x / 2)
+end
+print(half(1), half(3))
+
 --== CG_R9G_MIXED_ENDPOINTS_PREEXISTING
 -- fix_62127 (relaunch #7): bu_case's literal + overwrite (BU shape) and an O-dependent `setmetatable({}, MTN)` table
 -- (original O0 order name,on,c; O1/O2 name,c,on) in one chunk. Forced O0gX -> O1/O2 fails on every build (pre-existing
@@ -3904,6 +4103,151 @@ local function step1(value)
 	return step2(value + 1) * 1
 end
 print(step1(7), step1(11))
+
+--== SF_R3B_701034_staged_nan_compare
+-- #257: v17-only (v16j passes); fails at normal/roblox O2g2.
+local LOG = {}
+local function fmt(v)
+	local t = type(v)
+	if t == "number" then
+		return string.format("%.17g", v)
+	elseif t == "boolean" or t == "nil" then
+		return tostring(v)
+	end
+end
+local function log(...)
+	local n = select("#", ...)
+	local p = {}
+	for i = 1, n do
+		p[i] = fmt((select(i, ...)))
+	end
+	LOG[#LOG + 1] = table.concat(p, " ")
+end
+function GT(x)
+	return x
+end
+local function R(ok, ...)
+end
+local D = {3, -2, 0.5, 7, 0, 10, -7, 2, 1, 4}
+local SD = {"abc", "Hello", "", "x y", "a\0b", "end"}
+local function K(k)
+end
+local function V(n)
+	return setmetatable({n = n, id = VID}, MT)
+end
+local g1 = D[1]
+local g2 = D[8]
+local go4 = V(D[10])
+local function h6(h6_a)
+	return GT(h6_a) - h6_a
+end
+local h7 = function(h7_a)
+	return h7_a == h7_a
+end
+local function h14(h14_a, h14_b)
+end
+local function h15(h15_a, h15_b, h15_c)
+end
+local function main1(a, b, c, s)
+	for i19 = 1, 3 do
+		a = a % 1000
+	end
+	if h15(v18, g2, a, K(2)) ~= b then
+	end
+	local v33 = h6(0.5) * g2
+	if h7(b) or h7(2) then
+		if math.round(g1 / 3) >= v33 then
+			log("else", (select(2, 255, 1024) + go4.n))
+		end
+		local v34 = h14(g2, -1)
+		local nan35 = math.huge - math.huge
+		if nan35 >= a then log("ge") else log("notge") end
+		log(nan35 == nan35, nan35 ~= nan35, not (nan35 <= a), a > nan35, math.max(nan35, 1), math.min(1, nan35))
+	elseif h13(g1, 1) then
+		local cf39 = function(p40)
+			log((v17 - (((if p40 <= g2 then a else 7) - h15(v17, 0.5, a)) + v33)), p40, not h13((b // -2), p40))
+		end
+		log(cf39((rawequal(h8(3, g1, g2, "extra"), h10(2, c, v33)) and (g1 ~= g2 and h15(a, v33, v18) or h6(-1)) or ((100 - v18) * h14(b, 7)))), cf39(GT(h9((v17 / 0.5), 2))))
+	end
+end
+log("main1", R(pcall(main1, D[2], D[1], D[10], SD[2])))
+print(table.concat(LOG, "\n"))
+
+--== SF_R3B_701468_staged_unassigned_local
+-- #257: v17-only (v16j passes); fails at normal/roblox O2g2.
+local LOG = {}
+local function esc(s)
+	local o = {}
+	for i = 1, #s do
+		local b = string.byte(s, i)
+		o[i] = if b >= 32 and b < 127 and b ~= 92 then string.char(b) else "\\" .. b
+	end
+	return table.concat(o)
+end
+local function fmt(v)
+	local t = type(v)
+	if t == "number" then
+		return string.format("%.17g", v)
+	elseif t == "string" then
+		return "'" .. esc(v) .. "'"
+	elseif t == "boolean" or t == "nil" then
+		return tostring(v)
+	end
+end
+local function log(...)
+	local n = select("#", ...)
+	local p = {}
+	for i = 1, n do
+		p[i] = fmt((select(i, ...)))
+	end
+	LOG[#LOG + 1] = table.concat(p, " ")
+end
+function GT(x)
+	log("GT", x)
+end
+local function E(e)
+	return (string.gsub(tostring(e), "^[^\n]-:%d+: ", ""))
+end
+local function R(ok, ...)
+	return ok, E((...))
+end
+local D = {3, -2, 0.5, 7, 0, 10, -7, 2, 1, 4}
+local SD = {"abc", "Hello", "", "x y", "a\0b", "end"}
+local BASE = D[2] + D[4]
+local g1 = D[6]
+local g3 = D[6]
+local g4 = D[4]
+local function h9(h9_a, h9_b)
+	return #(tostring(h9_a) .. "x") + h9_b
+end
+local function h10(h10_a, h10_b, h10_c)
+	return h10_a * 2 + BASE
+end
+local function h11(h11_a, h11_b, h11_c)
+end
+local function h13(h13_a)
+	return h13_a == h13_a
+end
+local function h15(h15_a, h15_b)
+	return #(tostring(h15_a) .. "x") + h15_b
+end
+local function h16(h16_a, h16_b)
+	if 0.5 >= h9(h16_a, h16_a) then
+	end
+	return h15((if h16_b < h16_b then 1e-3 else h16_a), 0.5)
+end
+local v17 = h16(2, g3)
+local v23 = (-0 + g4)
+local function main1(a, b, c, s)
+	if h13(3) then
+		log(`%{h11(v23, bit32.band(math.floor(math.min(-0, b, 3)) % 256, 0x0f), h10(h16(v23, v17), 3.14159, math.sign(v17)))}--{(h10((if c ~= g1 then a else g3), 0, h16(v17, v17)) - GT(g1))}é{h13(b)}`)
+	elseif (if h13(2) then v23 else h24(c, g1)) <= (a * (go6.n * math.sign(1_000))) then
+		log(v17, s, ((h13(g1) and (rawequal(g4, g2) and h15(v23, g3) or (a + g1)) or h10(0, g4, g3)) * h9(g4, 2)))
+	end
+	local v30 = g3
+end
+log("main1", R(pcall(main1, D[7], D[9], D[9], SD[5])))
+print(table.concat(LOG, "\n"))
 
 --== DS_if_50
 local T = {a = 1, b = 2, c = 3}
@@ -10384,9 +10728,7 @@ print(f("a", 100), f("x.y", 100), f("b", 100))
 --== RD_survey_SV07_repeat_loop_with_captured_locals
 -- survey LOOP_repeat_as_while (fuzz_r1 seed 1 shape): a repeat loop whose body locals are captured by closures
 -- prints as `while true do ... if g >= 2 or u > 7 then break end end`, even at O0
---@ configs: O0g2 O1g2 O2g2
---@ present: until g >= 2 or u > 7
---@ absent: while true do
+-- Style checks: RD2A_01_SV07_repeat_with_captured_locals in style.luau.
 local F = {}
 local g = 0
 repeat
@@ -10486,8 +10828,7 @@ show(3)
 
 --== RD_survey_SV13_forward_declared_local_without_nil
 -- survey LOCAL_nil_init: `local fib` prints as `local fib = nil`
---@ configs: O0g2 O1g2
---@ absent: local fib = nil
+-- Style checks: SR1_38_local_without_nil_initializer in style.luau.
 local fib
 fib = function(n)
 	if n < 2 then
@@ -10535,8 +10876,7 @@ print(setmetatable({ status = "s:", name = "n" }, Obj):mark())
 --== RD_survey_SV16_unused_constructor_local_in_branch
 -- survey NAME_lost_g2 (fuzz_r4b seed 1: `local labels = {...}` printed `v1 = {...}`, stored into the register of the
 -- branch condition's operand `1000 * guard`, now an unrelated variable); read1's RDB1 candidate restores ctor names
---@ configs: O0g2 O1g2
---@ present: local labels = {"a", "b"}
+-- Style checks: RD_SV16_branch_constructor_local_keeps_name in style.luau.
 local function bumpLog(s, n)
 	return n
 end
@@ -10559,9 +10899,7 @@ print(f(1), f(-1), f(0))
 -- survey UNUSED_local_function: a local function that is never called is in the bytecode (its function body is a
 -- prototype of the chunk) but k23 drops it from the output entirely (r4b: 311 of 315 such functions in 144 of 151
 -- programs; suite 44 of 44), leaving `local SEED = 1` without any use
---@ configs: O0g2 O1g2 O2g2
---@ present: local function rand(n)
---@ present: SEED = (SEED * 7 + 3) % 100
+-- Style checks: SR1_20_unused_local_function_printed in style.luau.
 local SEED = 1
 local function rand(n)
 	SEED = (SEED * 7 + 3) % 100
@@ -10575,9 +10913,7 @@ print(used(4))
 --== RD_survey_SV18_return_call_with_closure_capturing_by_reference
 -- survey MULTRET_emu: returning a call while a local is captured by reference makes Luau emit CLOSEUPVALS before
 -- RETURN; k23 prints `local v1 = table.pack(run(function() ... end))` / `return table.unpack(v1, 1, v1.n)`
---@ configs: O0g2 O1g2 O2g2
---@ present: return run(function()
---@ absent: table.pack
+-- Style checks: S023_SR1_25_returned_call_with_closure_folds in style.luau.
 local function run(g)
 	return g() + g(), "two"
 end

@@ -4,7 +4,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 
 Run `python tests/suite_stats.py` from the repository root for live counts by
 file, including new controls, and the original ledger split (blank merge and
-step, excluding later `fuzz_r5` reductions). The command writes nothing.
+step, excluding later `fuzz_r3b`, `fuzz_r5` and `promo_open_bugs` imports). The command writes nothing.
 When moving an imported case, update its `file` field in place in
 `SUITE_PROVENANCE.tsv`. Don't add a table row or edit totals here or in the
 suite header. For old count conflicts, keep main's count-free text, preserve
@@ -17,7 +17,7 @@ both branches' case moves and provenance edits by case name, then rerun the comm
 | `style_forced.luau` | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | Separate exposure test; see below |
-| `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case and `fuzz_r5` reductions |
+| `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case, `fuzz_r5` reductions, promotion probes for #236 and #237, and `fuzz_r3b` reductions for #257 |
 | `style_pending_decision.luau` | Paired expectations; not gated |
 | `held_guards.luau` | Deferred cases; not gated |
 
