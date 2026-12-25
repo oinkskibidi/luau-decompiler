@@ -11441,8 +11441,24 @@ function Structurer.provenBoolean(p, e, term, depth)
 	elseif t == "ife" then
 		return Structurer.provenBoolean(p, e.a, term, depth) and Structurer.provenBoolean(p, e.b, term, depth)
 	elseif t == "reg" then
-		return term ~= nil and (term.op == OP.JUMPIF or term.op == OP.JUMPIFNOT) and term.a == e.r
-			and boolDefs(p, term, e.r, depth)
+		-- the branch tests term.a; a copy into it can fold away, leaving its source register as the operand (the
+		-- inlined helper's `return r`), so accept r when every definition of term.a is a MOVE from r
+		if not (term and (term.op == OP.JUMPIF or term.op == OP.JUMPIFNOT)) then
+			return false
+		end
+		if term.a ~= e.r then
+			local defs = term.useDefs and term.useDefs[term.a]
+			if not defs or #defs == 0 then
+				return false
+			end
+			for _, d in defs do
+				local di = d >= 0 and p.code[d]
+				if not (di and not di.pseudo and di.op == OP.MOVE and di.a == term.a and di.b == e.r) then
+					return false
+				end
+			end
+		end
+		return boolDefs(p, term, term.a, depth)
 	elseif t == "call" then
 		local f = e.fn
 		return e.fastcall ~= nil and e.bfid == LBF_RAWEQUAL and not e.method and not e.multret and not ENV_DYNAMIC and #e.args == 2

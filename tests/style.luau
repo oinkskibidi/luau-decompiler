@@ -4877,8 +4877,9 @@ function t:n() return self.m() end
 return t, z
 
 --== I202_STYLE_COMPARE_TAIL
--- issue 202: an O2-inlined helper leaves a comparison in a local; the staged flag reads it, already a boolean
---@ configs: O2g0 O2g1 O2g2
+-- issue 202: an O2-inlined helper leaves a comparison in a local; the staged flag reads it, already a boolean.
+-- O2g0 only: with debug lines the helper is restored as the call D(b), a user function, which keeps `not not`
+--@ configs: O2g0
 --@ present: local cond
 --@ present: if cond then
 --@ absent: not not
@@ -4918,9 +4919,9 @@ local function log(...)
 end
 local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
 local MT = {__eq = function() return true end}
-local A, B = setmetatable({}, MT), setmetatable({}, MT)
+local K = {A = setmetatable({}, MT), B = setmetatable({}, MT)}
 local function main(a, b)
-	if a or rawequal(T(b), A) then
+	if a or rawequal(K[T(b)], K.A) then
 		local s = string.format("%d-%s", 7, tostring(a))
 		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
 	elseif T(nil) then
@@ -4930,7 +4931,7 @@ local function main(a, b)
 	end
 	log("after")
 end
-main(false, A) main(false, B) main(true, B) main(nil, 1)
+main(false, "A") main(false, "B") main(true, "B") main(nil, "C")
 print(table.concat(LOG, "\n"))
 
 --== I202_STYLE_PARAM_TAIL_KEPT
