@@ -13,7 +13,7 @@ A v17-only key fails on `main` but passes on v16j for the same seed,
 configuration and mode. Both builds timed out on the original programs for
 `fuzz_r2` seeds 700173, 701832 and 702756 and `fuzz_r3b` seed 702659, so
 those checks are excluded as `badtest`. The larger v16j counts reflect
-known failures in the stable build that v17 fixed.
+failures in the stable build that do not reproduce on `main`.
 
 | Generator | Seeds | Main run | v16j run | SHA-256 prefixes (main/v16j) | Main keys | v16j keys | v17-only keys | Issues |
 |---|---|---|---|---|---:|---:|---:|---|
