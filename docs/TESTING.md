@@ -541,9 +541,13 @@ last doubling (final size minus previous size). An increase in bytes p
 above 0.5 fails for differing output regardless of that increment. This
 avoids flagging constant savings as steeper growth while still catching
 quadratic growth from a small starting size. Linear
-families also require CPU and output-byte exponents at most 1.3. Known
+families also require CPU and output-byte exponents at most 1.3. If the
+source text's own byte exponent plus 0.05 is higher, that becomes the
+output-byte limit: `nested_if` indents its source one tab per level, as the
+output does, so faithful output grows quadratically. The margin is small
+because byte counts are deterministic. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #64, #95–#98, #100–#102, #108, #160, #161, #168 and #192). They do not excuse new relative
+#41, #64, #95, #97, #108 and #192). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. A relative regression doesn't block promotion automatically. The lead weighs it

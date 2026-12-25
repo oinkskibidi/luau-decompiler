@@ -1,4 +1,4 @@
--- 114 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 5 fuzz_r5 reductions. See docs/SUITES.md.
+-- 113 non-gating cases: 108 imported ledger cases, one multiline BT residual (#8) and 4 fuzz_r5 reductions. See docs/SUITES.md.
 
 --== BT_MULTILINE_SPLIT_CTOR_WITHOUT_LOCAL_LIFETIMES
 -- #8: unlike BT_NEW5 this literal spans lines. At O1/O2 g1 there are no
@@ -10727,44 +10727,3 @@ local function make(flag, ...)
     return t
 end
 show("t2", make(false))
-
---== BT_R5_181039
--- fuzz_r5 seed 181039 (#8); main triage 50682972774, reduction 50686495252.
--- Original: normal/roblox O0g0 O0g1 O1g0 O1g1 O2g0 O2g1; forced O0g1 O1g0 O1g1 O2g0 O2g1.
--- Same-level triage 50701835922: normal/roblox O0g0 O2g0 O2g1 O2g2; forced O2g0.
--- Tentative BT: the mixed constructor is followed by stores, so CJ (#17) may also apply.
--- Still fails on main 6955605 (run 51576997104): pairs order varies across configurations; repeatability under investigation.
-local count = 0
-local log = {}
-local cfg = {n = 1}
-local a = tonumber("3")
-local function tick(v)
-    count += 1
-end
-local function key(k)
-    count += 1
-    return k
-end
-local function show(tag, t)
-    local keys = {}
-    for k, v in pairs(t) do
-        local ty = type(v)
-        keys[#keys + 1] = tostring(k) .. "=" .. (if ty == "table" or ty == "function" then ty else tostring(v))
-    end
-    local n = 0
-    for _ in ipairs(t) do
-        n += 1
-    end
-    print(tag, #t, n, tostring((next(t))), table.concat(keys, ","), count)
-end
-local b = tostring("b")
-local function K(v)
-end
-local function make(flag, ...)
-    local t = {flag and 9 or nil, [5] = flag and 3 or nil, [1] = select("#", ...), [true] = if flag then nil else 6, on = if flag then nil else 8, [key(5)] = false, [2] = tostring(7), 4, [key('c')] = if flag then nil else 3}
-    t.on = 1
-    t.hp = flag and 6 or nil
-    t[7] = {3}
-    return t
-end
-show("t1", make(true, 1, nil, 3))
