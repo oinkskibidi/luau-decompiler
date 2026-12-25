@@ -214,7 +214,8 @@ class WorkflowTools(unittest.TestCase):
         case = dict(merge="", k_step="", producer_task="ledger", file="tests/open_bugs.luau")
         self.assertEqual(ledger_counts([
             case, dict(case, file="tests/style.luau"), dict(case, file="tests/regress.d/example.luau"),
-            dict(case, producer_task="fuzz_r5"), dict(case, producer_task="promo_open_bugs"),
+            dict(case, producer_task="fuzz_r3b"), dict(case, producer_task="fuzz_r5"),
+            dict(case, producer_task="promo_open_bugs"),
             dict(case, merge="base", k_step="base"),
         ]), (2, 1))
 
