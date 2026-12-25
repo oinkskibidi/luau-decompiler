@@ -27,6 +27,7 @@ from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from robust_inputs import expected_inputs, lane_flips
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
+from suite_stats import ledger_counts
 
 TESTS = Path(__file__).resolve().parent
 BUILD = TESTS.parent / "builds/LuauDecompiler_v17_wip.luau"
@@ -202,6 +203,19 @@ class WorkflowTools(unittest.TestCase):
                 chunk = Chunk(H.compile_src(family.source(family.cap), *config))
                 refs = [b for _, op, a, b, *_ in chunk.protos[chunk.main].code if op == OP["CAPTURE"] and a == 1]
                 self.assertEqual(len(set(refs)), family.cap)
+
+    def test_suite_stats(self):
+        report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)
+        lines = report.splitlines()
+        for path in [TESTS / "open_bugs.luau", *TESTS.glob("regress.d/*.luau")]:
+            self.assertIn(f"{len(H.load_cases(path)):5,}  {path.relative_to(TESTS)}", lines)
+
+    def test_ledger_counts(self):
+        case = dict(merge="", k_step="", producer_task="ledger", file="tests/open_bugs.luau")
+        self.assertEqual(ledger_counts([
+            case, dict(case, file="tests/style.luau"), dict(case, file="tests/regress.d/example.luau"),
+            dict(case, producer_task="fuzz_r5"), dict(case, merge="base", k_step="base"),
+        ]), (2, 1))
 
     def test_suite_assembly(self):
         with TemporaryDirectory() as tmp:
