@@ -1,40 +1,35 @@
 # k55 test suites
 
-These tests track the k55 development snapshot (`071df2f4`), not a claim that the stable, WIP or development build passes them. `SUITE_PROVENANCE.tsv` has one row per supplied section. Hashes identify the entire original file before splitting, annotation and comment cleanup. `base` means a frozen input; a blank merge/step marks the separate backlog. The two existing hand suites (42 and 22 cases) are unchanged and not duplicated here.
+These tests track the k55 development snapshot (`071df2f4`), not a claim that the stable, WIP or development build passes them. `SUITE_PROVENANCE.tsv` has one row per supplied section. Hashes identify the entire original file before splitting, annotation and comment cleanup. `base` means a frozen input; a blank merge/step marks the separate backlog. The hand suites are not duplicated in the import ledger.
 
-| File under `tests/` | Cases | Use |
-|---|---:|---|
-| `regress.luau` | 1,884 | Ordinary behavior suite with mode and option directives |
-| `style.luau` | 102 | Normal readability and behavior, including the DA and DF ledger cases |
-| `style_forced.luau` | 10 | S019 forced readability, regex/count assertions and behavior |
-| `modules/regress_modules.luau` | 22 | CK, CL and CLG behavior with module fixtures |
-| `regress_r19n2.luau` | 36 | Separate exposure test; see below |
-| `open_bugs.luau` | 112 | 106 imported ledger reproducers, one new multiline BT case and five `fuzz_r5` table cases; not a passing gate |
-| `regress.d/0005-tail-guard-locals.luau` | 3 | Gated AO-b parameter-limit reproducers (T17-T19) |
-| `regress.d/0005-wide-register-windows.luau` | 7 | Gated register-window cases (AO-a and AO-c), plus three new scope controls not counted here |
-| `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
-| `regress.d/0008-cross-level-table-sizing.luau` | 1 | Gated BT_NEW5 split constructor, plus two new empty-table controls not counted here |
-| `regress.d/0008-r5-table-layout.luau` | 8 | Gated `fuzz_r5` table layout reductions (BT, CG and CJ) |
-| `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
-| `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
-| `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
-| `regress.d/0027-ledger-long-loops.luau` | 6 | Gated generic-for jump trampoline reproducers (CZ) |
-| `regress.d/0035-ledger-folded-heads.luau` | 3 | Folded inline heads and caller-owned effects (DH) |
-| `regress.d/0038-ledger-debug-names.luau` | 3 | Gated ledger reproducers (DK) |
-| `regress.d/0039-ledger-debug-names.luau` | 2 | Closure names through inlined helpers (DL) |
-| `regress.d/NNNN-ledger-*.luau` from the 32b99c7 refresh | 38 | BV, CH, CI, CQ, CS, CY, DD, DJ, DO, DP, DT, DW and DY |
-| `regress.d/0069-stripped-table-order.luau` | 3 | Gated DG ledger cases, suffixed `_LEDGER` to distinguish the shorter #34 cases |
-| `regress.d/0058-rd11-r9.luau` | 1 | Gated inlined early return (RD11) |
-| `regress.d/0058-trampolined-generic-loops.luau` | 2 | Gated long generic loops whose trampolines once forced a state machine (CZ04 and CZ05, #58) |
-| `regress.d/0152-cr-cross-level-power.luau` | 1 | Gated power base constness case (CR, #152), plus one new regression not counted here |
-| `style_pending_decision.luau` | 14 | Seven paired expectations; not gated |
+Run `python tests/suite_stats.py` from the repository root for live counts by
+file, including new controls, and the original ledger split (blank merge and
+step, excluding later `fuzz_r5` reductions). The command writes nothing.
+When moving an imported case, update its `file` field in place in
+`SUITE_PROVENANCE.tsv`. Don't add a table row or edit totals here or in the
+suite header. For old count conflicts, keep main's count-free text, preserve
+both branches' case moves and provenance edits by case name, then rerun the command.
+
+| File under `tests/` | Use |
+|---|---|
+| `hand_r1.luau`, `hand_r2.luau`, `regress.luau`, `regress.d/*.luau` | Ordinary behavior suite with mode and option directives |
+| `style.luau` | Normal readability and behavior |
+| `style_forced.luau` | S019 forced readability, regex/count assertions and behavior |
+| `modules/regress_modules.luau` | CK, CL and CLG behavior with module fixtures |
+| `regress_r19n2.luau` | Separate exposure test; see below |
+| `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case and `fuzz_r5` reductions |
+| `style_pending_decision.luau` | Paired expectations; not gated |
+| `held_guards.luau` | Deferred cases; not gated |
 
 All 13 `fuzz_r5` table reductions had same-level mismatches in the R5 ledger
 triage (pre-migration run 50701835922). On `6955605` (run 51576997104), eight
-passed and five still failed. The `s<seed>.luau` provenance entries hash the
+passed and five still failed. Seed 181039 became the ninth gated case after
+sorting its printed entries to exclude unstable `pairs` order (runs 51676232146
+and 51676262517). The `s<seed>.luau` provenance entries hash the
 raw reductions before restoring the guarded `show` function where noted.
 
-Of the original 222 ledger cases, 116 are now gated and 106 remain in `open_bugs.luau`.
+## Ledger history
+
 Six cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
@@ -58,7 +53,9 @@ The live `regress.luau` also retains
 the two DP cases added on main after the snapshot.
 `regress.d/0074-mixed-declarations-local-limit.luau` adds five new cases for
 nested multiple assignments near the 200-local limit (#74). They are not
-ledger imports, so the counts above leave them out.
+ledger imports.
+
+## Adding regression cases
 
 For each new fix, add a new file under `tests/regress.d/`, for example
 `0094-two-result-local-limit.luau`. Start each case with `--== NAME`.
@@ -117,7 +114,7 @@ Both are optional and independently applicable. Modes are whitespace-separated `
 
 ## Held guards (ungated)
 
-`tests/held_guards.luau` preserves 32 cases from after the k55 snapshot:
+`tests/held_guards.luau` preserves cases from after the k55 snapshot:
 five RV_AOD register-pressure cases (k62), twelve large control-flow cases
 G04–G15 (k67), and fifteen DL and R4A_NEW23 cases (k74).
 The two R4A_NEW23 programs also have gated ledger copies under their `DL_` names.
@@ -133,7 +130,7 @@ producer filename and SHA-256 of the entire original producer file.
 
 Like `open_bugs.luau`, this file runs only on request. It adds no gate
 exceptions. The `held-guards` artifact from the [k55 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50614168325)
-records failures for a subset of the cases, not all 32.
+records failures for a subset of the cases.
 
 ```sh
 python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/held_guards.luau normal forced roblox
@@ -141,7 +138,7 @@ python tests/harness_r3.py builds/LuauDecompiler_v17_wip.luau tests/held_guards.
 
 ## Separate R19N2 checks
 
-These 36 programs need different **builds**, not just options. Run the unmodified build in forced mode:
+These programs need different **builds**, not just options. Run the unmodified build in forced mode:
 
 ```sh
 python tests/harness_r3.py "$BUILD" tests/regress_r19n2.luau forced
