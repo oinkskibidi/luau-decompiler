@@ -1,0 +1,46 @@
+case	site(callee:call-text)	verdict	route
+PS01_GSUB_CALLBACK	F:F(v)	must stay inline (refuse)	gsub callback
+PS01_GSUB_CALLBACK	G:G(v)	may restore	gsub callback
+PS02_SORT_COMPARATOR	F:F(v)	must stay inline (refuse)	table.sort comparator
+PS02_SORT_COMPARATOR	G:G(v)	may restore	table.sort comparator
+PS03_FOREACH_CALLBACK	F:F(v)	must stay inline (refuse)	table.foreach callback
+PS03_FOREACH_CALLBACK	G:G(v)	may restore	table.foreach callback
+PS04_REPLACED_MEMBER	F:F(v)	must stay inline (refuse)	replaced library member (string.rep)
+PS04_REPLACED_MEMBER	G:G(v)	may restore	replaced library member (string.rep)
+PS05_REPLACED_MEMBER_ALIAS	F:F(v)	must stay inline (refuse)	replaced member via alias (local S = string; S.len)
+PS05_REPLACED_MEMBER_ALIAS	G:G(v)	may restore	replaced member via alias (local S = string; S.len)
+PS06_STRING_METATABLE_KEYS	F:F(v)	must stay inline (refuse)	string metatable __index, key-specific
+PS06_STRING_METATABLE_KEYS	G:G(v)	may restore	string metatable __index, key-specific
+PS07_LATE_INDEX_AFTER_SITE	F:F(v)	must stay inline (refuse)	__index installed after the site's holder
+PS07_LATE_INDEX_AFTER_SITE	G:G(v)	may restore	__index installed after the site's holder
+PS08_LATE_CALL_AND_LT	F:F(v)	must stay inline (refuse)	late __call / __lt
+PS08_LATE_CALL_AND_LT	H:H(v)	must stay inline (refuse)	late __call / __lt
+PS08_LATE_CALL_AND_LT	G:G(v)	may restore	late __call / __lt
+PS09_LATE_NEWINDEX_EQ_LEN	F:F(v)	must stay inline (refuse)	late __newindex / __eq / __len
+PS09_LATE_NEWINDEX_EQ_LEN	H:H(v)	must stay inline (refuse)	late __newindex / __eq / __len
+PS09_LATE_NEWINDEX_EQ_LEN	K:K(v)	must stay inline (refuse)	late __newindex / __eq / __len
+PS09_LATE_NEWINDEX_EQ_LEN	G:G(v)	may restore	late __newindex / __eq / __len
+PS10_LATE_TOSTRING	F:F(v)	must stay inline (refuse)	late __tostring via tostring builtin
+PS10_LATE_TOSTRING	G:G(v)	may restore	late __tostring via tostring builtin
+PS11_WRAP_INSPECTS_MAIN	F:F(v)	must stay inline (refuse)	coroutine.wrap body reads suspended main thread
+PS11_WRAP_INSPECTS_MAIN	G:G(v)	may restore	coroutine.wrap body reads suspended main thread
+PS12_SUSPENDED_IN_CALLEE	F:F(a)	must stay inline (refuse)	callee yields; resumer inspects the suspended coroutine
+PS12_SUSPENDED_IN_CALLEE	G:G(v)	may restore	callee yields; resumer inspects the suspended coroutine
+PS12_SUSPENDED_IN_CALLEE	G2:G(a)	may restore	callee yields; resumer inspects the suspended coroutine
+PS13_CLOSURE_CALLED_INSIDE	F:F(v)	must stay inline (refuse)	callee creates and calls observing closure (G returns one, called after return)
+PS13_CLOSURE_CALLED_INSIDE	G:G(v)	may restore	callee creates and calls observing closure (G returns one, called after return)
+PS14_SAME_CALLEE_DIFFERENT_ARGUMENT	F(obs):F(obs,	must stay inline (refuse)	same callee, observer passed as argument at one site only
+PS14_SAME_CALLEE_DIFFERENT_ARGUMENT	F(pure):F(pure,	may restore	same callee, observer passed as argument at one site only
+PS15_OBSERVER_THROUGH_RETURNED_CLOSURE	F:F(hook,	must stay inline (refuse)	observer returned by H, called inside F
+PS15_OBSERVER_THROUGH_RETURNED_CLOSURE	H:H(v)	may restore	observer returned by H, called inside F
+PS16_HOOK_TABLE_SET_LATER	F:F(v)	must stay inline (refuse)	hook table slot replaced after definition
+PS16_HOOK_TABLE_SET_LATER	G:G(v)	may restore	hook table slot replaced after definition
+PS17_XPCALL_HANDLER_PER_SITE	F:F(v)	must stay inline (refuse)	xpcall handler
+PS17_XPCALL_HANDLER_PER_SITE	G:G(v)	may restore	xpcall handler
+PS18_ERROR_LEVEL_PER_SITE	F:F(v)	must stay inline (refuse)	error level 2 vs level 1
+PS18_ERROR_LEVEL_PER_SITE	G:G(v)	may restore	error level 2 vs level 1
+PS19_NESTED_EXTENT	F:F(v)	must stay inline (refuse)	nested inline: E inside F reaches observer
+PS19_NESTED_EXTENT	E:E(x)	must stay inline (refuse)	nested inline: E inside F reaches observer
+PS19_NESTED_EXTENT	G:G(v)	may restore	nested inline: E inside F reaches observer
+PS20_G_INDEX_ABSENT_VS_PRESENT	F:F(v)	must stay inline (refuse)	late _G __index: absent global vs present library
+PS20_G_INDEX_ABSENT_VS_PRESENT	G:G(v)	may restore	late _G __index: absent global vs present library
