@@ -166,3 +166,74 @@ local function make(flag, ...)
     return t
 end
 show("t2", make(false))
+
+--== BT_R5_2102841
+-- fuzz_r5 seed 2102841 (#254); fresh-seed hunt reduction 51698770684. Forced O2g1 O2g2: #t and rawlen 3 instead of 5
+-- on main 1079230 (inherited from k55; it entered the k-line between k34 and k35, the #28 composition). Passes with
+-- the #8 r5 split-SETLIST replay fixes (7a2823c).
+local count = 0
+local function tick(v)
+    count += 1
+    return v
+end
+local function key(k)
+    count += 1
+    return k
+end
+local function show(tag, t)
+    local keys = {}
+    for k, v in pairs(t) do
+        local ty = type(v)
+        keys[#keys + 1] = tostring(k) .. "=" .. (if ty == "table" or ty == "function" then ty else tostring(v))
+    end
+    local n = 0
+    for _ in ipairs(t) do
+        n += 1
+    end
+    print(tag, #t, rawlen(t), n, tostring((next(t))), table.concat(keys, ","), count)
+end
+local function K(v)
+end
+local flag = true
+local t = {{off = function() return 1 end, if flag then 8 else {id = 8}, {2}, {8}, draw = count, if flag then nil else 7, [4] = if flag then nil else 8, tick(2)}, inner = {name = 0, [1] = missing, [2] = count, [3] = count, [4] = a, [5] = K(a), [key(5)] = tick(nil), {4}, [key(6)] = tick(nil), function() return 1 end, {7}, 4, [false] = count}}
+show("first", t[1])
+
+--== BT_R5_2103121
+-- fuzz_r5 seed 2103121 (#254); fresh-seed hunt reduction 51698785468. Forced O2g0 O2g1 O2g2: the inner table's
+-- pairs order differs on main 1079230 (first fails at 64efe1f, #134; 40eda14 passes). Passes with the #8 r5
+-- split-SETLIST replay fixes (7a2823c).
+local count = 0
+local log = {}
+local cfg = {n = 1}
+local function tick(v)
+    count += 1
+end
+local function key(k)
+    count += 1
+    return k
+end
+local function tail(...)
+    return ...
+end
+local function show(tag, t)
+    local keys = {}
+    for k, v in pairs(t) do
+        local ty = type(v)
+        keys[#keys + 1] = tostring(k) .. "=" .. (if ty == "table" or ty == "function" then ty else tostring(v))
+    end
+    local n = 0
+    for _ in ipairs(t) do
+        n += 1
+    end
+    print(tag, #t, rawlen(t), n, tostring((next(t))), table.concat(keys, ","), count)
+end
+local function K(v)
+    return 7
+end
+local function run(flag, ...)
+    local ok = pcall(function(...)
+        local t = {{[1] = nil, [2] = K(a), [3] = count, [4] = 8, [5] = K(a), #log, [5] = false, c = select("#", ...), a, draw = if flag then nil else 7, [key('h')] = false, f = #log, cfg.n}, inner = {[1] = tick(nil), [2] = if flag then nil else 1, [3] = K(a), [false] = if flag then nil else 8, kind = cfg.n, cfg.n, count, hp = K(a), {1}, b = "s6", count, tail(9, nil)}}
+        show("inner", t.inner)
+    end, ...)
+end
+run(true, 1, nil, 3)

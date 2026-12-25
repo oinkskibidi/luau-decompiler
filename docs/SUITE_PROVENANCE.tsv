@@ -2295,6 +2295,8 @@ CJ_R5_126284	tests/regress.d/0008-r5-table-layout.luau			CJ	fuzz_r5	s126284.luau
 BT_R5_131026	tests/open_bugs.luau			BT	fuzz_r5	s131026.luau	38c4717a6691ba2554bf7fd65ec55379688018b4f2ecfbf968afccee7b1214d4
 BT_R5_117859	tests/regress.d/0008-r5-table-layout.luau			BT	fuzz_r5	s117859.luau	6f1714edd9e62b0d3cb3d662f961980572d07d2aeb5fee83a7e56877eaacc66d
 BT_R5_126436	tests/regress.d/0008-r5-table-residuals.luau			BT	fuzz_r5	s126436.luau	b091da8e65ec75552cd2010fc8edb1cdbbac2d31528e81d202f6cff87cc603b9
+BT_R5_2102841	tests/regress.d/0008-r5-table-residuals.luau			BT	fuzz_r5	s2102841.luau	ec13af3d048a920913ef025df332fa729b4e03277ee53efd696c7e11c4fbd6a0
+BT_R5_2103121	tests/regress.d/0008-r5-table-residuals.luau			BT	fuzz_r5	s2103121.luau	22ea730b5c4ee36ddd9c398780bc8ebb6f322bbb966d9e059b35fd9ab13be28a
 BT_R5_150520	tests/regress.d/0008-r5-table-layout.luau			BT	fuzz_r5	s150520.luau	4462d840f2d643854d31acc1149975cd6535d86de483516e65b421de64776b9c
 BT_R5_145822	tests/regress.d/0008-r5-table-layout.luau			BT	fuzz_r5	s145822.luau	16f225ca7990a7bcbcb3963f2ade55fd70827253ef33880ff09fa3df54788b47
 CJ_R5_141791	tests/regress.d/0008-r5-table-layout.luau			CJ	fuzz_r5	s141791.luau	90477c7b09b32cb9c1736104b63860bc02d70ab3b485d39aea8833a4ad6dd6e9

@@ -15,7 +15,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 | `regress.d/0006-*.luau`, `0007-*.luau` | 8 | Gated compiler-limit cases (AO-g and AO-h) |
 | `regress.d/0008-cross-level-table-sizing.luau` | 1 | Gated BT_NEW5 split constructor, plus two new empty-table controls not counted here |
 | `regress.d/0008-r5-table-layout.luau` | 9 | Gated `fuzz_r5` table layout reductions (BT, CG and CJ) |
-| `regress.d/0008-r5-table-residuals.luau` | 3 | Gated `fuzz_r5` split-constructor reductions (BT, #8), plus two new SETLIST growth controls not counted here |
+| `regress.d/0008-r5-table-residuals.luau` | 5 | Gated `fuzz_r5` split-constructor reductions (BT, #8 and #254), plus two new SETLIST growth controls not counted here |
 | `regress.d/0012-*.luau`, `0017-*.luau` | 10 | Gated constructor reproducers (CC and CJ) |
 | `regress.d/0018-*.luau`, `0023-*.luau`, `0024-*.luau`, `0025-*.luau` | 20 | Gated loop exit and vararg reproducers (CN, CU, CV and CX) |
 | `regress.d/0013-*.luau`, `0019-*.luau`, `0045-*.luau` | 6 | Gated ledger reproducers (CF, CO and DR) |
@@ -35,6 +35,7 @@ passed and five still failed. Seed 181039 became the ninth gated case after
 sorting its printed entries to exclude unstable `pairs` order (runs 51676232146
 and 51676262517). Seeds 1660, 2389 and 126436 became gated with the split
 SETLIST growth and leading array padding fixes for #8; seed 131026 remains open.
+The same fixes gate the fresh-seed forced-mode reductions 2102841 and 2103121 (#254).
 The `s<seed>.luau` provenance entries hash the
 raw reductions before restoring the guarded `show` function where noted.
 
