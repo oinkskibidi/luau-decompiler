@@ -12,12 +12,16 @@ on:
         description: Candidate build path
         type: string
         default: builds/LuauDecompiler_v17_wip.luau
+      script:
+        description: Scratch script
+        type: string
+        default: famprof_scratch.py
 
 permissions:
   contents: read
 
 concurrency:
-  group: profile-${{ github.ref }}
+  group: profile-${{ github.ref }}-${{ inputs.base }}-${{ inputs.script }}
   cancel-in-progress: true
 
 jobs:
@@ -35,9 +39,10 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'builds/LuauDecompiler_v16j_verified.luau' }}
           CANDIDATE: ${{ inputs.candidate || 'builds/LuauDecompiler_v17_wip.luau' }}
+          SCRIPT: ${{ inputs.script || 'famprof_scratch.py' }}
         run: |
           set -o pipefail
-          python tests/prof_r3.py --reps 6 -- "$BASE" "$CANDIDATE" | tee profile.txt
+          python "tests/${SCRIPT}" "$BASE" "$CANDIDATE" | tee profile.txt
           {
             echo '```text'
             cat profile.txt
