@@ -1263,14 +1263,18 @@ print(ok, other, (msg == "boom") == (second == "boom"))
 return F
 
 --== BQ239_X18_ERROR_MULTRET_LEVEL
--- The level arrives through a multiple-return call: error has one syntactic argument.
+-- The observer sees the extra frame through raise. The level arrives through
+-- a multiple-return call: error has one syntactic argument.
 local function pair(...)
-	return "boom", 2
+	return "boom", 3
+end
+local function raise(...)
+	error(pair())
 end
 local function F(x)
 	local k = x * 2
 	print(k)
-	error(pair())
+	raise()
 end
 local function generic(v, ...)
 	F(v)
@@ -1360,11 +1364,14 @@ return F
 
 --== BQ239_X23_UNPACK_ERROR
 -- Both the callable and the argument list come from a table.
-local args = { error, "boom", 2 }
+local args = { error, "boom", 3 }
+local function raise(...)
+	args[1](table.unpack(args, 2))
+end
 local function F(x)
 	local k = x * 2
 	print(k)
-	args[1](table.unpack(args, 2))
+	raise()
 end
 local function generic(v, ...)
 	F(v)
@@ -1500,7 +1507,8 @@ return F
 --== BQ239_X33_RUNTIME_ERROR_MESSAGE
 -- Control: a runtime error inside F keeps F's line, so it is not a frame channel.
 local function F(t)
-	return t.a.b + 1
+	local a = t.a
+	return a.b + 1
 end
 local function run(v, ...)
 	return F(v) * 2
