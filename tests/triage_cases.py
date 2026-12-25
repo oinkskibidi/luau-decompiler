@@ -202,6 +202,8 @@ def main(build, path, shard):
         retry_reasons(build, k, n)
         if k == 0:
             planner_controls(build)
+        elif k == 1:
+            subprocess.run([sys.executable, "-u", Path(H.__file__).with_name("cross_power.py"), build], check=True)
         cases += H.load_cases("tests/regress.d/0192-bq41-line-attribution.luau")
         cases += [case for case in H.load_cases("tests/regress.luau")
                   if case[0].startswith(("R092_BQ_", "R092_CF", "R093_BQ_", "R092_XO", "R092_TWN",

@@ -250,31 +250,41 @@ print(pcall(isTwo, 4), pcall(isTwo, 1))
 return below, isTwo
 
 --== BQ192_NEG_OBSERVABLE_STORE
--- c's own body stores on its single line: a store there can be inlined code of c.
+-- c's own body stores on its single line: a store there can be inlined code of c. The restorable keep calls make the
+-- coverage check run, and the observer shows a wrongly exempt store at O0/O1.
 local log = {}
 local M = setmetatable({}, { __newindex = function(t, k, v)
-	table.insert(log, k)
+	table.insert(log, k .. ":" .. tostring(debug.info(2, "n")))
 	rawset(t, k, v)
 end })
-
-local function run()
-	local function c(x) M.k = x end c(c)
-	return M.k ~= nil, #log
+local function keep(v)
+	local w = v * 2
+	return w
 end
 
-print(pcall(run))
-print(pcall(run))
-return run
+local function run(a)
+	local p = keep(a)
+	local q = keep(p)
+	local function c(x) M.k = x end c(c)
+	return p + q, M.k ~= nil, table.concat(log, ",")
+end
+
+print(pcall(run, 1))
 
 --== BQ192_NEG_OVERLAPPING_ONE_LINE_OWNERS
+-- Two one-line owners share a line, so it is f's and g's. The keep calls make the coverage check run; f observes.
+local function keep(v)
+	local w = v * 2
+	return w
+end
 local function useBoth(a)
-	local function f(v) return v + 1 end local function g(v) return f(v) * 2 end
-	return f(a), g(a), g(f(a))
+	local p = keep(a)
+	local q = keep(p)
+	local function f(v) return v + #debug.traceback() * 0 + 1 end local function g(v) return f(v) * 2 end
+	return p + q, f(a), g(a), g(f(a))
 end
 
 print(pcall(useBoth, 3))
-print(pcall(useBoth, -1))
-return useBoth
 
 --== BQ192_NEG_TAIL_OTHER_CONSUMER
 local function mirror(v)
@@ -311,17 +321,26 @@ print(pcall(same, 2), pcall(same, 3))
 return same
 
 --== BQ192_NEG_NESTED_RESIDUAL
+-- P(P(x, 2), 3): the inner copy is a residual of the outer one. The keep calls make the coverage check run; P observes.
+local names = {}
+local function keep(v)
+	local w = v * 2
+	return w
+end
 local function P(a, k)
 	local w = a * k
+	table.insert(names, tostring(debug.info(2, "n")))
 	return w + 1
 end
 
 local function nest(x)
-	return P(P(x, 2), 3)
+	local p = keep(x)
+	local q = keep(p)
+	return p + q, P(P(x, 2), 3)
 end
 
-print(pcall(nest, 1), pcall(nest, 4))
-return nest
+print(pcall(nest, 1))
+print(table.concat(names, ","))
 
 --== BQ192_NEG_INLINED_FUNCTION_EXPRESSION
 -- O2 inlines (and folds) a called function expression: unrestorable inline code, a real gap.
@@ -342,3 +361,230 @@ end)(3)
 
 print(value, pcall(useBump, 1))
 return useBump
+
+--== BQ192_NEG_H_CONSTANT_INDEX
+-- #192 review: the copy's constant-index GETTABLEKS takes the index line, f's last line (Compiler.cpp setDebugLine).
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k)
+	return t[
+		k], k
+end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_ADD_NIL_CLASS
+-- #192 review: the copy's ADD lands on f's last line, which holds only f's bare return.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(a, b) local r = a +
+b end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_INDEX_NIL_CLASS
+-- #192 review: the copy's GETTABLEKS lands on f's last line, which holds only f's bare return.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k) local v = t[
+k] end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_INDEX_GLUE_CLASS
+-- #192 review: the copy's GETTABLEKS lands on f's last line, which holds only loads and returns.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k) local v = t[
+k] return v end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_UPVALUE_HEADER
+-- #192 review: f's upvalues are the caller's locals, so the copy needs no GETUPVAL and its ADD takes f's header line.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function outer(x, y)
+	local function f() local r = x +
+	y end
+	local p = keep(x)
+	local q = keep(x)
+	f()
+	return p, q
+end
+print(outer(setmetatable({}, mt), 1))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_NONE_HEADER
+-- #192 review: f has no code on its header line; its copy's MINUS lands there.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__unm = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function outer(x)
+	local function f() local r = -
+	x end
+	local p = keep(x)
+	local q = keep(x)
+	f()
+	return p, q
+end
+print(outer(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_CREATION_WINDOW_COPY
+-- #192 review follow-up: a copy of a one-line local function inlined on its own line before a store that reads the
+-- closure; the creation statement must not cover it.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = { __index = onOp, __mul = onOp }
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local M = {}
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	local function f(t) return t.k end local v = f(x) M.k = f
+	return p, q, v
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_CREATION_WINDOW_CONST_ARG
+-- a copy of f inlined between f's creation and the store that reads it; the constant argument makes the copy's
+-- index a GETTABLEKS while f's own body has only GETTABLE
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = { __index = onOp, __mul = onOp }
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local M = {}
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	local function f(t, k) return t[k] end local v = f(x, "s") M.k = f
+	return p, q, v
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_TAIL_JUMP_INTO
+-- T rejection (bqJumpsInto): the `a` branch of `a and weight(b)` also jumps to the comparison after weight's body.
+local log = {}
+local function weight(v)
+	local w = v * 2
+	return w - 6
+end
+local function pick(a, b)
+	if (a and weight(b)) == 0 then
+		table.insert(log, tostring(debug.info(1, "n")))
+		return "yes"
+	end
+	return "no"
+end
+print(pcall(pick, false, 3), pcall(pick, true, 4), pcall(pick, 1, 3))
+print(table.concat(log, ","))
