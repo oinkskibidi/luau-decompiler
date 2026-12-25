@@ -14,6 +14,8 @@ sys.path.insert(0, "tests")
 import pluau
 import harness_r3 as H
 import fuzz_r1 as F
+import fuzz_r2 as F2
+import fuzz_r3b as F3
 from suite_files import suite_text
 
 k, n = int(sys.argv[1]), int(sys.argv[2])
@@ -65,7 +67,14 @@ for idx, (tag, mode) in enumerate(rows):
     if idx % n != k:
         continue
     name, cfg, enc = tag.split("/")
-    src = F.gen(int(name[4:])) if name.startswith("fuzz") and name[4:].isdigit() else programs[name]
+    if name.startswith("fuzz2_"):
+        src = F2.gen(int(name[6:]))
+    elif name.startswith("fuzz3_"):
+        src = F3.gen(int(name[6:]))
+    elif name.startswith("fuzz"):
+        src = F.gen(int(name[4:]))
+    else:
+        src = programs[name]
     _, opts = H.case_directives(src)
     bc = H.compile_src(src, int(cfg[1]), int(cfg[3]))
     if enc == "roblox":

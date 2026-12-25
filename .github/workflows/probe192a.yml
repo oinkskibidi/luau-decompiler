@@ -25,7 +25,7 @@ jobs:
           mkdir -p .scratch
           git show 7f019246ca255d8bb0488646f859148863141871:builds/LuauDecompiler_v17_wip.luau > .scratch/base.luau
           git show a32a6fa7f5e2fb2f1904936860405480ad768487:builds/LuauDecompiler_v17_wip.luau > .scratch/ceil.luau
-      - run: python -u tests/probe192/attrib.py ${{ matrix.shard }} 8 | grep -v "Lua VM is being closed" | tee attrib-${{ matrix.shard }}.txt
+      - run: set -o pipefail; python -u tests/probe192/attrib.py ${{ matrix.shard }} 8 | grep -v "Lua VM is being closed" | tee attrib-${{ matrix.shard }}.txt
       - uses: actions/upload-artifact@v4
         with:
           name: attrib-${{ matrix.shard }}
