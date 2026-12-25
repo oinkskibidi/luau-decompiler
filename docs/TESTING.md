@@ -266,6 +266,20 @@ second level. Its whole trace must match one of the two original traces.
 Cross runs ignore `known` and report keys like
 `cross:fuzz_r1 [normal] 80001 O1g1->O2g1 mismatch`.
 
+**Cross-level limits.** Don't report these cross-level differences as decompiler bugs:
+
+- O1/O2 can erase `x = x` or a write inside `if false then ... end` or
+  `if DEBUG then ... end` with `local DEBUG = false`. Without that write,
+  recompiling at another level can fold constants or inline local functions
+  differently, changing builtin lookups or call frames. Do report same-level
+  failures (#237) and dropped self-moves present in O0 bytecode (#236).
+- In separate O0g0-to-O1/O2 checks, a constructor with a numeric or variable
+  key can appear alongside `local t = ({})` or `local z, u = 0, {}`.
+  The latter and `local z = 0; local u = {}` can produce identical stripped
+  bytecode, so the input cannot always tell which iteration order to preserve.
+- For forced-mode O0-to-optimized R19 constructors, see the
+  [non-gating exception in SUITES.md](SUITES.md#k55-test-suites) (#14).
+
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
@@ -541,9 +555,13 @@ last doubling (final size minus previous size). An increase in bytes p
 above 0.5 fails for differing output regardless of that increment. This
 avoids flagging constant savings as steeper growth while still catching
 quadratic growth from a small starting size. Linear
-families also require CPU and output-byte exponents at most 1.3. Known
+families also require CPU and output-byte exponents at most 1.3. If the
+source text's own byte exponent plus 0.05 is higher, that becomes the
+output-byte limit: `nested_if` indents its source one tab per level, as the
+output does, so faithful output grows quadratically. The margin is small
+because byte counts are deterministic. Known
 class or byte exceptions are marked XFAIL with an issue (#11, #29, #32,
-#41, #44, #46, #64, #95–#98, #100–#102, #108, #160, #161, #168 and #192). They do not excuse new relative
+#41, #64, #95, #97, #108 and #192). They do not excuse new relative
 regressions. XPASS means the limits now hold. Check both configurations
 before closing the issue and removing
 the exception. A relative regression doesn't block promotion automatically. The lead weighs it

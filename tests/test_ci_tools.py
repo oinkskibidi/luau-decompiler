@@ -27,6 +27,7 @@ from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from robust_inputs import expected_inputs, lane_flips
 from scale_r3 import FAMILIES, backward_chain, Chunk, series, verdict
 from suite_files import suite_text
+from suite_stats import ledger_counts
 
 TESTS = Path(__file__).resolve().parent
 BUILD = TESTS.parent / "builds/LuauDecompiler_v17_wip.luau"
@@ -150,9 +151,10 @@ class WorkflowTools(unittest.TestCase):
             self.assertEqual(scale_r3.report([shard]), 0)
 
     def test_scaling_verdict(self):
-        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4)):
-            points = [{"builds": [{"cpu": base, "bytes": ref}, {"cpu": cpu, "bytes": size, "equal": size == ref}]}
-                      for base, cpu, size, ref in zip((1, 2, 4), times, sizes, base_sizes)]
+        def check(times, sizes=(1, 2, 4), name="straight", base_sizes=(1, 2, 4), source=(1, 2, 4)):
+            points = [{"source": text, "builds": [{"cpu": base, "bytes": ref},
+                                                  {"cpu": cpu, "bytes": size, "equal": size == ref}]}
+                      for base, cpu, size, ref, text in zip((1, 2, 4), times, sizes, base_sizes, source)]
             return verdict(points, 1, FAMILIES[name])[:2]
 
         self.assertEqual(check((1, 2, 4.4)), ("PASS", []))
@@ -163,6 +165,11 @@ class WorkflowTools(unittest.TestCase):
         self.assertEqual(check((1, 2, 4), (1, 4, 16), "dn", (1, 4, 16)), ("XFAIL", ["bytes"]))
         self.assertEqual(check((1, 2, 4), name="dn"), ("XPASS", []))
         self.assertEqual(check((1, 4, 16), name="dn"), ("FAIL", ["slope", "time", "class"]))
+        # A quadratic source (p 2.0) raises the output-byte limit to 2.05: p 2.04 passes, p 2.06 fails.
+        for size, reasons in ((1690, []), (1740, ["bytes"])):
+            sizes = (100, 400, size)
+            self.assertEqual(check((1, 2, 4), sizes, base_sizes=sizes, source=(100, 400, 1600)),
+                             ("FAIL" if reasons else "PASS", reasons))
 
         for base, candidate, reasons in (
             ((300, 612, 1272), (204, 486, 1110), []),
@@ -196,6 +203,19 @@ class WorkflowTools(unittest.TestCase):
                 chunk = Chunk(H.compile_src(family.source(family.cap), *config))
                 refs = [b for _, op, a, b, *_ in chunk.protos[chunk.main].code if op == OP["CAPTURE"] and a == 1]
                 self.assertEqual(len(set(refs)), family.cap)
+
+    def test_suite_stats(self):
+        report = subprocess.check_output([sys.executable, TESTS / "suite_stats.py"], text=True)
+        lines = report.splitlines()
+        for path in [TESTS / "open_bugs.luau", *TESTS.glob("regress.d/*.luau")]:
+            self.assertIn(f"{len(H.load_cases(path)):5,}  {path.relative_to(TESTS)}", lines)
+
+    def test_ledger_counts(self):
+        case = dict(merge="", k_step="", producer_task="ledger", file="tests/open_bugs.luau")
+        self.assertEqual(ledger_counts([
+            case, dict(case, file="tests/style.luau"), dict(case, file="tests/regress.d/example.luau"),
+            dict(case, producer_task="fuzz_r5"), dict(case, merge="base", k_step="base"),
+        ]), (2, 1))
 
     def test_suite_assembly(self):
         with TemporaryDirectory() as tmp:
