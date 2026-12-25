@@ -152,8 +152,14 @@ function Printer:rtRef(name, fctx)
 	-- lookups see that function's environment too
 	local blocked = fctx and self.rtBlocked and self.rtBlocked[fctx.p]
 	if name == "setlist" then
+		-- BT r5 (#8): the self-move grows the array part exactly like SETLIST (tmove with t = 1 resizes iff
+		-- last > sizearray, the same luaH_resizearray call); table.move into the table alone would not
 		local move, select = self:rtRef("move", fctx), self:rtRef("select", fctx)
-		return "(function(t, i, ...) " .. move .. "({...}, 1, " .. select .. "(\"#\", ...), i, t) end)"
+		return "(function(t, i, ...) local n = " .. select .. "(\"#\", ...) " .. move .. "(t, 1, i + n - 1, 1, t) "
+			.. move .. "({...}, 1, n, i, t) end)"
+	elseif name == "setlistgrow" then
+		local move = self:rtRef("move", fctx)
+		return "(function(s, f, e, i, t) " .. move .. "(t, 1, i + e - f, 1, t) " .. move .. "(s, f, e, i, t) end)"
 	end
 	local lib = Printer.rtLib[name]
 	local global = lib and (lib .. "." .. name) or name
@@ -390,6 +396,38 @@ end
 function Printer.scalarCtorKey(k)
 	return k and k.t == "k" and (k.kind == "string" or k.kind == "boolean"
 		or (k.kind == "number" and k.v == k.v))
+end
+
+-- BT r5 (#8): a key-only split prefix with integer keys gets no trailing nil padding (R016: a padded slot could
+-- overwrite a keyed store). Leading nils cannot: Luau flushes the pending positional chunk before the first keyed item,
+-- so they reserve the input's array part and the keyed stores land in it. Only when the keyed items (with the hash
+-- reservation) still encode the input's hash size: with positional items present no [k] counts as indexSize. A literal
+-- whose own [1]..[n] keys already make Luau's indexSize equal aux keeps its natural form.
+function Printer:leadingArrayPad(e, items, hpad, fctx, eligible)
+	local aux = e.ntAux or 0
+	if not eligible or aux == 0 or not e.ntB or aux > ((fctx.p and fctx.p.sizecode) or 0) then
+		return 0
+	end
+	local nh, index, records = hpad, 0, 0
+	for _, it in items do
+		if it.positional then
+			return 0
+		end
+		nh += 1
+		local k = it.k
+		if k.t == "k" and k.kind == "number" and k.v == index + 1 then
+			index += 1
+		elseif k.t == "k" and k.kind == "string" then
+			records += 1
+		end
+	end
+	if nh == 0 or encodedHashSize(nh) ~= e.ntB or (hpad == 0 and index == aux and index + records == nh) then
+		return 0
+	end
+	if self.chunk then
+		self.chunk.buAnchored = true
+	end
+	return aux
 end
 
 -- An explicit [1] is hashed at O0. A single positional field reserves the
@@ -1045,7 +1083,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 				end
 			end
 		end
-		local out = {}
+		local out = table.create(self:leadingArrayPad(e, items, hpad, fctx, intKeys and pad == 0 and not arrayField), "nil")
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
 		local errors0 = self.errors
