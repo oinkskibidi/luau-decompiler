@@ -7,6 +7,26 @@ configuration, mode and failure kind, not distinct bugs.
 For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 Run IDs below the `05f600b` sweep refer to the pre-migration history.
 
+## Regression hunts against v16j on `1079230`
+
+A v17-only key fails on `main` but passes on v16j for the same seed,
+configuration and mode. Both builds timed out on the original programs for
+`fuzz_r2` seeds 700173, 701832 and 702756 and `fuzz_r3b` seed 702659, so
+those checks are excluded as `badtest`. The larger v16j counts reflect
+failures in the stable build that do not reproduce on `main`.
+
+| Generator | Seeds | Main run | v16j run | SHA-256 prefixes (main/v16j) | Main keys | v16j keys | v17-only keys | Issues |
+|---|---|---|---|---|---:|---:|---:|---|
+| `fuzz_r1` | 700000–703703 | `51704412057` | `51704426626` | `2ef3ab732617/9f81ae725d84` | 0 | 3 | 0 | — |
+| `fuzz_r2` | 700000–703703 | `51701840588` | `51703151770` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r3b` | 700000–703703 | `51696540875` | `51699931591` | `2ef3ab732617/9f81ae725d84` | 4 | 10 | 4 | [#257](https://github.com/oinkskibidi/luau-decompiler/issues/257) |
+| `fuzz_r3a2` | 700000–703703 | `51696555979` | `51697940172` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r4` | 700000–703703 | `51696541425` | `51696556914` | `2ef3ab732617/9f81ae725d84` | 0 | 3,591 | 0 | — |
+| `fuzz_r5` | 2100000–2103703 | `51697181062` | `51697196553` | `2ef3ab732617/9f81ae725d84` | 131 | 5,870 | 5 | [#254](https://github.com/oinkskibidi/luau-decompiler/issues/254) |
+| `fuzz_r6` | 700000–703703 | `51698105613` | `51698118991` | `2ef3ab732617/9f81ae725d84` | 0 | 5,067 | 0 | — |
+| `fuzz_r7` | 700000–703703 | `51699131079` | `51699146541` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r8` | 700000–703703 | `51699778585` | `51699794355` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+
 ## Same-level regression sweep on `1079230`
 
 | Generator | Seeds | Build SHA-256 prefix | Run ID | Checks passed | New keys |
