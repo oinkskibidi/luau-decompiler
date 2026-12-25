@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 import harness_r3 as H
+from cross_power import bq239_calls
 
 
 def exclusion(path, name, src):
@@ -70,7 +71,7 @@ def cross_levels(build, cases, directory):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
-    inspect = inspect_sites(build, directory)
+    inspect = inspect_sites(build, directory) if Path(build).name == "probe_nocover.luau" else None
     for name, src in cases:
         allowed, opts = H.case_directives(src)
         originals = {cfg: H.run_program(src, *cfg) for cfg in H.CONFIGS}
@@ -88,18 +89,20 @@ def cross_levels(build, cases, directory):
                 if not success:
                     print(f"FAIL [{mode}] {name} O{o}g{g} decomp_error: {text[:120]}")
                     continue
-                if mode == "normal" and o == 2 and g:
-                    print("SITES", name, g, inspect(bc, text))
-                    if g == 1:
-                        print("TEXT", name, repr(text))
-                for target in range(3):
-                    valid, alternate, _ = originals[target, g]
-                    if target == o or not valid:
+                if name.startswith("BQ239_") and o == 2 and g and mode != "forced":
+                    for callee, wanted, actual in bq239_calls(name, text):
+                        print("CALLS", name, mode, g, callee, wanted, actual, "OK" if actual == wanted else "MISS")
+                    if mode == "normal":
+                        if inspect:
+                            print("SITES", name, g, inspect(bc, text))
+                        print("TEXT", name, g, repr(text))
+                for (target, debug), (valid, alternate, _) in originals.items():
+                    if (target, debug) == (o, g) or not valid or (debug != g and not name.startswith("BQ239_")):
                         continue
-                    status, got = cross_check(text, target, g, expected, alternate)
+                    status, got = cross_check(text, target, debug, expected, alternate)
                     if status != "pass":
                         reason = "mismatch" if status == "mismatch" else "execution/compile error"
-                        print(f"FAIL [{mode}] {name} O{o}g{g}->O{target}g{g} {reason}: "
+                        print(f"FAIL [{mode}] {name} O{o}g{g}->O{target}g{debug} {reason}: "
                               f"{expected[:100]!r} or {alternate[:100]!r}, got {got[:100]!r}")
 
 
@@ -119,13 +122,13 @@ def main(build, path, shard):
                     continue
                 print(f"CASE {name}")
                 out.write(f"--== {name}\n{src}\n")
-                if name.startswith(("BT_", "CF_", "CG_", "CH_", "CI_", "CJ_", "CO_",
+                if name.startswith(("BQ239_", "BT_", "CF_", "CG_", "CH_", "CI_", "CJ_", "CO_",
                                     "CQ_", "CR_", "CS_", "DG_", "DH_", "DR_", "DT_", "R19_")):
                     cross.append((name, src))
         subprocess.run([sys.executable, "-u", Path(H.__file__), build, suite,
                         "normal", "forced", "roblox"], check=True)
     if cross:
-        print(f"# Cross-level cases: {len(cross)} (debug level held constant)")
+        print(f"# Cross-level cases: {len(cross)} (all debug levels for BQ239)")
         with tempfile.TemporaryDirectory() as directory:
             cross_levels(build, cross, directory)
     print("# TRIAGE COMPLETE")
