@@ -16,6 +16,26 @@ BQ192_CALLS = {
     "BQ192_REVERSED_COMPARISON": ("weight(", 2),
 }
 
+# #239: behaviour alone cannot distinguish selective restoration from refusing the whole chunk.
+# Counts exclude the definition. R20 retains one real call beyond the compiler's inline depth.
+BQ239_CALLS = {
+    **{f"R{i:02d}": {"f": 0} for i in range(1, 20)},
+    "R20": {"f": 1},
+    "N01": {"inner": 0}, "N02": {"inner": 0}, "N03": {"child": 0},
+    "N04": {"child": 0}, "N05": {"child": 0}, "N06": {"child": 0}, "N07": {"parent": 0},
+    "A01": {"bool": 2}, "A02": {"flip": 2, "weight": 1}, "A03": {"bool": 2},
+    "A04": {"missing": 2}, "A05": {"flip": 2}, "A06": {"bool": 2, "seen": 0},
+    "A07": {"flip": 2}, "A08": {"flip": 2, "bool": 2},
+    "E01": {"observed": 0, "bool": 2}, "E02": {"observed": 0, "bool": 2},
+    "E03": {"observed": 0, "bool": 2}, "E04": {"weight": 1, "bool": 2},
+}
+
+
+def bq239_calls(name, text):
+    for callee, expected in BQ239_CALLS[name.split("_")[1]].items():
+        count = len(re.findall(rf"\b{callee}\(", text)) - 1
+        yield callee, expected, count
+
 
 def attempt_counter(build):
     """A decompiler that counts decompileOnce calls per decompile (test-only build text probe)."""
@@ -50,6 +70,7 @@ def compare(build):
     cases.extend(load_cases("tests/regress.d/0194-saved-receivers.luau"))
     cases.extend(load_cases("tests/regress.d/0193-unsized-grouping.luau"))
     cases.extend(load_cases("tests/regress.d/0192-bq41-line-attribution.luau"))
+    cases.extend(load_cases("tests/regress.d/0239-bq41-confinement.luau"))
     fastcalls = load_cases("tests/regress.d/0005-fastcall-captured-argument.luau")
     cases.extend(case for case in fastcalls if case[0] != "AO_S384_LOCAL_LIMIT")
     keep, offsets = code_offsets(Path(build).read_text())
@@ -84,6 +105,9 @@ def compare(build):
                     attempts = counted(data)[3]
                     print("BQ192 attempts", name, source, attempts, flush=True)
                     assert attempts in (1, 2), (name, source, attempts)
+                if name.startswith("BQ239_") and source[0] == 2 and source[1] > 0 and mode != "forced":
+                    for callee, wanted, actual in bq239_calls(name, text):
+                        assert actual == wanted, (name, mode, source, callee, wanted, actual, text)
                 if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.

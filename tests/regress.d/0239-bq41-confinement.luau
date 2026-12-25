@@ -1,4 +1,4 @@
---== DH_BQ239_R01_ARITY
+--== BQ239_R01_ARITY
 -- Both copies see either f's fixed frame or run's vararg frame, never one of each.
 local function f(x)
 	local k = x * 3
@@ -14,7 +14,7 @@ end
 print(pcall(run, 7))
 return f
 
---== DH_BQ239_R02_NAME
+--== BQ239_R02_NAME
 -- Compare names, not their spelling: renaming both frames is harmless, mixing them is not.
 local first
 local function see(k, ...)
@@ -35,7 +35,7 @@ end
 print(pcall(run, 9))
 return f
 
---== DH_BQ239_R03_FUNCTION
+--== BQ239_R03_FUNCTION
 -- A constructor holds the folded copy. Both reads must identify the same executing closure.
 local first
 local function f(x)
@@ -53,7 +53,7 @@ end
 print(pcall(run, 3))
 return f
 
---== DH_BQ239_R04_LINE
+--== BQ239_R04_LINE
 -- Compare the caller line across two invocations on different lines. The outer invocation
 -- stays on one line; raw line numbers would instead test the printer's formatting.
 local prior
@@ -75,7 +75,7 @@ end
 run(10)
 return f
 
---== DH_BQ239_R05_DEPTH
+--== BQ239_R05_DEPTH
 -- A non-inlinable observer counts the complete stack for a generic and an unrolled copy.
 local function depth(k, ...)
 	local i = 1
@@ -99,7 +99,7 @@ end
 print(pcall(run, 5))
 return f
 
---== DH_BQ239_R06_TRACE
+--== BQ239_R06_TRACE
 -- The traceback length sees the extra restored frame even without any debug names.
 local function trace(k, ...)
 	local _, lines = string.gsub(debug.traceback(), "\n", "")
@@ -117,7 +117,7 @@ end
 print(pcall(run, 2))
 return f
 
---== DH_BQ239_R07_THREAD
+--== BQ239_R07_THREAD
 -- Execute one copy outside and one inside the coroutine; observe thread and frame together.
 local main = coroutine.running()
 local function see(k, ...)
@@ -139,7 +139,7 @@ end
 run(6)
 return f
 
---== DH_BQ239_R08_ERROR_LEVEL
+--== BQ239_R08_ERROR_LEVEL
 -- Level 2 names the Lua caller of f, or pcall's C frame after inlining. Ignore exact positions.
 local function f(x)
 	local k = x * 2
@@ -158,8 +158,9 @@ ok, msg = pcall(folded)
 print(ok, msg == "stop")
 return f
 
---== DH_BQ239_R09_ADD
+--== BQ239_R09_ADD
 -- The apparent arithmetic leaf calls __add. Only its offset folds, not the receiver.
+-- The observer is in f's dynamic extent even though its source is outside f.
 local function add(self, n, ...)
 	print(n, debug.info(2, "a"))
 	return self.value + n
@@ -177,7 +178,7 @@ end
 print(pcall(run, t, 5))
 return f
 
---== DH_BQ239_R10_INDEX
+--== BQ239_R10_INDEX
 -- GETTABLE can also observe its caller, even when the second key becomes a constant index.
 local first
 local function read(_, key, ...)
@@ -199,7 +200,7 @@ end
 print(pcall(run, t, 8))
 return f
 
---== DH_BQ239_R11_NEWINDEX
+--== BQ239_R11_NEWINDEX
 -- A statement-shaped unit has no result register; its store can still invoke a frame observer.
 local function write(_, key, value, ...)
 	print(key, value, debug.info(2, "a"))
@@ -216,7 +217,7 @@ end
 print(pcall(run, t, 4))
 return f
 
---== DH_BQ239_R12_THROW
+--== BQ239_R12_THROW
 -- Observe the arithmetic caller before unwinding it. Two protected calls keep both sites live.
 local function fail(_, n, ...)
 	local _, lines = string.gsub(debug.traceback(), "\n", "")
@@ -238,8 +239,9 @@ print(pcall(generic, t, 5))
 print(pcall(folded, t))
 return f
 
---== DH_BQ239_R13_ALIAS
+--== BQ239_R13_ALIAS
 -- The observer is reached through a table, not a direct debug.info import.
+-- Only the lookup of the alias is outside f; invoking it is inside f.
 local api = { read = debug.info }
 local function f(x)
 	local k = x * 6
@@ -255,7 +257,7 @@ end
 print(pcall(run, 7))
 return f
 
---== DH_BQ239_R14_CALLEE_IDENTITY
+--== BQ239_R14_CALLEE_IDENTITY
 -- Retain f as a value, then compare it with the actual frame at both sites.
 local saved
 local function see(k, ...)
@@ -274,7 +276,7 @@ local function run(v, ...)
 end
 print(saved == f, pcall(run, 3))
 
---== DH_BQ239_R15_FACTORY
+--== BQ239_R15_FACTORY
 -- f creates closures through a vararg factory. Distinguish fresh captures from their frame keys.
 local function make(k, ...)
 	local owner = debug.info(2, "f")
@@ -298,7 +300,7 @@ end
 run(4)
 return f
 
---== DH_BQ239_R16_YIELD
+--== BQ239_R16_YIELD
 -- A suspension separates the copies in time but both frame identities remain observable.
 local function pause(k, ...)
 	local before = debug.info(2, "f")
@@ -321,7 +323,7 @@ print(coroutine.resume(co))
 print(coroutine.resume(co))
 return f
 
---== DH_BQ239_R17_SIBLINGS
+--== BQ239_R17_SIBLINGS
 -- Refusing only one caller cannot protect a single trace that executes two sibling closures.
 local function f(x)
 	local k = x * 2
@@ -343,7 +345,7 @@ end
 outer(2)
 return f
 
---== DH_BQ239_R18_CONCAT
+--== BQ239_R18_CONCAT
 -- A constant suffix specializes the concatenation; __concat inspects the caller in both copies.
 local function join(_, suffix, ...)
 	print(suffix, debug.info(2, "a"))
@@ -362,7 +364,7 @@ end
 print(pcall(run, t, "a"))
 return f
 
---== DH_BQ239_R19_CALL
+--== BQ239_R19_CALL
 -- Calling a parameter can enter __call. The arithmetic preceding it folds at only one site.
 local t = setmetatable({}, { __call = function(_, n, ...)
 	print(n, debug.info(2, "a"))
@@ -381,7 +383,7 @@ end
 print(pcall(run, t, 9))
 return f
 
---== DH_BQ239_R20_INLINE_DEPTH
+--== BQ239_R20_INLINE_DEPTH
 -- The leaf is also reached through a chain longer than the O2 inlining depth budget.
 -- Distinguish f from any wrapper, not which wrapper the compiler stopped at.
 local function see(k, ...)
@@ -407,7 +409,7 @@ end
 print(pcall(run, 5))
 return f, a, b, c, d, e, g, h
 
---== DH_BQ239_A01_FOLDED_IIFE
+--== BQ239_A01_FOLDED_IIFE
 -- The inlined function expression has no restorable binding. Keep both independent bool calls.
 local function bool(v)
 	local opposite = not v
@@ -425,7 +427,7 @@ print(value, pcall(run, 0))
 print(pcall(run, nil))
 return bool
 
---== DH_BQ239_A02_ADJACENT
+--== BQ239_A02_ADJACENT
 -- A constant copy of weight abuts a generic one. The two flip sites live in another caller.
 local function weight(v)
 	local w = v * 2
@@ -447,7 +449,7 @@ end
 print(same(2), same(4), pair(false))
 return weight, flip
 
---== DH_BQ239_A03_SHARED_CALLER
+--== BQ239_A03_SHARED_CALLER
 -- A folded arithmetic site between two unrelated boolean sites must not invalidate its caller.
 local function weight(v)
 	local w = v * 2
@@ -467,7 +469,7 @@ print(pcall(run, nil))
 print(pcall(run, "yes"))
 return weight, bool
 
---== DH_BQ239_A04_UNROLLED
+--== BQ239_A04_UNROLLED
 -- The loop specializes the offset, not the two independent copies of the nil predicate.
 local function offset(x, n)
 	local w = n * 3
@@ -491,7 +493,7 @@ end
 print(sum(2), check(false, nil))
 return offset, missing
 
---== DH_BQ239_A05_CONSTRUCTOR
+--== BQ239_A05_CONSTRUCTOR
 -- A specialized array element still invokes record. Neither retained flip depends on its log.
 local function record(n, ...)
 	print("record", n)
@@ -518,8 +520,9 @@ local t = pack()
 print(t[1], t[2], run(false, true))
 return item, flip
 
---== DH_BQ239_A06_OBSERVED_GAP
+--== BQ239_A06_OBSERVED_GAP
 -- Leave the frame-sensitive gap inline. Neither bool copy can invoke the observer.
+-- Per-site precision: only folded -> seen executes debug.info, before plain runs.
 local function seen(x)
 	local k = x * 4
 	print(k, debug.info(1, "a"))
@@ -541,7 +544,7 @@ end
 print(folded(), plain(false))
 return seen, bool
 
---== DH_BQ239_A07_CLOSURE
+--== BQ239_A07_CLOSURE
 -- A nested closure contains the specialized copy. Its enclosing scope also defines the safe unit.
 local function gap(x, n)
 	local k = n * 3
@@ -566,7 +569,7 @@ local get = make(5)
 print(get(), plain(nil))
 return gap, flip
 
---== DH_BQ239_A08_TWO_UNITS
+--== BQ239_A08_TWO_UNITS
 -- A folded function expression cannot own either of the two disjoint boolean units.
 local function flip(x)
 	local opposite = not x
@@ -594,7 +597,7 @@ print(n, pcall(left, nil))
 print(pcall(right, 1))
 return flip, bool
 
---== DH_BQ239_N01_FOLDED_CHILD
+--== BQ239_N01_FOLDED_CHILD
 -- outer's own proto contains a folded inner copy. Restoring only the direct call mixes frames.
 local function inner(x)
 	local k = x * 3
@@ -614,7 +617,7 @@ end
 print(pcall(run, 5))
 return inner, outer
 
---== DH_BQ239_N02_UNMATCHED_PARENT
+--== BQ239_N02_UNMATCHED_PARENT
 -- Specializing outer's scale leaves the generic child match inside an uncovered outer region.
 local function inner(x)
 	local k = x * 3
@@ -636,7 +639,7 @@ end
 print(pcall(run, 5))
 return inner, outer
 
---== DH_BQ239_N03_BOTH_DEPTHS
+--== BQ239_N03_BOTH_DEPTHS
 -- A trace through the parent sees the folded child and the independent direct call.
 local function trace(n, ...)
 	local _, lines = string.gsub(debug.traceback(), "\n", "")
@@ -659,7 +662,7 @@ end
 print(pcall(run, 7))
 return child, parent
 
---== DH_BQ239_N04_ONE_LINE_PARENT
+--== BQ239_N04_ONE_LINE_PARENT
 -- The parent has no unambiguous line of its own. The child inside it does, but cannot
 -- be restored independently when both levels are visible to the observer.
 local function see(n, ...)
@@ -680,7 +683,7 @@ end
 print(pcall(run, 6))
 return child, parent
 
---== DH_BQ239_N05_META_CHILD
+--== BQ239_N05_META_CHILD
 -- The metamethod runs inside a folded child in the parent's proto and in its inlined copy.
 local function add(_, n, ...)
 	print(n, debug.info(2, "a"))
@@ -703,7 +706,7 @@ end
 print(pcall(run, t, 8))
 return child, parent
 
---== DH_BQ239_N06_SIBLING_COPIES
+--== BQ239_N06_SIBLING_COPIES
 -- The same parent expands in two callers. Only one specializes the child's argument.
 local function child(x)
 	local k = x * 5
@@ -727,7 +730,7 @@ print(pcall(left, 3))
 print(pcall(right))
 return child, parent
 
---== DH_BQ239_N07_UPVALUE_CHILD
+--== BQ239_N07_UPVALUE_CHILD
 -- A GETUPVAL-only child leaves a gap in parent itself, without disqualifying parent's
 -- own template. The direct and specialized copies must agree on the observer's caller.
 local saved = tonumber("7")
@@ -750,3 +753,100 @@ local function run(v, ...)
 end
 print(pcall(run, 5))
 return child, parent
+
+--== BQ239_E01_DIFFERENT_CALLEES
+-- Refuse observed(v) because observed(2) is a visible gap. Keep both bool sites
+-- in that very caller, one on each side of the observed pair.
+local function observed(x)
+	local k = x * 3
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
+	return k + 1
+end
+local function bool(x)
+	local opposite = not x
+	return not opposite
+end
+local function run(v, ...)
+	local first = bool(v)
+	local a = observed(v)
+	local b = observed(2)
+	local last = bool(first)
+	return a, b, first, last
+end
+print(pcall(run, 5))
+return observed, bool
+
+--== BQ239_E02_MAIN_AFTER_CALLS
+-- debug.info runs only after the calls return. Inside observed, error level 2 is
+-- independently observable; refuse that call, not the two preceding bool calls.
+local function observed(x)
+	local k = x * 2
+	print(k)
+	error("stop", 2)
+end
+local function bool(x)
+	local opposite = not x
+	return not opposite
+end
+local function generic(v, ...)
+	local a = bool(v)
+	local b = bool(a)
+	print(a, b)
+	observed(v)
+end
+local function folded(...)
+	observed(4)
+end
+local ok, msg = pcall(generic, 8)
+print(ok, msg == "stop")
+ok, msg = pcall(folded)
+print(ok, msg == "stop")
+print("after", debug.info(1, "a"))
+return observed, bool
+
+--== BQ239_E03_OBSERVABLE_CALLER
+-- bool returns before its caller reads the frame. Restore both nested bool calls,
+-- but not observed(v): observed(2) exposes the missing frame in this same caller.
+local function bool(x)
+	local opposite = not x
+	return not opposite
+end
+local function observed(x)
+	local k = x * 3
+	local n, vararg = debug.info(1, "a")
+	print(k, n, vararg)
+	return k + 1
+end
+local function caller(v, ...)
+	local flag = bool(v)
+	local other = bool(flag)
+	print(flag, other, debug.info(1, "a"))
+	local a = observed(v)
+	local b = observed(2)
+	return a, b
+end
+print(pcall(caller, 5))
+return observed, bool
+
+--== BQ239_E04_MAIN_ONLY
+-- No dynamic observer at any site or gap. Main's later debug call must not
+-- suppress either bool or the generic weight site next to its specialized copy.
+local function weight(x)
+	local k = x * 2
+	return k + 1
+end
+local function bool(x)
+	local opposite = not x
+	return not opposite
+end
+local function run(v, ...)
+	local a = weight(v)
+	local b = weight(3)
+	local c = bool(v)
+	local d = bool(c)
+	return a, b, c, d
+end
+print(pcall(run, 5))
+print("after", debug.info(1, "a"))
+return weight, bool
