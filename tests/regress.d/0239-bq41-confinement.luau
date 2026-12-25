@@ -1660,6 +1660,8 @@ print(pcall(run, 7, 3))
 print(type(F), type(G))
 
 --== BQ239_S01_SPLIT_RETURN_INDEX
+-- S01-S06 compare name agreement: both keep and f are named, or neither is
+-- (both inline, or stripped input). Synthesized names need not match the source.
 -- The discarded first result still invokes __index. Its line is part of
 -- f's split return, not caller glue. The two observed keep calls must stay inline.
 local log = {}
@@ -1685,7 +1687,7 @@ local function use(x)
 	return p, q
 end
 print(use(setmetatable({}, mt)))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return use
 
 --== BQ239_S02_HEADER_UPVALUES
@@ -1712,7 +1714,7 @@ local function outer(x, y)
 	return p, q
 end
 print(outer(setmetatable({}, mt), 1))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return outer
 
 --== BQ239_S03_HEADER_MINUS
@@ -1739,7 +1741,7 @@ local function outer(x)
 	return p, q
 end
 print(outer(setmetatable({}, mt)))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return outer
 
 --== BQ239_S04_ADD_NIL_CLASS
@@ -1767,7 +1769,7 @@ local function use(x)
 	return p, q
 end
 print(use(setmetatable({}, mt)))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return use
 
 --== BQ239_S05_INDEX_NIL_CLASS
@@ -1795,7 +1797,7 @@ local function use(x)
 	return p, q
 end
 print(use(setmetatable({}, mt)))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return use
 
 --== BQ239_S06_INDEX_GLUE_CLASS
@@ -1823,5 +1825,5 @@ local function use(x)
 	return p, q
 end
 print(use(setmetatable({}, mt)))
-print(table.concat(log, ","))
+print(#log, log[1] == log[2], (log[1] == "keep") == (log[3] == "f"))
 return use
