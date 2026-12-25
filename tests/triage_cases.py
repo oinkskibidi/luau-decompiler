@@ -74,8 +74,39 @@ def inline_probe(build, cases):
             names = re.findall(r"\blocal function (\w+)\(", text)
             calls = {fn: len(re.findall(rf"\b{fn}\(", text)) - 1 for fn in names}
             print("ATTEMPTS", name, g, attempts, calls)
+            if name.startswith("BQ239_ANONYMOUS_"):
+                assert attempts == 1 and " = function(" in text, (name, g, text)
+                if name.endswith("_NAMED"):
+                    assert calls.get("flip") == 1, (name, g, text)
+                else:
+                    assert not calls.get("second"), (name, g, text)
             if name.startswith("BQ239_") and g == 2:
                 print(text)
+
+
+def planner_controls(build):
+    """Inject two cold decisions in the same matched chunk, before any printing."""
+    src = dict(H.load_cases("tests/regress.d/0192-bq41-line-attribution.luau"))["BQ192_ISSUE_MIRROR_METHOD"]
+    original = Path(build).read_text()
+    plain = H.Decompiler(build)
+    for name, anchor, change in (
+        ("failure", "p.locvarsBefore = { list = locals }", 'error("prepass failure after rewrite")'),
+        ("frame", "local function bqPrepare(chunk)", 'for _, f in chunk.protos do if f.debugname == "mirror" then f.keepCallFrame = true end end'),
+    ):
+        assert original.count(anchor) == 1
+        text = original.replace(anchor, anchor + "\n\t" + change)
+        entry = "local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)"
+        path = Path(f".scratch/control_{name}.luau")
+        path.write_text(text.replace(entry, entry + "\n\tDecompiler.attempts += 1"))
+        dec = H.Decompiler(str(path))
+        for g in (1, 2):
+            bc = H.compile_src(src, 2, g)
+            dec.L.load_chunk("DEC.attempts = 0")()
+            got, expected = dec.decompile(bc), plain.decompile(bc, None, False)
+            attempts = dec.L.load_chunk("return DEC.attempts")()[0]
+            assert got[0] and got == expected and got != plain.decompile(bc), (name, g, got)
+            assert attempts == (2 if name == "failure" else 1), (name, g, attempts)
+            print("CONTROL", name, g, attempts, "matches deinline=false")
 
 
 def retry_reasons(build, k, n):
@@ -98,8 +129,6 @@ def retry_reasons(build, k, n):
     probe = 'table.insert(Decompiler.probe, '
     tail = tail.replace("local chunk = parseAuto(bytecode, options)",
                         probe + '"ENTRY")\n\tlocal chunk = parseAuto(bytecode, options)', 1)
-    tail = tail.replace("\t\tbqPrepare(chunk)\n", "\t\tbqPrepare(chunk)\n\t\t" + probe
-                        + '"plan:" .. tostring(outerSkip.noInline) .. ":" .. tostring(outerSkip.inlinePlan ~= nil))\n')
     for tag, anchor in (
         ("coverage", "outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap"),
         ("forced", "if forceRefusals and #forceRefusals.pending > 0 then"),
@@ -154,6 +183,14 @@ def retry_reasons(build, k, n):
             control = dec.decompile(bc, None, False)
             assert control[0], (name, g, control[1][:180])
             print("REASONS", corpus, name, g, log, "off:", events())
+            if ((corpus == "fuzz_r3b" and name in (68, 73, 76, 82, 84))
+                    or (corpus == "fuzz_r5" and name != 16) or corpus == "suite"):
+                assert log == "ENTRY", (corpus, name, g, log)
+                ok, trace, _ = H.run_program(source, 2, g)
+                assert ok
+                for target in range(3):
+                    valid, alternate, _ = H.run_program(source, target, g)
+                    assert valid and cross_check(actual[1], target, g, trace, alternate)[0] == "pass", (corpus, name, g, target)
 
 
 def main(build, path, shard):
@@ -162,10 +199,12 @@ def main(build, path, shard):
     confinement = path.name == "0239-inline-confinement.luau"
     if confinement:
         retry_reasons(build, k, n)
+        if k == 0:
+            planner_controls(build)
         cases += H.load_cases("tests/regress.d/0192-bq41-line-attribution.luau")
         cases += [case for case in H.load_cases("tests/regress.luau")
                   if case[0].startswith(("R092_BQ_", "R092_CF", "R093_BQ_", "R092_XO", "R092_TWN",
-                                         "R092_NCOST", "R092_FRM", "R092_R5C_HELD1", "R041_", "R065a_", "R065b_"))]
+                                         "R092_NCOST", "R092_FRM", "R092_R5C_HELD1", "R041_", "R065"))]
         for other in ("0035-inline-extent", "0035-ledger-folded-heads", "0041-nested-closure-copies"):
             cases += H.load_cases(f"tests/regress.d/{other}.luau")
         inline_probe(build, cases[k::n])
