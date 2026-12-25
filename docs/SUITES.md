@@ -17,7 +17,7 @@ both branches' case moves and provenance edits by case name, then rerun the comm
 | `style_forced.luau` | S019 forced readability, regex/count assertions and behavior |
 | `modules/regress_modules.luau` | CK, CL and CLG behavior with module fixtures |
 | `regress_r19n2.luau` | Separate exposure test; see below |
-| `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case and `fuzz_r5` reductions |
+| `open_bugs.luau` | Non-gating ledger reproducers, multiline BT case, `fuzz_r5` reductions, promotion probes for #236 and #237, and `fuzz_r3b` reductions for #257 |
 | `style_pending_decision.luau` | Paired expectations; not gated |
 | `held_guards.luau` | Deferred cases; not gated |
 
