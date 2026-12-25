@@ -15,11 +15,11 @@ classifies the rows of one list. Each listed row is decompiled with all three bu
              makes, names or call shapes differ, or a decompile error
 The same pass decompiles every other O2 program-config with REF and CAND and reports those where CAND falls below
 REF on either metric (new rows). MAIN and CAND also decompile every input at the other six configs, and a test-only
-probe of their build text counts decompileOnce calls per decompile (attempts; 1 = no discarded retry) and classifies
-each retry: "inline" when the attempt before it changed the de-inlining retry state (outerSkip.noInline, inlinePlan,
-the site refusals in outerSkip.inline, or the per-call-site refusals keyed by caller), which covers BQ4.1's coverage
-and printed-binding retries; "other" otherwise (constructor, btTargetOnly, runtime helper, tail guards). The report
-lists both per config and per row. The report also checks that REF and MAIN still give the listed values, and splits
+probe of their build text counts decompileOnce calls per decompile (attempts; 1 = no discarded retry) and tags the
+cause at every site that discards an attempt. BQ causes: the coverage check after lifting, and a printer retryOuter
+set by a site refusal (refuseInlineSites) or an out-of-scope outer binding. Other causes, recorded independently: a
+runtime helper (retryOuter from rtRef), constructor (retryCtor), tail guards, btTargetOnly, buOff, noRt and forced
+refusals. The report lists BQ and other discards per config and per row. The report also checks that REF and MAIN still give the listed values, and splits
 real gaps into "g0 only" (no real gap at O2g1 or O2g2 for the same input, where debug names are available) and the rest.
 Inputs and options are those of readability_r1.py compare at seed scale 100 (coverage_r1.corpora, normal mode).
 """
@@ -101,53 +101,84 @@ def gap_diff(ref_text, cand_text, limit=30):
 
 
 ATTEMPT_ANCHOR = "local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)\n"
+# Discard sites of decompileOnce (each `return nil` that ends an attempt) and the printer's retryOuter sources. Each
+# probe records one cause for the attempt it ends. BQ causes: the coverage check after lifting ("bq coverage") and a
+# printer retryOuter from a site refusal or an out-of-scope outer binding ("bq printer"). Other causes: a runtime
+# helper (rtRef retryOuter), constructor retries, tail guards, btTargetOnly, buOff, noRt, forced refusals.
+DISCARDS = [
+    ("\t\touterSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap\n\t\treturn nil\n", "bq coverage"),
+    ("\tif printer.retryOuter or printer.retryCtor then\n\t\treturn nil\n", None),
+    ("\tif undo then\n\t\treturn nil\n", "tail guards kept"),
+    ("\t\tif again then\n\t\t\treturn nil\n", "tail guards off"),
+    ("\t\touterSkip.btTargetOnly = true\n\t\treturn nil\n", "btTargetOnly"),
+    ("\t\touterSkip.buOff = true\n\t\treturn nil\n", "buOff"),
+    ("\t\touterSkip.noRt = true\n\t\treturn nil\n", "noRt"),
+    ("\tif forceRefusals and #forceRefusals.pending > 0 then\n\t\treturn nil\n", "forced refusal"),
+]
+RETRY_OUTER = [
+    ("\t\tif not skip[site.caller][site.pc] then\n\t\t\tskip[site.caller][site.pc] = true\n\t\t\tself.retryOuter = true\n",
+     "site"),
+    ("\t\tself.chunk.outerSkip.needRt = true\n\t\tself.retryOuter = true\n", "rt"),
+    ("\t\tself.retryOuter = true -- this output is discarded; the retry leaves this call site's body inlined\n",
+     "outer"),
+]
+BQ_CAUSES = {"bq coverage", "bq printer"}
 
 
-# At each decompileOnce entry: a signature of the de-inlining retry state; a retry whose signature differs from the
-# previous attempt's was caused by de-inlining (BQ4.1 coverage, printed-binding or site refusals).
-INLINE_PROBE = """\tDecompiler.probeAttempts = (Decompiler.probeAttempts or 0) + 1
-\tdo
-\t\tlocal n = 0
-\t\tfor key, sites in outerSkip do
-\t\t\tif type(key) == "number" and type(sites) == "table" then
-\t\t\t\tfor _ in sites do
-\t\t\t\t\tn += 1
-\t\t\t\tend
-\t\t\telseif key == "inline" and type(sites) == "table" then
-\t\t\t\tfor _, pcs in sites do
-\t\t\t\t\tfor _ in pcs do
-\t\t\t\t\t\tn += 1
-\t\t\t\t\tend
-\t\t\t\tend
-\t\t\tend
-\t\tend
-\t\tlocal sig = (outerSkip.noInline and "N" or "") .. (outerSkip.inlinePlan ~= nil and "P" or "") .. n
-\t\tif Decompiler.probeSig ~= nil and sig ~= Decompiler.probeSig then
-\t\t\tDecompiler.probeInline = (Decompiler.probeInline or 0) + 1
-\t\tend
-\t\tDecompiler.probeSig = sig
-\tend
-"""
+def note(cause):
+    return f'Decompiler.probeCause("{cause}") '
+
+
+def probe_text(text):
+    """The build text with every discard site and retryOuter source tagged, or None without the anchors."""
+    if text.count(ATTEMPT_ANCHOR) != 1:
+        return None
+    for anchor, _ in DISCARDS + RETRY_OUTER:
+        if text.count(anchor) != 1:
+            return None
+    text = text.replace(ATTEMPT_ANCHOR, ATTEMPT_ANCHOR + "\tDecompiler.probeAttempts = (Decompiler.probeAttempts or 0) + 1\n", 1)
+    for anchor, cause in DISCARDS:
+        if cause is None:
+            # Each flag is recorded on its own: one discarded attempt can have several causes.
+            tagged = anchor.replace("\t\treturn nil\n", "\t\tlocal o = printer.retryOuter and (printer.probeOuter or {}) or {}\n"
+                                    "\t\tif o.bq then " + note("bq printer") + "end\n"
+                                    "\t\tif o.rt then " + note("rt helper") + "end\n"
+                                    "\t\tif printer.retryOuter and not o.bq and not o.rt then " + note("retryOuter other") + "end\n"
+                                    "\t\tif printer.retryCtor then " + note("constructor") + "end\n\t\treturn nil\n")
+        else:
+            ret = "\t\t\treturn nil\n" if anchor.endswith("\t\t\treturn nil\n") else "\t\treturn nil\n"
+            tagged = anchor[:-len(ret)] + ret.replace("return nil", note(cause) + "return nil")
+        text = text.replace(anchor, tagged, 1)
+    for anchor, kind in RETRY_OUTER:
+        flag = "bq = true" if kind != "rt" else "rt = true"
+        text = text.replace(anchor, anchor + "\t\tself.probeOuter = self.probeOuter or {} self.probeOuter." + flag + "\n", 1)
+    return text
 
 
 def counted(build, tag):
-    """decompile(bc, *opts) -> (ok, text, (attempts, inline retries)), or None for a build without the anchor."""
+    """decompile(bc, *opts) -> (ok, text, (attempts, BQ discards, other causes)), or None without the anchors."""
     text = Path(build).read_text()
-    if text.count(ATTEMPT_ANCHOR) != 1:
+    probed = probe_text(text)
+    if probed is None:
         dec = H.Decompiler(build)
         return lambda bc, *opts: (*dec.decompile(bc, *opts)[:2], None)
+    text = probed
     path = Path(".scratch") / f"class2_attempts_{tag}.luau"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(text.replace(ATTEMPT_ANCHOR, ATTEMPT_ANCHOR + INLINE_PROBE, 1))
+    path.write_text(text)
     dec = H.Decompiler(str(path))
-    reset = dec.L.load_chunk("DEC.probeAttempts, DEC.probeInline, DEC.probeSig = 0, 0, nil")
-    count = dec.L.load_chunk("return DEC.probeAttempts, DEC.probeInline")
+    dec.L.load_chunk("DEC.probeCause = function(c) table.insert(DEC.probeCauses, c) end")()
+    reset = dec.L.load_chunk("DEC.probeAttempts, DEC.probeCauses = 0, {}")
+    count = dec.L.load_chunk("return DEC.probeAttempts, table.concat(DEC.probeCauses, ',')")
 
     def decompile(bc, *opts):
         reset()
         ok, out, _ = dec.decompile(bc, *opts)
-        n, inline = count()
-        return ok, out, (int(n), int(inline))
+        n, causes = count()
+        causes = causes.as_bytes().decode() if hasattr(causes, "as_bytes") else str(causes)
+        causes = [c for c in causes.split(",") if c]
+        bq = sum(1 for c in causes if c in BQ_CAUSES)
+        return ok, out, (int(n), bq, ",".join(c for c in causes if c not in BQ_CAUSES))
     return decompile
 
 
@@ -199,9 +230,11 @@ def cmd_measure(argv):
                     attempts[f"{config} {who} retried"] += 1
                 if count[1]:
                     attempts[f"{config} {who} inline"] += 1
-                if count[0] - 1 > count[1]:
+                if count[2]:
                     attempts[f"{config} {who} other"] += 1
-            if (nc or (1, 0))[0] > 1 or (nm or (1, 0))[0] > 1:
+                for cause in set(count[2].split(",")) - {""}:
+                    attempts[f"{config} {who} cause {cause}"] += 1
+            if (nc or (1,))[0] > 1 or (nm or (1,))[0] > 1:
                 retries.append([corpus, name, config, nm, nc])
             if O != 2:
                 continue
@@ -287,7 +320,7 @@ def cmd_report(argv):
             if [r[3][i], r[4][i]] != want:
                 drift.append((*r[:3], METRICS[i], want, [r[3][i], r[4][i]]))
 
-    fmt = lambda x: "" if x is None else f"{x[0]}/{x[1]}"
+    fmt = lambda x: "" if x is None else f"{x[0]}/{x[1]}" + (f" ({x[2]})" if x[2] else "")
     tsv = ["corpus\tname\tconfig\tfunctions_v16j\tfunctions_main\tfunctions_candidate\tcalls_v16j\tcalls_main"
            "\tcalls_candidate\tclass\treason\tmissing_calls\tnames_with_fewer_calls\tattempts_main\tattempts_candidate"]
     for r in rows:
@@ -319,8 +352,10 @@ def cmd_report(argv):
     out.append(f"\nRecovered with one attempt (no discarded retry): {len(one)} rows, {progs(one)} programs.")
     configs = sorted({k.split()[0] for k in attempts})
     out += ["", "## Retries (decompileOnce calls per decompile, every input, all nine configs)", "",
-            "Program-configs with a retry caused by de-inlining (BQ4.1 coverage, printed-binding or site refusals) and "
-            "with any other retry (constructor, btTargetOnly, runtime helper, tail guards). A program-config can have both.",
+            "Program-configs with an attempt discarded for a de-inlining (BQ) cause: the coverage check after lifting, or a "
+            "printer site refusal / out-of-scope outer binding; and with an attempt discarded for any other cause "
+            "(runtime helper, constructor, tail guards, btTargetOnly, buOff, noRt, forced refusals). A program-config can "
+            "have both.",
             "", "| Config | Program-configs | Main de-inlining | Candidate de-inlining | Main other | Candidate other |",
             "|---|---|---|---|---|---|"]
     for cfg in [*configs, "all"]:
@@ -328,13 +363,18 @@ def cmd_report(argv):
         unknown = get("candidate unknown")
         out.append(f"| {cfg} | {get('program-configs')} | {get('main inline')} | {get('candidate inline')}"
                    f"{f' ({unknown} unknown)' if unknown else ''} | {get('main other')} | {get('candidate other')} |")
+    causes = sorted({k.split(" cause ", 1)[1] for k in attempts if " cause " in k})
+    out += ["", "| Other cause | Main | Candidate |", "|---|---|---|"]
+    for cause in causes:
+        out.append(f"| {cause} | {sum(attempts[f'{c} main cause {cause}'] for c in configs)} | "
+                   f"{sum(attempts[f'{c} candidate cause {cause}'] for c in configs)} |")
     inline = lambda x: x is not None and x[1] > 0
-    other = lambda x: x is not None and x[0] - 1 > x[1]
+    other = lambda x: x is not None and bool(x[2])
     for title, test in (("de-inlining", inline), ("other", other)):
         hit = sorted((x for x in retries if test(x[4])), key=lambda x: (-x[4][0], x[:3]))
         worse = [x for x in hit if not test(x[3])]
         out += ["", f"Candidate {title} retries: {len(hit)} program-configs ({len({tuple(x[:2]) for x in hit})} programs); "
-                f"{len(worse)} where main has none. First 30 (attempts/{title} retries, main → candidate):", ""]
+                f"{len(worse)} where main has none. First 30 (attempts/BQ discards (other causes), main → candidate):", ""]
         out += [f"- {c} {nm} {cfg}: {fmt(m)} → {fmt(n)}" for c, nm, cfg, m, n in (worse + [x for x in hit if x not in worse])[:30]]
     out.append(f"\nNew rows (outside the list, candidate below v16j on either metric): {len(new_rows)} program-configs, "
                f"{progs(new_rows)} programs, of {stats['other O2 program-configs']} other O2 program-configs.")
