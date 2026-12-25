@@ -10583,9 +10583,7 @@ print(f("a", 100), f("x.y", 100), f("b", 100))
 --== RD_survey_SV07_repeat_loop_with_captured_locals
 -- survey LOOP_repeat_as_while (fuzz_r1 seed 1 shape): a repeat loop whose body locals are captured by closures
 -- prints as `while true do ... if g >= 2 or u > 7 then break end end`, even at O0
---@ configs: O0g2 O1g2 O2g2
---@ present: until g >= 2 or u > 7
---@ absent: while true do
+-- Style checks: RD2A_01_SV07_repeat_with_captured_locals in style.luau.
 local F = {}
 local g = 0
 repeat
@@ -10685,8 +10683,7 @@ show(3)
 
 --== RD_survey_SV13_forward_declared_local_without_nil
 -- survey LOCAL_nil_init: `local fib` prints as `local fib = nil`
---@ configs: O0g2 O1g2
---@ absent: local fib = nil
+-- Style checks: SR1_38_local_without_nil_initializer in style.luau.
 local fib
 fib = function(n)
 	if n < 2 then
@@ -10734,8 +10731,7 @@ print(setmetatable({ status = "s:", name = "n" }, Obj):mark())
 --== RD_survey_SV16_unused_constructor_local_in_branch
 -- survey NAME_lost_g2 (fuzz_r4b seed 1: `local labels = {...}` printed `v1 = {...}`, stored into the register of the
 -- branch condition's operand `1000 * guard`, now an unrelated variable); read1's RDB1 candidate restores ctor names
---@ configs: O0g2 O1g2
---@ present: local labels = {"a", "b"}
+-- Style checks: RD_SV16_branch_constructor_local_keeps_name in style.luau.
 local function bumpLog(s, n)
 	return n
 end
@@ -10758,9 +10754,7 @@ print(f(1), f(-1), f(0))
 -- survey UNUSED_local_function: a local function that is never called is in the bytecode (its function body is a
 -- prototype of the chunk) but k23 drops it from the output entirely (r4b: 311 of 315 such functions in 144 of 151
 -- programs; suite 44 of 44), leaving `local SEED = 1` without any use
---@ configs: O0g2 O1g2 O2g2
---@ present: local function rand(n)
---@ present: SEED = (SEED * 7 + 3) % 100
+-- Style checks: SR1_20_unused_local_function_printed in style.luau.
 local SEED = 1
 local function rand(n)
 	SEED = (SEED * 7 + 3) % 100
@@ -10774,9 +10768,7 @@ print(used(4))
 --== RD_survey_SV18_return_call_with_closure_capturing_by_reference
 -- survey MULTRET_emu: returning a call while a local is captured by reference makes Luau emit CLOSEUPVALS before
 -- RETURN; k23 prints `local v1 = table.pack(run(function() ... end))` / `return table.unpack(v1, 1, v1.n)`
---@ configs: O0g2 O1g2 O2g2
---@ present: return run(function()
---@ absent: table.pack
+-- Style checks: S023_SR1_25_returned_call_with_closure_folds in style.luau.
 local function run(g)
 	return g() + g(), "two"
 end
