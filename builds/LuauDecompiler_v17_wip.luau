@@ -17376,6 +17376,19 @@ function Printer:dgTarget(tg, fctx)
 	end
 end
 
+-- A separate assignment keeps the binding in its original register but makes it
+-- ineligible for O2 inlining. An oldRef body was printed in the previous scope:
+-- don't put the new declaration in scope if it could capture a reference there.
+function Printer:frameClosure(out, fctx, v, p, name, oldBody)
+	if oldBody and string.find(oldBody, "%f[%w_]" .. name .. "%f[^%w_]") then
+		return false
+	end
+	local head = self:namedDef(p, name) and "function " .. name or name .. " = function"
+	self:line(out, fctx, "local " .. name)
+	self:line(out, fctx, oldBody and head .. string.sub(oldBody, #"function" + 1) or self:closure(v, fctx, head))
+	return true
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -17537,16 +17550,10 @@ function Printer:assign(s, fctx, out)
 				-- `local f = function`, or `local f` + `f = function` when the body refers to f (only `local function`
 				-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 				-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
-				if self:namedDef(p, name) then
-					if protect then
-						self:line(out, fctx, "local " .. name)
-						self:line(out, fctx, self:closure(v, fctx, "function " .. name))
-					else
-						self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
-					end
-				elseif selfRef then
-					self:line(out, fctx, "local " .. name)
-					self:line(out, fctx, self:closure(v, fctx, name .. " = function"))
+				if p.keepCallFrame or protect or (selfRef and not self:namedDef(p, name)) then
+					self:frameClosure(out, fctx, v, p, name)
+				elseif self:namedDef(p, name) then
+					self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
 				else
 					self:line(out, fctx, self:closure(v, fctx, "local " .. name .. " = function"))
 				end
@@ -17555,7 +17562,9 @@ function Printer:assign(s, fctx, out)
 			local str = self:closure(v, fctx, nil)
 			fctx:declare(r, name)
 			noteWeb(fctx, r, s.pc, v)
-			self:line(out, fctx, "local " .. name .. " = " .. str)
+			if not p.keepCallFrame or not self:frameClosure(out, fctx, v, p, name, str) then
+				self:line(out, fctx, "local " .. name .. " = " .. str)
+			end
 			return
 		end
 		-- v16k read2 BT: only printed identifier fields fund an exact natural module allocation (R19).
@@ -20073,6 +20082,193 @@ local function pruneUnusedHomes(chunk, options)
 	end
 end
 
+-- At O2 an open call can become fixed-result (and eligible for inlining) only for a single-result function.
+local function returnsOneValue(p)
+	if p.returnsOne == nil then
+		local one = false
+		for _, i in p.origCode do
+			if i.op == OP.RETURN then
+				one = i.b == 2
+				if not one then
+					break
+				end
+			end
+		end
+		p.returnsOne = one
+	end
+	return p.returnsOne
+end
+
+-- Writing the binding can disable sharing for any closure capturing it, even through other
+-- closures. Conservatively decline the entire chunk if a capturing DUPCLOSURE can repeat.
+local function repeatedSharedClosure(chunk, creators)
+	local main = chunk.main
+	local checkLoop = false
+	for _, sites in creators do
+		for _, site in sites do
+			if #site.caps > 0 and site.X.origCode[site.pc].op == OP.DUPCLOSURE then
+				if site.X ~= main then
+					return true
+				end
+				checkLoop = true
+			end
+		end
+	end
+	if checkLoop then
+		local first = main.sizecode
+		for pc = main.sizecode - 1, 0, -1 do
+			local i = main.origCode[pc]
+			if i then
+				local t = jumpTarget(i)
+				if t and t < first then
+					first = t
+				end
+				if pc >= first and i.op == OP.DUPCLOSURE then
+					local cap = main.origCode[pc + i.size]
+					if cap and cap.op == OP.CAPTURE then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Most chunks have neither repeated literals nor recursive functions. Inspect
+-- their capture lists before paying for register tracking or upvalue resolution.
+local function hasFrameCandidate(chunk, creators)
+	local found = false
+	for pid, sites in creators do
+		if #sites > 1 then
+			found = true
+			continue
+		end
+		local p, site = chunk.protos[pid], sites[1]
+		if p and p.lines then
+			for _, cap in site.caps do
+				if cap.a ~= 2 and cap.b == site.X.origCode[site.pc].a then
+					p.frameSelf = true
+					found = true
+					break
+				end
+			end
+		end
+	end
+	return found
+end
+
+local function needsCallFrame(chunk, p, sites)
+	-- Only O2 emits multiple creations of the same literal (inlining or unrolling).
+	if #sites > 1 then
+		return true
+	end
+	if not p.frameSelf then
+		return false
+	end
+	local last, callLines = p.linedefined, {}
+	for pc, line in p.lines do
+		last = math.max(last, line)
+		local i = p.origCode[pc]
+		if i and i.op == OP.CALL then
+			callLines[line] = true
+		end
+	end
+	-- A recursive CALL copied into another function is no longer inside its own
+	-- inline frame on recompile. Exclude real nested callers and ambiguous endpoints.
+	local descendants
+	for _, call in p.realCalls do
+		if call.caller == p or not callLines[call.line] or call.line <= p.linedefined or call.line >= last then
+			continue
+		end
+		if not descendants then
+			descendants = {}
+			local work = { p }
+			while #work > 0 do
+				for _, child in table.remove(work).p do
+					if not descendants[child] then
+						descendants[child] = true
+						table.insert(work, chunk.protos[child])
+					end
+				end
+			end
+		end
+		if not descendants[call.caller.id] then
+			return true
+		end
+	end
+	return false
+end
+
+local function markRealCallees(chunk, creators, wcount, closuresOf)
+	if chunk.csDispatchAll or not hasFrameCandidate(chunk, creators) or repeatedSharedClosure(chunk, creators) then
+		return
+	end
+	for id = 0, #chunk.protos do
+		local q = chunk.protos[id]
+		if not closuresOf[q] and q.nups == 0 then
+			continue
+		end
+		local targets = {}
+		for _, i in q.code do
+			local t = jumpTarget(i) -- excludes FASTCALL's fallback
+			if t then
+				targets[t] = true
+			end
+		end
+		local regs, stable, up = {}, {}, {}
+		for pc = 0, q.sizecode - 1 do
+			local i = q.origCode[pc]
+			if not i then
+				continue
+			end
+			if targets[pc] then
+				regs = table.clone(stable)
+			end
+			local op, a = i.op, i.a
+			if op == OP.NEWCLOSURE or op == OP.DUPCLOSURE then
+				local pid = op == OP.NEWCLOSURE and q.p[i.d] or (q.k[i.d] and q.k[i.d].proto)
+				regs[a] = pid and chunk.protos[pid]
+				if wcount[q][a] == 1 and closuresOf[q][a] then
+					stable[a] = regs[a]
+				end
+			elseif op == OP.MOVE then
+				regs[a] = regs[i.b]
+			elseif op == OP.GETUPVAL then
+				if up[i.b] == nil then
+					up[i.b] = chunk.upFunc(q, i.b) or false
+				end
+				regs[a] = up[i.b] or nil
+			else
+				local p = op == OP.CALL and regs[a]
+				if p and (i.c ~= 0 or returnsOneValue(p)) then
+					p.realCalled = true
+					p.realCalls = p.realCalls or {}
+					table.insert(p.realCalls, { caller = q, pc = pc, line = q.lines and q.lines[pc] })
+				end
+				if (op == OP.CALL and i.c == 0) or (op == OP.GETVARARGS and i.b == 0) then
+					for r = a, q.maxstack - 1 do
+						regs[r], stable[r] = nil, nil
+					end
+				else
+					local lo, hi = writeRange(i)
+					if lo then
+						for r = lo, hi do
+							regs[r] = nil
+						end
+					end
+				end
+			end
+		end
+	end
+	for pid, sites in creators do
+		local p = chunk.protos[pid]
+		if p and p.realCalled and needsCallFrame(chunk, p, sites) then
+			p.keepCallFrame = true
+		end
+	end
+end
+
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
 -- No placeholder from that attempt is returned (regress RDI11_definition_outside_printed_scope).
 local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, forceRefusals)
@@ -20330,6 +20526,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		chunk.upFunc = function(Q, u)
 			return upFunc(Q, u, 0)
 		end
+		markRealCallees(chunk, creators, wcount, closuresOf)
 		-- v16k deinline2: identify the cell/value captured at a unique creation site, through UPVAL captures.
 		local captureSources, captureViews, captureMaps = {}, {}, {}
 		local function captureSource(Q, u, depth)

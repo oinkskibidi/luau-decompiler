@@ -1946,8 +1946,9 @@ print(out[1](), out[3](), CT[3])
 -- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT
 -- a `local function`'s closure) keeps its source name when the register held another variable (probe BLP04_nested_if_local_function_rec,
 -- work/bl/probes/p1_kinds.luau; a66c09b7 and k5 reuse the old variable).
+-- #53: the O2 recursive copy can require a separate local declaration to retain its call frame.
 --@ configs: O0g2 O1g2 O2g2
---@ present: local function fact(n)
+--@ present: function fact(n)
 --@ present: n * fact(n - 1)
 --@ absent: function v1(n)
 local CT = {0, 0, 0}
@@ -1962,6 +1963,37 @@ local function main(a)
 	return CT[1]
 end
 print(main(2), main(-1))
+
+--== DZ_53_recursion_refused_call
+-- #53: f(0) inside the copy of f(1) needs a real frame; the first f(0) does not.
+--@ configs: O2g1 O2g2
+--@ present: local f
+--@ present: function f(
+--@ absent: local function f(
+local function f(n)
+	if n > 0 then
+		return f(n - 1)
+	end
+	return debug.info(1, "f")
+end
+local r0 = f(0)
+local r1 = f(1)
+print(r0 == f, r1 == f)
+
+--== DZ_53_recursion_local_result
+-- #53: a fixed-result recursive call followed by a return of the local (s47).
+--@ configs: O2g1 O2g2
+--@ present: local f
+--@ present: function f(
+--@ absent: local function f(
+local function f(n, extra)
+	if n > 0 then
+		local v = f(n - 1)
+		return v
+	end
+	return debug.info(1, "f") == f
+end
+print(f(1))
 
 --== S020_SR1_18_ctor_in_nested_loop_keeps_name
 -- read1 backlog RDB1: a debug local that starts after a constructor's item stores / a closure's CAPTUREs (or AT

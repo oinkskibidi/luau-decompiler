@@ -4177,6 +4177,19 @@ function Printer:dgTarget(tg, fctx)
 	end
 end
 
+-- A separate assignment keeps the binding in its original register but makes it
+-- ineligible for O2 inlining. An oldRef body was printed in the previous scope:
+-- don't put the new declaration in scope if it could capture a reference there.
+function Printer:frameClosure(out, fctx, v, p, name, oldBody)
+	if oldBody and string.find(oldBody, "%f[%w_]" .. name .. "%f[^%w_]") then
+		return false
+	end
+	local head = self:namedDef(p, name) and "function " .. name or name .. " = function"
+	self:line(out, fctx, "local " .. name)
+	self:line(out, fctx, oldBody and head .. string.sub(oldBody, #"function" + 1) or self:closure(v, fctx, head))
+	return true
+end
+
 function Printer:assign(s, fctx, out)
 	local targets, values = s.targets, s.values
 	-- v16k fix_wx: later writes, including nested functions, invalidate earlier builtin assumptions.
@@ -4338,16 +4351,10 @@ function Printer:assign(s, fctx, out)
 				-- `local f = function`, or `local f` + `f = function` when the body refers to f (only `local function`
 				-- puts f in scope inside its own body; Luau inlines neither less nor more: `local f = function` is
 				-- inlined like `local function f`, `local f; f = function` never, like the original's assignment)
-				if self:namedDef(p, name) then
-					if protect then
-						self:line(out, fctx, "local " .. name)
-						self:line(out, fctx, self:closure(v, fctx, "function " .. name))
-					else
-						self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
-					end
-				elseif selfRef then
-					self:line(out, fctx, "local " .. name)
-					self:line(out, fctx, self:closure(v, fctx, name .. " = function"))
+				if p.keepCallFrame or protect or (selfRef and not self:namedDef(p, name)) then
+					self:frameClosure(out, fctx, v, p, name)
+				elseif self:namedDef(p, name) then
+					self:line(out, fctx, self:closure(v, fctx, "local function " .. name))
 				else
 					self:line(out, fctx, self:closure(v, fctx, "local " .. name .. " = function"))
 				end
@@ -4356,7 +4363,9 @@ function Printer:assign(s, fctx, out)
 			local str = self:closure(v, fctx, nil)
 			fctx:declare(r, name)
 			noteWeb(fctx, r, s.pc, v)
-			self:line(out, fctx, "local " .. name .. " = " .. str)
+			if not p.keepCallFrame or not self:frameClosure(out, fctx, v, p, name, str) then
+				self:line(out, fctx, "local " .. name .. " = " .. str)
+			end
 			return
 		end
 		-- v16k read2 BT: only printed identifier fields fund an exact natural module allocation (R19).

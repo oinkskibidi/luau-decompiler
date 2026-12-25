@@ -3637,37 +3637,6 @@ local function f(c, t)
 end
 print(f(true, {4, 5}), f(false, {4}), n)
 
---== DC_FRI01_factory_closure_arity
--- PRE-EXISTING (CA class, owner fix_p): at O2 Luau inlines factory(); the returned closure is created in main and called through
--- the local f (a REAL call: f's initializer is a call, so Luau cannot inline it). Every build prints `local function fn1(arg1)`
--- + `fn1(...)`, which Luau inlines when the text is recompiled at O2: debug.info(1, "a") then reports main's arity.
--- Expected (original O2): `nested 1 false`; decompiled + recompiled O2: `nested 0 true` (same-config O2g0-g2, normal + roblox).
-local function factory(x) return function(y)
-    local n, v = debug.info(1, "a")
-    print("nested", n, v)
-    return x + y
-end end
-local f = factory(tonumber("3"))
-print(f(tonumber("4")))
-
---== DC_FRI02_factory_closure_depth
--- PRE-EXISTING (CA class): FRI01 observed through the stack depth instead of the arity (one frame fewer after re-inlining)
-local function depth(...)
-	local d = 0
-	while debug.info(d + 1, "f") do
-		d += 1
-	end
-	return d
-end
-local function factory(x)
-	return function(y)
-		print("depth", depth())
-		return x * y
-	end
-end
-local f = factory(tonumber("3"))
-print(f(tonumber("4")))
-
 --== DM_DFV_OPEN_or_and_local
 -- OPEN (not fixed by DF d1): value context. `(x == 1 or c) and y ~= 3` assigned to a local prints as
 -- `local v = if arg1 == 1 then arg2 ~= 3 else arg3 and arg2 ~= 3`: tryValueRegion's walkFrom lifts the shared `y ~= 3`
@@ -10128,6 +10097,7 @@ print(run(3, 5))
 print(run(10, 2))
 
 --== DZ_HF_N1_recursion_refused_call_reinlined
+-- #53: fixed at O2g1/g2 by preserving the real call in the inline copy. O2g0 remains open (no source lines).
 -- rev_fix_p hunt (lead 2026-11-05 02:4x) NEW N1 "recursion-refused call re-inlined" (CA family, new mechanism: Luau's
 -- no-recursive-inlining rule, not cost drift). Config: normal + roblox O2g0 / O2g1 / O2g2 (forced passes: registers are written).
 -- expected `false	true`, actual `false	false` on stable v16j 9f81ae72, WIP ab49921a, integ k71 49019597 (and k71 + DL2).
@@ -10148,6 +10118,7 @@ local r1 = f(1)
 print(r0 == f, r1 == f)
 
 --== DZ_HF_N1b_recursion_refused_call_reinlined_arity
+-- #53: fixed at O2g1/g2 by the same call-frame guard. O2g0 remains open (no source lines).
 -- N1 observed through debug.info(1, "a") only (no identity, no names). Normal + roblox O2g0-g2; expected `1	10`, actual `1	1` on
 -- v16j, WIP, k71. Same root cause as HF_N1.
 local function f(n)

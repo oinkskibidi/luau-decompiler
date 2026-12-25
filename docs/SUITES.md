@@ -30,6 +30,7 @@ raw reductions before restoring the guarded `show` function where noted.
 
 ## Ledger history
 
+DC_FRI01 and DC_FRI02 moved with the returned-closure call-frame fix for #30.
 Six cases moved to `regress.d/` after [v17 triage](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50634762174).
 Four more moved after [the k56–62 comparison](https://github.com/oinkskibidi/luau-decompiler/actions/runs/50637182015).
 Another 26 moved after the constructor, loop and vararg triage (pre-migration run 50684183071).
