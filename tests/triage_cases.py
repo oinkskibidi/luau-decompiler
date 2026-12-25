@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 import harness_r3 as H
-from cross_power import bq239_calls
+from cross_power import attempt_counter, bq239_calls
 
 
 def exclusion(path, name, src):
@@ -72,7 +72,10 @@ def cross_levels(build, cases, directory):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
-    inspect = inspect_sites(build, directory) if Path(build).name in ("probe_nocover.luau", "step_a.luau") else None
+    inspect = inspect_sites(build, directory) if Path(build).name in (
+        "probe_nocover.luau", "step_a.luau", "main_953e026.luau", "pr225_7f01924.luau"
+    ) else None
+    counted = attempt_counter(build)
     for name, src in cases:
         allowed, opts = H.case_directives(src)
         originals = {cfg: H.run_program(src, *cfg) for cfg in H.CONFIGS}
@@ -94,6 +97,10 @@ def cross_levels(build, cases, directory):
                     for callee, wanted, actual in bq239_calls(name, text):
                         print("CALLS", name, mode, g, callee, wanted, actual, "OK" if actual == wanted else "MISS")
                     if mode == "normal":
+                        if name.startswith("BQ239_S"):
+                            ok, again, errors, attempts = counted(data)
+                            assert ok and not errors and again == text, (name, g)
+                            print("ATTEMPTS", name, g, attempts)
                         if inspect:
                             print("SITES", name, g, inspect(bc, text))
                         print("TEXT", name, g, repr(text))
