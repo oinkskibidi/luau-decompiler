@@ -54,14 +54,12 @@ print(pcall(run, 3))
 return f
 
 --== BQ239_R04_LINE
--- Compare the caller line across two invocations on different lines. The outer invocation
--- stays on one line; raw line numbers would instead test the printer's formatting.
-local prior
+-- All three lines coincide after inlining (or without debug data), otherwise all
+-- three differ. Only a partial restoration makes the two comparisons disagree.
+local lines = {}
 local function f(x)
 	local k = x - 3
-	local line = debug.info(2, "l")
-	print(k, line == prior)
-	prior = line
+	lines[k] = debug.info(2, "l")
 	return k + 1
 end
 local function run(v, ...)
@@ -72,7 +70,8 @@ local function run(v, ...)
 	local c = f(8)
 	return a, b, c
 end
-run(10)
+print(run(10))
+print((lines[7] == lines[2]) == (lines[2] == lines[5]))
 return f
 
 --== BQ239_R05_DEPTH
@@ -140,7 +139,8 @@ run(6)
 return f
 
 --== BQ239_R08_ERROR_LEVEL
--- Level 2 names the Lua caller of f, or pcall's C frame after inlining. Ignore exact positions.
+-- Level 2 names the Lua caller of f, or pcall's C frame after inlining. The two
+-- positions must both be present or both absent, including when debug data is stripped.
 local function f(x)
 	local k = x * 2
 	print(k)
@@ -153,9 +153,8 @@ local function folded(...)
 	f(4)
 end
 local ok, msg = pcall(generic, 8)
-print(ok, msg == "stop")
-ok, msg = pcall(folded)
-print(ok, msg == "stop")
+local other, second = pcall(folded)
+print(ok, other, (msg == "stop") == (second == "stop"))
 return f
 
 --== BQ239_R09_ADD
@@ -799,9 +798,8 @@ local function folded(...)
 	observed(4)
 end
 local ok, msg = pcall(generic, 8)
-print(ok, msg == "stop")
-ok, msg = pcall(folded)
-print(ok, msg == "stop")
+local other, second = pcall(folded)
+print(ok, other, (msg == "stop") == (second == "stop"))
 print("after", debug.info(1, "a"))
 return observed, bool
 

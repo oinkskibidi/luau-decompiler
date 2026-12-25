@@ -33,6 +33,7 @@ BQ239_CALLS = {
 
 def bq239_calls(name, text):
     for callee, expected in BQ239_CALLS[name.split("_")[1]].items():
+        assert f"local function {callee}(" in text, (name, callee, text)
         count = len(re.findall(rf"\b{callee}\(", text)) - 1
         yield callee, expected, count
 
