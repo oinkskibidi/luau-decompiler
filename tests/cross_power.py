@@ -21,6 +21,7 @@ BQ192_CALLS = {
 BQ239_CALLS = {
     **{f"R{i:02d}": {"f": 0} for i in range(1, 20)},
     "R20": {"f": 1},
+    **{f"S{i:02d}": {"keep": 0} for i in range(1, 7)},
     "N01": {"inner": 0}, "N02": {"inner": 0}, "N03": {"child": 0},
     "N04": {"child": 0}, "N05": {"child": 0}, "N06": {"child": 0}, "N07": {"parent": 0},
     "A01": {"bool": 2}, "A02": {"flip": 2, "weight": 1}, "A03": {"bool": 2},

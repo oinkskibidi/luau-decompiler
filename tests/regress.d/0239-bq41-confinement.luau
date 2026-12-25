@@ -1658,3 +1658,170 @@ local function run(v, other, ...)
 end
 print(pcall(run, 7, 3))
 print(type(F), type(G))
+
+--== BQ239_S01_SPLIT_RETURN_INDEX
+-- The discarded first result still invokes __index. Its line is part of
+-- f's split return, not caller glue. The two observed keep calls must stay inline.
+local log = {}
+local function onIndex()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 5
+end
+local mt = {}
+mt.__index = onIndex
+mt.__mul = onIndex
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k)
+	return t[
+		k], k
+end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+return use
+
+--== BQ239_S02_HEADER_UPVALUES
+-- The captured locals are already registers in outer. The inlined addition
+-- takes the header line that only loads upvalues in f's own proto.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function outer(x, y)
+	local function f() local r = x +
+	y end
+	local p = keep(x)
+	local q = keep(x)
+	f()
+	return p, q
+end
+print(outer(setmetatable({}, mt), 1))
+print(table.concat(log, ","))
+return outer
+
+--== BQ239_S03_HEADER_MINUS
+-- No instruction in f uses its header line, but its inlined unary minus does.
+-- __unm and the two __mul calls expose different callers if only keep is restored.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__unm = onOp
+mt.__mul = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function outer(x)
+	local function f() local r = -
+	x end
+	local p = keep(x)
+	local q = keep(x)
+	f()
+	return p, q
+end
+print(outer(setmetatable({}, mt)))
+print(table.concat(log, ","))
+return outer
+
+--== BQ239_S04_ADD_NIL_CLASS
+-- The split addition invokes __add even though its result is dead. The last
+-- line of f has only an implicit return in the standalone body.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(a, b) local r = a +
+b end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+return use
+
+--== BQ239_S05_INDEX_NIL_CLASS
+-- The implicit return shares f's last line with the closing bracket. An
+-- inlined lookup on that line can still invoke __index.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k) local v = t[
+k] end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+return use
+
+--== BQ239_S06_INDEX_GLUE_CLASS
+-- Returning the local on the closing line changes its classification, not
+-- the observable lookup. Discarding v must not hide the __index call.
+local log = {}
+local function onOp()
+	table.insert(log, tostring(debug.info(2, "n")))
+	return 3
+end
+local mt = {}
+mt.__mul = onOp
+mt.__add = onOp
+mt.__index = onOp
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local function f(t, k) local v = t[
+k] return v end
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	f(x, "s")
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+return use
