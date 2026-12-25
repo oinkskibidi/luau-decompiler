@@ -1248,13 +1248,7 @@ end
 -- another function's first or last line, or keep an inlined callee's last line just past a restored site, without being
 -- inlined code of it. These helpers exempt such (caller pc, owner) pairs from the coverage check only: the check stays
 -- negative evidence, nothing is removed from the output, and every other owner of the line is still tested.
-local BQ_GLUE, BQ_NIL_GLUE, BQ_LEAF = {}, {}, {}
-for _, n in { "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETUPVAL", "JUMP", "JUMPX", "CLOSEUPVALS" } do
-	BQ_GLUE[OP[n]] = true -- all an inlined copy adds to a load/return line: values, result moves, return jumps, closes
-end
-for _, n in { "LOADNIL", "JUMP", "JUMPX", "CLOSEUPVALS" } do
-	BQ_NIL_GLUE[OP[n]] = true -- all a copy of a bare `return` (or of an implicit final return: nothing) can emit
-end
+local BQ_LEAF = {}
 for _, n in { "LOADNIL", "LOADB", "LOADN", "LOADK", "LOADKX", "MOVE", "GETIMPORT", "GETGLOBAL", "GETUPVAL", "GETTABLE",
 	"GETTABLEKS", "GETTABLEN", "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "IDIV", "ADDK", "SUBK", "MULK", "DIVK", "MODK",
 	"POWK", "IDIVK", "SUBRK", "DIVRK", "CONCAT", "NOT", "MINUS", "LENGTH" } do
@@ -1323,35 +1317,6 @@ local function bqOwnersAt(list, line)
 	return owners
 end
 
--- What an inlined copy of F can emit on line B: "none", "nil" (BQ_NIL_GLUE ops: F has only bare returns there),
--- "glue" (BQ_GLUE ops) or false (anything else). A copy only drops or folds F's own instructions into loads and adds
--- BQ_GLUE ones (a return becomes result loads and a jump to the site end).
-local function bqBoundaryClass(F, B)
-	local byLine = F.bqBoundary
-	if not byLine then
-		byLine = {}
-		F.bqBoundary = byLine
-	end
-	local class = byLine[B]
-	if class == nil then
-		class = "none"
-		for pc, i in F.origCode do
-			if F.lines[pc] == B and i.op ~= OP.NOP then
-				if i.op == OP.RETURN and i.b == 1 then
-					class = if class == "none" then "nil" else class
-				elseif (i.op == OP.RETURN or BQ_GLUE[i.op]) and not (i.op == OP.LOADB and i.c ~= 0) then
-					class = "glue"
-				else
-					class = false
-					break
-				end
-			end
-		end
-		byLine[B] = class
-	end
-	return class
-end
-
 -- The pc of F's creation in p (false if p does not create it).
 local function bqCreationPc(p, F)
 	local at = p.bqCreated
@@ -1368,75 +1333,18 @@ local function bqCreationPc(p, F)
 	return at[F.id] or false
 end
 
--- #192 H: op families a copy can emit for one source operation (a constant operand or index changes the form).
-local BQ_FAMILY = {}
-for fam, names in { get = { "GETTABLE", "GETTABLEKS", "GETTABLEN" }, set = { "SETTABLE", "SETTABLEKS", "SETTABLEN" },
-	add = { "ADD", "ADDK" }, sub = { "SUB", "SUBK", "SUBRK" }, mul = { "MUL", "MULK" }, div = { "DIV", "DIVK", "DIVRK" },
-	mod = { "MOD", "MODK" }, pow = { "POW", "POWK" }, idiv = { "IDIV", "IDIVK" }, global = { "GETGLOBAL", "GETIMPORT" },
-	cmp = { "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ", "JUMPIFNOTLE", "JUMPIFNOTLT", "JUMPXEQKNIL", "JUMPXEQKB",
-		"JUMPXEQKN", "JUMPXEQKS" }, logic = { "AND", "ANDK", "OR", "ORK", "JUMPIF", "JUMPIFNOT" },
-	fast = { "FASTCALL", "FASTCALL1", "FASTCALL2", "FASTCALL2K", "FASTCALL3" }, table = { "NEWTABLE", "DUPTABLE", "SETLIST" },
-	closure = { "NEWCLOSURE", "DUPCLOSURE" } } do
-	for _, n in names do
-		BQ_FAMILY[OP[n]] = fam
-	end
-end
-local BQ_STORE = { [OP.SETTABLEKS] = true, [OP.SETTABLE] = true, [OP.SETTABLEN] = true, [OP.SETGLOBAL] = true,
-	[OP.SETUPVAL] = true }
-
--- Is pc part of the statement that creates F at c (boundary-line instructions up to the store / CALL / SETLIST that
--- consumes the closure)?
-local function bqDefines(p, pc, F, c, lastLine)
-	if not c or pc <= c then
-		return false
-	end
-	local reg = p.origCode[c].a
-	for q = c + 1, p.sizecode - 1 do
-		local j = p.origCode[q]
-		if j and j.op ~= OP.CAPTURE then
-			if p.lines[q] ~= F.linedefined and p.lines[q] ~= lastLine then
-				return false
-			end
-			if (BQ_STORE[j.op] and j.a == reg) or (j.op == OP.CALL and j.a < reg and (j.b == 0 or reg <= j.a + j.b - 1))
-				or (j.op == OP.SETLIST and j.b <= reg and (j.c == 0 or reg < j.b + j.c - 1)) then
-				return pc <= q
-			end
-		end
-	end
-	return false
-end
-
--- Does F's own code hold an op of i's family (a copy can emit it on any of F's lines)?
-local function bqOwnFamily(F, i)
-	local want = BQ_FAMILY[i.op] or i.op
-	for _, j in F.origCode do
-		if (BQ_FAMILY[j.op] or j.op) == want then
-			return true
-		end
-	end
-	return false
-end
-
 local bqBoundaryExempt, bqHoldsInline -- mutually recursive: a child's exempt boundary pcs are not inline code
+local bqClosureFlow
 
--- H: instruction i (pc, line) of p cannot be inlined code of owner F when p creates F later (a copy follows its
--- function's definition), or when i shares F's header or last line and no inlined copy of F can emit i there
--- (bqBoundaryClass). A copy can also put any op of F's own families on a boundary line: constant arguments
--- materialize at the parameter reference, constant-index ops take the index expression's line, and a caller-local
--- upvalue needs no GETUPVAL. So a non-glue op of such a family is exempt only inside F's creation statement.
+-- H: instruction i at pc of p cannot be inlined code of owner F when p creates F later (a copy follows its
+-- function's definition), or when it builds or stores F's closure (bqClosureFlow). Sharing a line with F proves
+-- nothing by itself.
 function bqBoundaryExempt(chunk, p, pc, i, line, F, sourceEnd)
 	local created = bqCreationPc(p, F)
 	if created and pc < created then
 		return true
 	end
-	if (line ~= F.linedefined and line ~= sourceEnd(F)) or bqHoldsInline(chunk, F, sourceEnd) then
-		return false
-	end
-	if not BQ_GLUE[i.op] and not bqDefines(p, pc, F, created, sourceEnd(F)) and bqOwnFamily(F, i) then
-		return false
-	end
-	local class = bqBoundaryClass(F, line)
-	return class == "none" or (class == "nil" and not BQ_NIL_GLUE[i.op]) or (class == "glue" and not BQ_GLUE[i.op])
+	return bqClosureFlow(p, F)[pc] == true
 end
 
 -- Does F's own code hold an inlined copy of another function (a line outside F, or inside a child's range that the
@@ -1530,6 +1438,88 @@ local function bqJumpsInto(p, target, lo, hi)
 		end
 	end
 	return false
+end
+
+-- Store families, and whether F's own code (with any call that a copy could inline differently) can emit one.
+local BQ_STORE = { [OP.SETTABLE] = "table", [OP.SETTABLEKS] = "table", [OP.SETTABLEN] = "table",
+	[OP.SETGLOBAL] = "global", [OP.SETUPVAL] = "upvalue" }
+local function bqMayStore(F, family)
+	local may = F.bqMayStore
+	if not may then
+		may = {}
+		for _, j in F.origCode do
+			if BQ_STORE[j.op] then
+				may[BQ_STORE[j.op]] = true
+			elseif j.op == OP.CALL then
+				may.call = true
+			end
+		end
+		F.bqMayStore = may
+	end
+	return may[family] or may.call or false
+end
+
+-- The store, CALL or SETLIST j that consumes the closure value held in one of the `held` registers.
+local function bqConsumes(F, j, held)
+	if BQ_STORE[j.op] then
+		-- A copy can read a closure held in a local through an aliased argument or upvalue, but only to store it with
+		-- one of F's own stores (or one of a callee's, inlined).
+		return held[j.a] == true and not bqMayStore(F, BQ_STORE[j.op])
+	elseif j.op == OP.CALL or j.op == OP.SETLIST then
+		local first = if j.op == OP.CALL then j.a + 1 else j.b
+		local count = if j.op == OP.CALL then j.b - 1 else j.c - 1
+		for r in held do
+			if r >= first and (count < 0 or r < first + count) and not held[j.a] then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- The pcs of p that build or store F's closure, by data flow from each creation: the NEWCLOSURE / DUPCLOSURE, its
+-- CAPTUREs, MOVEs of the closure value, and the store, CALL or SETLIST right after them that consumes it, with no jump
+-- into the sequence. None of these can be inlined code of F:
+-- - A copy runs F's body, which creates neither F nor its captures.
+-- - A CALL or SETLIST consumes a frame or table made before the closure. A copy makes its own after the creation, so
+--   a load would come between.
+-- - A copy can reach the closure register only when the closure is held in a named local (through an aliased
+--   argument or upvalue), and then only to store it with one of F's own stores. So a store is exempt only when F has
+--   no store of that family and no call.
+-- - A copy's MOVE of the closure has no effect of its own; the copy's next instruction ends the sequence.
+function bqClosureFlow(p, F)
+	local cache = p.bqClosureFlow
+	if not cache then
+		cache = {}
+		p.bqClosureFlow = cache
+	end
+	local flow = cache[F.id]
+	if flow then
+		return flow
+	end
+	flow = {}
+	for c, i in p.origCode do
+		if (i.op == OP.NEWCLOSURE and p.p[i.d] == F.id) or (i.op == OP.DUPCLOSURE and p.k[i.d] and p.k[i.d].proto == F.id) then
+			flow[c] = true
+			local held, q = { [i.a] = true }, c + i.size
+			while q < p.sizecode do
+				local j = p.origCode[q]
+				if not j or bqJumpsInto(p, q, c, q) then
+					break
+				elseif j.op == OP.CAPTURE then
+					flow[q] = true
+				elseif j.op == OP.MOVE and held[j.b] then
+					flow[q], held[j.a] = true, true
+				else
+					flow[q] = bqConsumes(F, j, held) or nil
+					break
+				end
+				q += j.size
+			end
+		end
+	end
+	cache[F.id] = flow
+	return flow
 end
 
 -- T: the caller's conditional jump at exactly site.endpc keeps the inlined callee's last line (Luau sets no new line

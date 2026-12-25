@@ -81,7 +81,9 @@ print(pcall(M.get))
 return useScale, M
 
 --== BQ192_CONNECT_CALLBACK
--- The receiver read and the NAMECALL share the callback's header line; the CALL shares its closing line.
+-- The receiver read and the NAMECALL share the callback's header line; the CALL shares its closing line. The method
+-- definition's table load (`button.Click`) shares Connect's header line and is not the closure's own data flow, so
+-- the coverage check refuses the chunk: behaviour only.
 local function double(v)
 	local w = v * 2
 	return w + 3
@@ -175,7 +177,8 @@ local function useShift(a)
 	return x, y
 end
 
--- The callback's implicit return is on the closing line, with the argument load and the call.
+-- The callback's implicit return is on the closing line, with the argument load and the call. The argument load is
+-- not the closure's own data flow, so the coverage check refuses the chunk: behaviour only.
 local applied = apply(function(v)
 	table.insert(seen, v + 100)
 end, 5)
@@ -529,9 +532,8 @@ end
 print(outer(setmetatable({}, mt)))
 print(table.concat(log, ","))
 
---== BQ192_NEG_H_CREATION_WINDOW_COPY
--- #192 review follow-up: a copy of a one-line local function inlined on its own line before a store that reads the
--- closure; the creation statement must not cover it.
+--== BQ192_NEG_H_CREATION_WINDOW_STORE
+-- A copy of two-line f runs on f's closing line before the store that consumes f; its index op lands there.
 local log = {}
 local function onOp()
 	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
@@ -546,15 +548,15 @@ local M = {}
 local function use(x)
 	local p = keep(x)
 	local q = keep(x)
-	local function f(t) return t.k end local v = f(x) M.k = f
-	return p, q, v
+	local function f(t, k) local v = t[
+k] end f(x, "s") M.k = f
+	return p, q
 end
 print(use(setmetatable({}, mt)))
 print(table.concat(log, ","))
 
---== BQ192_NEG_H_CREATION_WINDOW_CONST_ARG
--- a copy of f inlined between f's creation and the store that reads it; the constant argument makes the copy's
--- index a GETTABLEKS while f's own body has only GETTABLE
+--== BQ192_NEG_H_CREATION_WINDOW_GLOBAL
+-- As BQ192_NEG_H_CREATION_WINDOW_STORE, consumed by a global store.
 local log = {}
 local function onOp()
 	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
@@ -569,8 +571,33 @@ local M = {}
 local function use(x)
 	local p = keep(x)
 	local q = keep(x)
-	local function f(t, k) return t[k] end local v = f(x, "s") M.k = f
-	return p, q, v
+	local function f(t, k) local v = t[
+k] end f(x, "s") G = f
+	return p, q
+end
+print(use(setmetatable({}, mt)))
+print(table.concat(log, ","))
+
+--== BQ192_NEG_H_CREATION_WINDOW_UPVALUE
+-- As BQ192_NEG_H_CREATION_WINDOW_STORE, consumed by an upvalue store.
+local log = {}
+local function onOp()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
+	return 3
+end
+local mt = { __index = onOp, __mul = onOp }
+local function keep(v)
+	local w = v * 2
+	return w
+end
+local M = {}
+local up
+local function use(x)
+	local p = keep(x)
+	local q = keep(x)
+	local function f(t, k) local v = t[
+k] end f(x, "s") up = f
+	return p, q, up ~= nil
 end
 print(use(setmetatable({}, mt)))
 print(table.concat(log, ","))
