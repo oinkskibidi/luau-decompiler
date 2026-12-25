@@ -1558,6 +1558,39 @@ function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
 	return t
 end
 
+-- #257: stageForward prints each staged block but the first inside its own `if flag then .. end` (the first: inside the
+-- staged `if` itself, up to `other`). A register written in such a scope and read after it is hoisted, but with debug
+-- names the printer declares the source local where its startpc lies, i.e. inside that scope: a later read then resolves
+-- to an older binding of the register (701034: `nan35` printed as `h15_b`) or to the hoisted, never-assigned local
+-- (701468). True if any register hoisted out of a staged scope has a debug local starting inside that scope.
+function Structurer:stagedLocalEscapes(blocks, ft, other)
+	local lvs = self.p.locvars
+	if not lvs then
+		return false
+	end
+	local inside = nil
+	for _, lv in lvs do
+		if lv.startpc > ft and lv.startpc <= other then
+			inside = inside or {}
+			table.insert(inside, lv)
+		end
+	end
+	if not inside then
+		return false
+	end
+	for _, b in blocks do
+		local limit = b.start == ft and other or b.endPc
+		for _, h in self:hoistInfo(b.start, limit) do
+			for _, lv in inside do
+				if lv.reg == h.r and lv.startpc > b.start and lv.startpc <= limit then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 -- An inlined operand can branch around another operand *and* its test.
 -- Restrict staging to a forward, single-entry prefix with two normal exits.
 -- A fresh hoisted local starts nil; only the edge entering its block sets it.
@@ -1605,7 +1638,7 @@ function Structurer:stageForward(out, ch, ft, other, e, ctx)
 		end
 		table.insert(blocks, b)
 	end
-	if not far or #blocks < 2 then return nil end
+	if not far or #blocks < 2 or self:stagedLocalEscapes(blocks, ft, other) then return nil end
 	local hoist, flags, body = self:hoistInfo(ft, other), {}, {}
 	local function flag(t)
 		if not flags[t] then
