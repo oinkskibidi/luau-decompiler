@@ -20,8 +20,10 @@ import fuzz_r7
 import fuzz_r8
 import harness_r3 as H
 import hunt_r1
+import readability_r1
 import scale_r3
 from check_robust_lanes import check_shard
+from class2_remeasure import classify
 from hunt_r1 import collect, partition
 from reduce_ci import optional_seed, oracle, reduce_case, repo_file, source_for
 from robust_inputs import expected_inputs, lane_flips
@@ -403,6 +405,31 @@ class WorkflowTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reduce_case(src, status, "recompile")
         self.assertTrue(source_for("", "", "fuzz_r1", 0))
+
+    def test_class2_classify(self):
+        src = ("local function mirror(v)\n\treturn v * 2 + 1\nend\nlocal function twice(v)\n\treturn v + v\nend\n"
+               "print(mirror(1), mirror(2), twice(3))\n")
+        ref = ("local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal function twice(arg1)\n\treturn arg1 + arg1\n"
+               "end\nprint(mirror(1), mirror(2), twice(3))\n")
+        inline = "local function twice(arg1)\n\treturn arg1 + arg1\nend\nprint(3, 5, twice(3))\n"
+        self.assertEqual(classify(src, ref, ref)[0], "recovered")
+        self.assertEqual(classify(src, ref, inline)[:4],
+                         ("real gap", "fewer calls to a function, some printed inline only", 2, ["mirror"]))
+        # Extra calls to one function never offset the calls another one lost.
+        offset = ref.replace("print(mirror(1), mirror(2), twice(3))", "print(3, mirror(2), twice(3), twice(twice(1)))")
+        self.assertEqual(classify(src, ref, offset)[:3], ("real gap", "fewer calls to a function", 1))
+        # `function f(` defines a local declared earlier by `local f`; it is matched to `local function f` by name.
+        declared = ref.replace("local function mirror(arg1)", "local mirror\nfunction mirror(arg1)")
+        self.assertEqual(classify(src, declared, ref)[0], "recovered")
+        self.assertEqual(classify(src, declared, inline)[2], 2)
+        self.assertEqual(readability_r1.measure(src, declared)["local_function_calls"], 3)
+        # At g0 the names are generated: functions are matched by their normalised bodies.
+        g0_ref = ref.replace("mirror", "fn1").replace("twice", "fn2")
+        g0_cand = ref.replace("mirror", "fn7").replace("twice", "fn3").replace("print(fn7(1), ", "print(3, ")
+        self.assertEqual(classify(src, g0_ref, g0_cand)[:3], ("real gap", "fewer calls to a function", 1))
+        # REF calls beyond the source's own calls are not counted as missing.
+        self.assertEqual(classify(src.replace("mirror(2)", "2"), ref, ref.replace("mirror(2)", "5"))[0], "recovered")
+
 
 
 class RobustLaneVerdict(unittest.TestCase):
