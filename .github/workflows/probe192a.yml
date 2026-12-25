@@ -1,0 +1,32 @@
+name: Probe 192 step A attribution
+on:
+  push:
+    branches: [oinkskibidi-192-step-a-attrib]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: |
+          mkdir -p .scratch
+          git show 7f019246ca255d8bb0488646f859148863141871:builds/LuauDecompiler_v17_wip.luau > .scratch/base.luau
+          git show a32a6fa7f5e2fb2f1904936860405480ad768487:builds/LuauDecompiler_v17_wip.luau > .scratch/ceil.luau
+      - run: python -u tests/probe192/attrib.py ${{ matrix.shard }} 8 | grep -v "Lua VM is being closed" | tee attrib-${{ matrix.shard }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attrib-${{ matrix.shard }}
+          path: attrib-${{ matrix.shard }}.txt
