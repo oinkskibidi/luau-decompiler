@@ -3545,6 +3545,205 @@ do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >=
 do local j = 0 repeat j = j + 1 if j == 2 then continue end s = s - 1 until j >= 1 end
 print(s)
 
+--== CF_SA2_loop_bound_self_assign
+-- #236: fails on v16j too.
+-- #207 probe: `n = n` keeps the loop bound a run-time value, so Luau -O2 neither unrolls the loop nor folds math.floor.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local n = 2
+    n = n
+    for i = 1, n do
+        print(i, math.floor(i / 2))
+    end
+end
+run()
+
+--== CF_SA2_written_local_function
+-- #236 and #237: fails on v16j too.
+-- #207 probe: `f = f` marks f written, so Luau -O2 does not inline it and math.floor stays a run-time call.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function f(x)
+    return math.floor(x / 2)
+end
+f = f
+print(f(1), f(3))
+
+--== CF_SA2_constant_local
+-- #236: fails on v16j too.
+-- #207 probe: `c = c` keeps c a run-time value; unwritten, Luau -O2 folds math.floor(c / 2).
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 3
+    c = c
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_BV_175_folding_env2_1004179
+-- #236: fails on v16j too.
+-- Issue #175: residual of #9/#31 after #133. O2 drops the redundant `c = c`
+-- self-assignment, leaving `math.floor(c / 2)` as a FASTCALL whose argument is
+-- arithmetic over an unwritten constant local. Printer:runtimeBuiltin must
+-- group `(math.floor)` so recompiling at O2 does not fold it.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, max = function(...) return "max?" .. tostring((...)) end}, {__index = base.math})
+local function f(x)
+end
+local function u()
+    return -8
+end
+local K = -9
+local function make(x)
+    return function()
+        local c = -4
+        c = c
+        local function getc()
+            return c
+        end
+        print(bit32.band(K, 7), math.sqrt(u() * u()), math.floor(c / 2), string.byte("A"), string.byte("A"), math.max(2 ^ 2 - 7, 1))
+        for i = -2, 2 do
+        end
+    end
+end
+local g2 = make(2)()
+
+--== CF_BV_175_nested_unary_and_later_write
+-- #236: fails on v16j too.
+-- Issue #175 guard: an arithmetic argument referencing a local written later
+-- must not force grouping, while an unwritten numeric expression with unary
+-- minus must keep the runtime lookup.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run(x)
+    local c = -6
+    c = c
+    local d = 4
+    print(math.floor(-c / 2), math.floor(d / 2))
+    d = x
+    return d
+end
+print(run(10))
+
+--== CF_BV_176_loop_bound_self_assign
+-- #236: fails on v16j too.
+-- PR #176 NIT F2: an unrolled numeric for-loop variable (v.fixfLoop, no
+-- fixfTree) inside arithmetic (math.floor(i / 2)) was left ungrouped when the
+-- loop bound survived folding because of a redundant self-assignment.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end, abs = function(...) return "abs?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+	local n = 2
+	n = n
+	for i = 1, n do
+		print(i, math.abs(i), math.floor(i / 2))
+	end
+end
+run()
+
+--== CF_SA3_paren_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 5
+    c = (c)
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_SA3_typed_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c = 5
+    c = c :: number
+    print(math.floor(c / 2))
+end
+run()
+
+--== CF_SA3_conditional_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run(flag)
+    local c = 5
+    if flag then
+        c = c
+    end
+    print(math.floor(c / 2))
+end
+run(false)
+run(true)
+
+--== CF_SA3_multi_self_assign
+-- #236: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function run()
+    local c, d = 5, 7
+    c, d = c, d
+    print(math.floor(c / 2), math.floor(d / 2))
+end
+run()
+
+--== CF_SA4_dead_branch_write_inlining
+-- #237: fails on v16j too.
+-- A write under a constant-false condition leaves no bytecode at O1/O2 but keeps `half` written, so Luau -O2 does not inline it.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local DEBUG = false
+local function half(x)
+    return math.floor(x / 2)
+end
+if DEBUG then
+    half = print
+end
+print(half(1), half(3))
+
+--== CF_SA4_dead_branch_write_frame_depth
+-- #237: fails on v16j too.
+local DEBUG = false
+local function depth()
+    local d = 0
+    while debug.info(d + 1, "f") do
+        d += 1
+    end
+    return d
+end
+local function probe(x)
+    return x + depth()
+end
+if DEBUG then
+    probe = print
+end
+print(probe(1))
+
+--== CF_SA4_if_false_write_inlining
+-- #237: fails on v16j too.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function half(x)
+    return math.floor(x / 2)
+end
+if false then
+    half = nil
+end
+print(half(5))
+
+--== CF_SA4_unwritten_inlining_control
+-- #237: passing control for the inlining cases (which fail on v16j too).
+-- Control: unwritten helper; O2 inlines it in the source too, so folding is expected at O2.
+local base = _G[string.reverse("vnefteg")](1)
+base.math = setmetatable({floor = function(...) return "floor?" .. tostring((...)) end}, {__index = base.math})
+local function half(x)
+    return math.floor(x / 2)
+end
+print(half(1), half(3))
+
 --== CG_R9G_MIXED_ENDPOINTS_PREEXISTING
 -- fix_62127 (relaunch #7): bu_case's literal + overwrite (BU shape) and an O-dependent `setmetatable({}, MTN)` table
 -- (original O0 order name,on,c; O1/O2 name,c,on) in one chunk. Forced O0gX -> O1/O2 fails on every build (pre-existing

@@ -17,7 +17,7 @@ def suite_sources(root):
 def ledger_counts(rows):
     gated = pending = 0
     for row in rows:
-        if row["merge"] or row["k_step"] or row["producer_task"] == "fuzz_r5":
+        if row["merge"] or row["k_step"] or row["producer_task"] in ("fuzz_r5", "promo_open_bugs"):
             continue
         if row["file"] == "tests/open_bugs.luau":
             pending += 1

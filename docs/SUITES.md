@@ -4,7 +4,7 @@ These tests track the k55 development snapshot (`071df2f4`), not a claim that th
 
 Run `python tests/suite_stats.py` from the repository root for live counts by
 file, including new controls, and the original ledger split (blank merge and
-step, excluding later `fuzz_r5` reductions). The command writes nothing.
+step, excluding later `fuzz_r5` and `promo_open_bugs` imports). The command writes nothing.
 When moving an imported case, update its `file` field in place in
 `SUITE_PROVENANCE.tsv`. Don't add a table row or edit totals here or in the
 suite header. For old count conflicts, keep main's count-free text, preserve
