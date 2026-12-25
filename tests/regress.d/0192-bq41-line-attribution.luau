@@ -254,7 +254,7 @@ return below, isTwo
 -- coverage check run, and the observer shows a wrongly exempt store at O0/O1.
 local log = {}
 local M = setmetatable({}, { __newindex = function(t, k, v)
-	table.insert(log, k .. ":" .. tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, k .. ":" .. d)
 	rawset(t, k, v)
 end })
 local function keep(v)
@@ -323,13 +323,16 @@ return same
 --== BQ192_NEG_NESTED_RESIDUAL
 -- P(P(x, 2), 3): the inner copy is a residual of the outer one. The keep calls make the coverage check run; P observes.
 local names = {}
+local function depth()
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(names, d)
+	return 0
+end
 local function keep(v)
 	local w = v * 2
 	return w
 end
 local function P(a, k)
-	local w = a * k
-	table.insert(names, tostring(debug.info(2, "n")))
+	local w = a * k + depth()
 	return w + 1
 end
 
@@ -366,7 +369,7 @@ return useBump
 -- #192 review: the copy's constant-index GETTABLEKS takes the index line, f's last line (Compiler.cpp setDebugLine).
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -395,7 +398,7 @@ print(table.concat(log, ","))
 -- #192 review: the copy's ADD lands on f's last line, which holds only f's bare return.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -422,7 +425,7 @@ print(table.concat(log, ","))
 -- #192 review: the copy's GETTABLEKS lands on f's last line, which holds only f's bare return.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -449,7 +452,7 @@ print(table.concat(log, ","))
 -- #192 review: the copy's GETTABLEKS lands on f's last line, which holds only loads and returns.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -476,7 +479,7 @@ print(table.concat(log, ","))
 -- #192 review: f's upvalues are the caller's locals, so the copy needs no GETUPVAL and its ADD takes f's header line.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -503,7 +506,7 @@ print(table.concat(log, ","))
 -- #192 review: f has no code on its header line; its copy's MINUS lands there.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = {}
@@ -531,7 +534,7 @@ print(table.concat(log, ","))
 -- closure; the creation statement must not cover it.
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = { __index = onOp, __mul = onOp }
@@ -554,7 +557,7 @@ print(table.concat(log, ","))
 -- index a GETTABLEKS while f's own body has only GETTABLE
 local log = {}
 local function onOp()
-	table.insert(log, tostring(debug.info(2, "n")))
+	local d = 0 while debug.info(d + 1, "f") do d += 1 end table.insert(log, d)
 	return 3
 end
 local mt = { __index = onOp, __mul = onOp }
@@ -581,7 +584,7 @@ local function weight(v)
 end
 local function pick(a, b)
 	if (a and weight(b)) == 0 then
-		table.insert(log, tostring(debug.info(1, "n")))
+		table.insert(log, type(debug.info(1, "f")))
 		return "yes"
 	end
 	return "no"
