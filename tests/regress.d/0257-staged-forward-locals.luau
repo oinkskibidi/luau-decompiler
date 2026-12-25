@@ -3,8 +3,8 @@
 -- `if flag then .. end`. With debug locals (g2) the printer declares a source local where its startpc lies, i.e. inside
 -- that block's scope; a later staged block or the code after the staging then read the register through an older
 -- binding (701034: `nan35` printed as `h15_b`) or through the hoisted, never-assigned local (701468: `h10_a`). Fixed
--- by Structurer:stagedLocalEscapes: no staging when a register read outside its staged scope has a debug local starting
--- inside that scope.
+-- in the printer (laterDefEscapes in splitStaysInBlock): a debug local is not split off inside a block when a later
+-- definition of its register printed in that block is read after the block.
 -- fuzz_r3b seed 701034, reduced; failed normal / roblox O2g2 (`not (nan <= a)` and `a > nan` swapped).
 local LOG = {}
 local function fmt(v)
@@ -78,8 +78,8 @@ print(table.concat(LOG, "\n"))
 -- `if flag then .. end`. With debug locals (g2) the printer declares a source local where its startpc lies, i.e. inside
 -- that block's scope; a later staged block or the code after the staging then read the register through an older
 -- binding (701034: `nan35` printed as `h15_b`) or through the hoisted, never-assigned local (701468: `h10_a`). Fixed
--- by Structurer:stagedLocalEscapes: no staging when a register read outside its staged scope has a debug local starting
--- inside that scope.
+-- in the printer (laterDefEscapes in splitStaysInBlock): a debug local is not split off inside a block when a later
+-- definition of its register printed in that block is read after the block.
 -- fuzz_r3b seed 701468, reduced; failed normal / roblox O2g2 (lost the `'GT' 10` line, arithmetic on nil).
 local LOG = {}
 local function esc(s)
@@ -160,8 +160,8 @@ print(table.concat(LOG, "\n"))
 -- `if flag then .. end`. With debug locals (g2) the printer declares a source local where its startpc lies, i.e. inside
 -- that block's scope; a later staged block or the code after the staging then read the register through an older
 -- binding (701034: `nan35` printed as `h15_b`) or through the hoisted, never-assigned local (701468: `h10_a`). Fixed
--- by Structurer:stagedLocalEscapes: no staging when a register read outside its staged scope has a debug local starting
--- inside that scope.
+-- in the printer (laterDefEscapes in splitStaysInBlock): a debug local is not split off inside a block when a later
+-- definition of its register printed in that block is read after the block.
 -- Neighbour: 701034 with the staged block's local read only inside its own block (behaviour control).
 local LOG = {}
 local function fmt(v)

@@ -11675,39 +11675,6 @@ function Structurer:oneShotTail(out, ch, ft, other, x, e, ctx, cond)
 	return t
 end
 
--- #257: stageForward prints each staged block but the first inside its own `if flag then .. end` (the first: inside the
--- staged `if` itself, up to `other`). A register written in such a scope and read after it is hoisted, but with debug
--- names the printer declares the source local where its startpc lies, i.e. inside that scope: a later read then resolves
--- to an older binding of the register (701034: `nan35` printed as `h15_b`) or to the hoisted, never-assigned local
--- (701468). True if any register hoisted out of a staged scope has a debug local starting inside that scope.
-function Structurer:stagedLocalEscapes(blocks, ft, other)
-	local lvs = self.p.locvars
-	if not lvs then
-		return false
-	end
-	local inside = nil
-	for _, lv in lvs do
-		if lv.startpc > ft and lv.startpc <= other then
-			inside = inside or {}
-			table.insert(inside, lv)
-		end
-	end
-	if not inside then
-		return false
-	end
-	for _, b in blocks do
-		local limit = b.start == ft and other or b.endPc
-		for _, h in self:hoistInfo(b.start, limit) do
-			for _, lv in inside do
-				if lv.reg == h.r and lv.startpc > b.start and lv.startpc <= limit then
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
-
 -- An inlined operand can branch around another operand *and* its test.
 -- Restrict staging to a forward, single-entry prefix with two normal exits.
 -- A fresh hoisted local starts nil; only the edge entering its block sets it.
@@ -11755,7 +11722,7 @@ function Structurer:stageForward(out, ch, ft, other, e, ctx)
 		end
 		table.insert(blocks, b)
 	end
-	if not far or #blocks < 2 or self:stagedLocalEscapes(blocks, ft, other) then return nil end
+	if not far or #blocks < 2 then return nil end
 	local hoist, flags, body = self:hoistInfo(ft, other), {}, {}
 	local function flag(t)
 		if not flags[t] then
@@ -17181,6 +17148,27 @@ local function noteWeb(fctx, r, pc, value)
 	end
 end
 
+-- #257: the new local hides the enclosing variable for the rest of the block, so every LATER definition of r printed in
+-- that block assigns the new local (or a further split of it) too. If one of those definitions is read outside the
+-- block, the enclosing variable never receives its value and the read after the block sees an older one. Happens when
+-- Structurer:stageForward splits one source block into sibling `if flag then` blocks: fuzz_r3b 701034 (`nan35` read in
+-- the next staged block printed as `h15_b`) and 701468 (the hoisted `h10_a` read nil). True if such a definition exists.
+local function laterDefEscapes(p, r, pc, inside)
+	for b in inside do
+		for _, j in b.insns do
+			if j.pc > pc and not j.dead and j.defUses and table.find(j.writes or EMPTY_LIST, r) then
+				for _, u in j.defUses[r] or EMPTY_LIST do
+					local ub = p.blockOf[u]
+					if not (ub and inside[ub]) then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
 -- v16k read1 (bug AH): the write s (at pc) starts a new debug local of r inside a block nested in the one that declared
 -- the variable bound to r. The new local is visible only in this block, so the split is safe only if no read after
 -- this block can see the written value: every use of the definition (reaching-definition chains: def-clear paths)
@@ -17220,6 +17208,9 @@ local function splitStaysInBlock(fctx, r, pc, s)
 		if not (b and inside[b]) or (b == own and u <= pc) then
 			return false
 		end
+	end
+	if laterDefEscapes(p, r, pc, inside) then
+		return false
 	end
 	for b in inside do
 		for _, j in b.insns do
