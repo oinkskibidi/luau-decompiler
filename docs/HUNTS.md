@@ -7,6 +7,27 @@ configuration, mode and failure kind, not distinct bugs.
 For earlier `fuzz_r4` coverage, see [the initial test runs](HUNTS_R4.md).
 Run IDs below the `05f600b` sweep refer to the pre-migration history.
 
+## Same-level sweeps on `2a7d552` and later
+
+All seven batches ran on `2a7d552` except `fuzz_r7`, which ran on `4e0972a`.
+Across 700,056 checks, **699,894 passed and no new keys appeared**.
+
+| Generator | Seeds | Build SHA-256 prefix | Run ID | Checks passed | New keys |
+|---|---|---|---|---:|---:|
+| `fuzz_r7` | 9408–13111 | `fea2eb66cee5` | `51723207363` | 100,008 | 0 |
+| `fuzz_r3a2` | 135808–139511 | `ac6b3189e07c` | `51719798493` | 100,008 | 0 |
+| `fuzz_r6` | 9408–13111 | `ac6b3189e07c` | `51718185716` | 100,008 | 0 |
+| `fuzz_r2` | 136608–140311 | `ac6b3189e07c` | `51716663345` | 99,846 | 0 |
+| `fuzz_r3b` | 703704–707407 | `ac6b3189e07c` | `51711609846` | 100,008 | 0 |
+| `fuzz_r3b` | 114208–117911 | `ac6b3189e07c` | `51710693172` | 100,008 | 0 |
+| `fuzz_r8` | 31632–35335 | `ac6b3189e07c` | `51710690024` | 100,008 | 0 |
+
+The 162 excluded checks came from timeouts in the original `fuzz_r2` programs
+for seeds 136881, 137118, 138049, 138132, 139007 and 139201.
+All normal-mode state-machine fallbacks passed: 607 and 665 in the `fuzz_r3b`
+batches starting at 114208 and 703704, respectively, and 1,038 in `fuzz_r3a2`
+(693 `large-short-circuit` and 345 `long-mixture`).
+
 ## Regression hunts against v16j on `1079230`
 
 A v17-only key fails on `main` but passes on v16j for the same seed,
