@@ -266,6 +266,20 @@ second level. Its whole trace must match one of the two original traces.
 Cross runs ignore `known` and report keys like
 `cross:fuzz_r1 [normal] 80001 O1g1->O2g1 mismatch`.
 
+**Cross-level limits.** Don't report these cross-level differences as decompiler bugs:
+
+- O1/O2 can erase `x = x` or a write inside `if false then ... end` or
+  `if DEBUG then ... end` with `local DEBUG = false`. Without that write,
+  recompiling at another level can fold constants or inline local functions
+  differently, changing builtin lookups or call frames. Do report same-level
+  failures (#237) and dropped self-moves present in O0 bytecode (#236).
+- In separate O0g0-to-O1/O2 checks, a constructor with a numeric or variable
+  key can appear alongside `local t = ({})` or `local z, u = 0, {}`.
+  The latter and `local z = 0; local u = {}` can produce identical stripped
+  bytecode, so the input cannot always tell which iteration order to preserve.
+- For forced-mode O0-to-optimized R19 constructors, see the
+  [non-gating exception in SUITES.md](SUITES.md#k55-test-suites) (#14).
+
 Below seed 500000, `fuzz_r4` cycles through the original six families: compound proxy writes with protected
 errors, coroutine resume/yield with nil-bearing tuples, interpolation with
 effectful conversions, overlapping moves in sparse arrays, more than 256
