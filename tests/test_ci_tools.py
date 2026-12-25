@@ -405,22 +405,29 @@ class WorkflowTools(unittest.TestCase):
         self.assertTrue(source_for("", "", "fuzz_r1", 0))
 
     def test_class2_classify(self):
-        src = "local function mirror(v)\n\treturn v * 2 + 1\nend\nlocal a = mirror(1)\nlocal b = mirror(a)\n"
-        ref = "local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal v1 = mirror(1)\nprint(mirror(v1))\n"
-        inline = "local v1 = 3\nprint(v1 * 2 + 1)\n"
-        anonymous = "local mirror = function(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal v1 = mirror(1)\nprint(mirror(v1))\n"
-        unused = "local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\n" + inline
-        def run(cand):
-            return classify(src, ref, cand, readability_r1.measure(src, ref), readability_r1.measure(src, cand))
-        self.assertEqual(run(ref)[0], "recovered")
-        self.assertEqual(run(inline)[:3], ("real gap", "fewer restored calls", 2))
-        self.assertEqual(run(inline)[3], ["mirror"])
-        self.assertEqual(run(unused)[0], "real gap")
-        self.assertEqual(run(anonymous)[:2], ("other", "printed in the anonymous `f = function` form"))
-        # REF calls beyond the source's own calls (here none) are not counted as missing.
-        self.assertEqual(classify("return 1", ref, inline, readability_r1.measure("", ref),
-                                  readability_r1.measure("", inline))[:2],
-                         ("other", "REF restores more calls than the source makes"))
+        src = ("local function mirror(v)\n\treturn v * 2 + 1\nend\nlocal function twice(v)\n\treturn v + v\nend\n"
+               "print(mirror(1), mirror(2), twice(3))\n")
+        ref = ("local function mirror(arg1)\n\treturn arg1 * 2 + 1\nend\nlocal function twice(arg1)\n\treturn arg1 + arg1\n"
+               "end\nprint(mirror(1), mirror(2), twice(3))\n")
+        inline = "local function twice(arg1)\n\treturn arg1 + arg1\nend\nprint(3, 5, twice(3))\n"
+        self.assertEqual(classify(src, ref, ref)[0], "recovered")
+        self.assertEqual(classify(src, ref, inline)[:4],
+                         ("real gap", "fewer calls to a function, some printed inline only", 2, ["mirror"]))
+        # Extra calls to one function never offset the calls another one lost.
+        offset = ref.replace("print(mirror(1), mirror(2), twice(3))", "print(3, mirror(2), twice(3), twice(twice(1)))")
+        self.assertEqual(classify(src, ref, offset)[:3], ("real gap", "fewer calls to a function", 1))
+        # `function f(` defines a local declared earlier by `local f`; it is matched to `local function f` by name.
+        declared = ref.replace("local function mirror(arg1)", "local mirror\nfunction mirror(arg1)")
+        self.assertEqual(classify(src, declared, ref)[0], "recovered")
+        self.assertEqual(classify(src, declared, inline)[2], 2)
+        self.assertEqual(readability_r1.measure(src, declared)["local_function_calls"], 3)
+        # At g0 the names are generated: functions are matched by their normalised bodies.
+        g0_ref = ref.replace("mirror", "fn1").replace("twice", "fn2")
+        g0_cand = ref.replace("mirror", "fn7").replace("twice", "fn3").replace("print(fn7(1), ", "print(3, ")
+        self.assertEqual(classify(src, g0_ref, g0_cand)[:3], ("real gap", "fewer calls to a function", 1))
+        # REF calls beyond the source's own calls are not counted as missing.
+        self.assertEqual(classify(src.replace("mirror(2)", "2"), ref, ref.replace("mirror(2)", "5"))[0], "recovered")
+
 
 
 class RobustLaneVerdict(unittest.TestCase):
