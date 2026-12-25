@@ -12,7 +12,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 7))
-return f
+print(type(f))
 
 --== BQ239_R02_NAME
 -- Compare names, not their spelling: renaming both frames is harmless, mixing them is not.
@@ -33,7 +33,7 @@ local function run(v, ...)
 	return a + b
 end
 print(pcall(run, 9))
-return f
+print(type(f))
 
 --== BQ239_R03_FUNCTION
 -- A constructor holds the folded copy. Both reads must identify the same executing closure.
@@ -51,7 +51,7 @@ local function run(v, ...)
 	return t[1], t[2]
 end
 print(pcall(run, 3))
-return f
+print(type(f))
 
 --== BQ239_R04_LINE
 -- All three lines coincide after inlining (or without debug data), otherwise all
@@ -72,7 +72,7 @@ local function run(v, ...)
 end
 print(run(10))
 print((lines[7] == lines[2]) == (lines[2] == lines[5]))
-return f
+print(type(f))
 
 --== BQ239_R05_DEPTH
 -- A non-inlinable observer counts the complete stack for a generic and an unrolled copy.
@@ -96,7 +96,7 @@ local function run(v, ...)
 	return total
 end
 print(pcall(run, 5))
-return f
+print(type(f))
 
 --== BQ239_R06_TRACE
 -- The traceback length sees the extra restored frame even without any debug names.
@@ -114,7 +114,7 @@ local function run(v, ...)
 	return t.low, t.high
 end
 print(pcall(run, 2))
-return f
+print(type(f))
 
 --== BQ239_R07_THREAD
 -- Execute one copy outside and one inside the coroutine; observe thread and frame together.
@@ -136,7 +136,7 @@ local function run(v, ...)
 	print(a, coroutine.resume(co))
 end
 run(6)
-return f
+print(type(f))
 
 --== BQ239_R08_ERROR_LEVEL
 -- Level 2 names the Lua caller of f, or pcall's C frame after inlining. The two
@@ -155,7 +155,7 @@ end
 local ok, msg = pcall(generic, 8)
 local other, second = pcall(folded)
 print(ok, other, (msg == "stop") == (second == "stop"))
-return f
+print(type(f))
 
 --== BQ239_R09_ADD
 -- The apparent arithmetic leaf calls __add. Only its offset folds, not the receiver.
@@ -175,7 +175,7 @@ local function run(obj, v, ...)
 	return a, b
 end
 print(pcall(run, t, 5))
-return f
+print(type(f))
 
 --== BQ239_R10_INDEX
 -- GETTABLE can also observe its caller, even when the second key becomes a constant index.
@@ -197,7 +197,7 @@ local function run(obj, v, ...)
 	return a + b
 end
 print(pcall(run, t, 8))
-return f
+print(type(f))
 
 --== BQ239_R11_NEWINDEX
 -- A statement-shaped unit has no result register; its store can still invoke a frame observer.
@@ -214,7 +214,7 @@ local function run(obj, v, ...)
 	f(obj, 9)
 end
 print(pcall(run, t, 4))
-return f
+print(type(f))
 
 --== BQ239_R12_THROW
 -- Observe the arithmetic caller before unwinding it. Two protected calls keep both sites live.
@@ -236,7 +236,7 @@ local function folded(obj, ...)
 end
 print(pcall(generic, t, 5))
 print(pcall(folded, t))
-return f
+print(type(f))
 
 --== BQ239_R13_ALIAS
 -- The observer is reached through a table, not a direct debug.info import.
@@ -254,7 +254,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 7))
-return f
+print(type(f))
 
 --== BQ239_R14_CALLEE_IDENTITY
 -- Retain f as a value, then compare it with the actual frame at both sites.
@@ -297,7 +297,7 @@ local function run(v, ...)
 	print(a == b, ownerA == ownerB, x, y)
 end
 run(4)
-return f
+print(type(f))
 
 --== BQ239_R16_YIELD
 -- A suspension separates the copies in time but both frame identities remain observable.
@@ -320,7 +320,7 @@ local co = coroutine.create(run)
 print(coroutine.resume(co, 5))
 print(coroutine.resume(co))
 print(coroutine.resume(co))
-return f
+print(type(f))
 
 --== BQ239_R17_SIBLINGS
 -- Refusing only one caller cannot protect a single trace that executes two sibling closures.
@@ -342,7 +342,7 @@ local function outer(v, ...)
 	print(left(v), right())
 end
 outer(2)
-return f
+print(type(f))
 
 --== BQ239_R18_CONCAT
 -- A constant suffix specializes the concatenation; __concat inspects the caller in both copies.
@@ -361,7 +361,7 @@ local function run(obj, v, ...)
 	return a, b
 end
 print(pcall(run, t, "a"))
-return f
+print(type(f))
 
 --== BQ239_R19_CALL
 -- Calling a parameter can enter __call. The arithmetic preceding it folds at only one site.
@@ -380,7 +380,7 @@ local function run(fn, v, ...)
 	return a, b
 end
 print(pcall(run, t, 9))
-return f
+print(type(f))
 
 --== BQ239_R20_INLINE_DEPTH
 -- The leaf is also reached through a chain longer than the O2 inlining depth budget.
@@ -406,7 +406,7 @@ local function run(v, ...)
 	return direct, h()
 end
 print(pcall(run, 5))
-return f, a, b, c, d, e, g, h
+print(type(f), type(a), type(b), type(c), type(d), type(e), type(g), type(h))
 
 --== BQ239_A01_FOLDED_IIFE
 -- The inlined function expression has no restorable binding. Keep both independent bool calls.
@@ -424,7 +424,7 @@ local value = (function(n)
 end)(3)
 print(value, pcall(run, 0))
 print(pcall(run, nil))
-return bool
+print(type(bool))
 
 --== BQ239_A02_ADJACENT
 -- A constant copy of weight abuts a generic one. The two flip sites live in another caller.
@@ -446,7 +446,7 @@ local function pair(v, ...)
 	return a, b
 end
 print(same(2), same(4), pair(false))
-return weight, flip
+print(type(weight), type(flip))
 
 --== BQ239_A03_SHARED_CALLER
 -- A folded arithmetic site between two unrelated boolean sites must not invalidate its caller.
@@ -466,7 +466,7 @@ local function run(v, ...)
 end
 print(pcall(run, nil))
 print(pcall(run, "yes"))
-return weight, bool
+print(type(weight), type(bool))
 
 --== BQ239_A04_UNROLLED
 -- The loop specializes the offset, not the two independent copies of the nil predicate.
@@ -490,7 +490,7 @@ local function check(x, y, ...)
 	return a, b
 end
 print(sum(2), check(false, nil))
-return offset, missing
+print(type(offset), type(missing))
 
 --== BQ239_A05_CONSTRUCTOR
 -- A specialized array element still invokes record. Neither retained flip depends on its log.
@@ -517,7 +517,7 @@ local function run(x, y, ...)
 end
 local t = pack()
 print(t[1], t[2], run(false, true))
-return item, flip
+print(type(item), type(flip))
 
 --== BQ239_A06_OBSERVED_GAP
 -- Leave the frame-sensitive gap inline. Neither bool copy can invoke the observer.
@@ -541,7 +541,7 @@ local function plain(x, ...)
 	return a, b
 end
 print(folded(), plain(false))
-return seen, bool
+print(type(seen), type(bool))
 
 --== BQ239_A07_CLOSURE
 -- A nested closure contains the specialized copy. Its enclosing scope also defines the safe unit.
@@ -566,7 +566,7 @@ local function plain(x, ...)
 end
 local get = make(5)
 print(get(), plain(nil))
-return gap, flip
+print(type(gap), type(flip))
 
 --== BQ239_A08_TWO_UNITS
 -- A folded function expression cannot own either of the two disjoint boolean units.
@@ -594,7 +594,7 @@ local n = (function(x)
 end)(4)
 print(n, pcall(left, nil))
 print(pcall(right, 1))
-return flip, bool
+print(type(flip), type(bool))
 
 --== BQ239_N01_FOLDED_CHILD
 -- outer's own proto contains a folded inner copy. Restoring only the direct call mixes frames.
@@ -614,7 +614,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 5))
-return inner, outer
+print(type(inner), type(outer))
 
 --== BQ239_N02_UNMATCHED_PARENT
 -- Specializing outer's scale leaves the generic child match inside an uncovered outer region.
@@ -636,7 +636,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 5))
-return inner, outer
+print(type(inner), type(outer))
 
 --== BQ239_N03_BOTH_DEPTHS
 -- A trace through the parent sees the folded child and the independent direct call.
@@ -659,7 +659,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 7))
-return child, parent
+print(type(child), type(parent))
 
 --== BQ239_N04_ONE_LINE_PARENT
 -- The parent has no unambiguous line of its own. The child inside it does, but cannot
@@ -680,7 +680,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 6))
-return child, parent
+print(type(child), type(parent))
 
 --== BQ239_N05_META_CHILD
 -- The metamethod runs inside a folded child in the parent's proto and in its inlined copy.
@@ -703,7 +703,7 @@ local function run(obj, v, ...)
 	return a, b
 end
 print(pcall(run, t, 8))
-return child, parent
+print(type(child), type(parent))
 
 --== BQ239_N06_SIBLING_COPIES
 -- The same parent expands in two callers. Only one specializes the child's argument.
@@ -727,7 +727,7 @@ local function right(...)
 end
 print(pcall(left, 3))
 print(pcall(right))
-return child, parent
+print(type(child), type(parent))
 
 --== BQ239_N07_UPVALUE_CHILD
 -- A GETUPVAL-only child leaves a gap in parent itself, without disqualifying parent's
@@ -751,7 +751,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 5))
-return child, parent
+print(type(child), type(parent))
 
 --== BQ239_E01_DIFFERENT_CALLEES
 -- Refuse observed(v) because observed(2) is a visible gap. Keep both bool sites
@@ -774,7 +774,7 @@ local function run(v, ...)
 	return a, b, first, last
 end
 print(pcall(run, 5))
-return observed, bool
+print(type(observed), type(bool))
 
 --== BQ239_E02_MAIN_AFTER_CALLS
 -- debug.info runs only after the calls return. Inside observed, error level 2 is
@@ -801,7 +801,7 @@ local ok, msg = pcall(generic, 8)
 local other, second = pcall(folded)
 print(ok, other, (msg == "stop") == (second == "stop"))
 print("after", debug.info(1, "a"))
-return observed, bool
+print(type(observed), type(bool))
 
 --== BQ239_E03_OBSERVABLE_CALLER
 -- bool returns before its caller reads the frame. Restore both nested bool calls,
@@ -825,7 +825,7 @@ local function caller(v, ...)
 	return a, b
 end
 print(pcall(caller, 5))
-return observed, bool
+print(type(observed), type(bool))
 
 --== BQ239_E04_MAIN_ONLY
 -- No dynamic observer at any site or gap. Main's later debug call must not
@@ -847,7 +847,7 @@ local function run(v, ...)
 end
 print(pcall(run, 5))
 print("after", debug.info(1, "a"))
-return weight, bool
+print(type(weight), type(bool))
 
 --== BQ239_C02_ERROR_VALUE
 -- The error import is outside f. Passing it through a vararg selector preserves
@@ -870,7 +870,7 @@ end
 local ok, msg = pcall(generic, 8)
 local other, second = pcall(folded)
 print(ok, other, (msg == "end") == (second == "end"))
-return f
+print(type(f))
 
 --== BQ239_C03_DYNAMIC_LIBRARY
 -- Neither the library name nor the frame API is imported. Resolve the field
@@ -889,7 +889,7 @@ local function run(v, ...)
 	return a, b
 end
 print(pcall(run, 7))
-return f
+print(type(f))
 
 --== BQ239_C04_LATE_INDEX
 -- Install the method after both the receiver and f exist. The read inside f
@@ -910,7 +910,7 @@ mt.__index = function(_, key, ...)
 	return key
 end
 print(pcall(run, t, 7))
-return f
+print(type(f))
 
 --== BQ239_X01_UPVALUE_ALIAS
 -- The only debug reference is a top-level alias; F reaches it through a vararg observer.
@@ -934,7 +934,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X02_TABLE_ALIAS
 -- debug.info is stored in a table slot and called through it.
@@ -954,7 +954,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X03_VARARG_ALIAS
 -- The info function enters a closure only through varargs and select.
@@ -977,7 +977,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X04_SELECT_MIDDLE
 -- select picks the function out of the middle of an argument list.
@@ -997,7 +997,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X05_G_STRING_KEY
 -- The library is fetched through _G with a concatenated key.
@@ -1017,7 +1017,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X06_RAWGET_REVERSED
 -- rawget on _G with a reversed string; no 'debug' token anywhere.
@@ -1037,7 +1037,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X08_LATE_INDEX
 -- __index is installed after F is defined; F's field read observes the frame.
@@ -1057,7 +1057,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X09_LATE_CALL
 -- A late __call sees the frame of the apparent parameter call.
@@ -1078,7 +1078,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X10_LATE_EQ
 -- A shared __eq installed on both operands can observe F during comparison.
@@ -1101,7 +1101,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X11_LATE_LEN
 -- The length read enters __len installed after F was defined.
@@ -1121,7 +1121,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X12_LATE_CONCAT
 -- The concatenation enters __concat installed after F was defined.
@@ -1141,7 +1141,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X13_LATE_ITER
 -- Luau generalized iteration: __iter observes F through a vararg helper.
@@ -1167,7 +1167,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X14_LATE_TOSTRING
 -- A builtin tostring can reach a late observer through __tostring.
@@ -1188,7 +1188,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X15_COWRAP_MAIN_THREAD
 -- Count suspended frames, not names, so renaming locals cannot affect the trace.
@@ -1214,7 +1214,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X16_XPCALL_HANDLER
 -- The xpcall handler counts frames before the error unwinds them.
@@ -1241,7 +1241,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X17_ERROR_COMPUTED_LEVEL
 -- The level is not a constant, so a syntactic 0/1 check cannot clear it.
@@ -1260,7 +1260,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X18_ERROR_MULTRET_LEVEL
 -- The observer sees the extra frame through raise. The level arrives through
@@ -1285,7 +1285,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X19_ERROR_VARARG_FORWARD
 -- error(...) in a vararg helper; F passes level 3, counting the helper too.
@@ -1306,7 +1306,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X20_ERROR_LOCAL_ALIAS
 -- The callee is a local alias of error rather than a direct global read.
@@ -1325,7 +1325,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X21_ERROR_TABLE_SLOT
 -- The level-2 error is reached via a table field.
@@ -1344,7 +1344,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X22_PCALL_ERROR_VALUE
 -- error is only a pcall argument; level 3 counts pcall, F and run.
@@ -1360,7 +1360,7 @@ local function run(v, ...)
 	return a == b
 end
 print(pcall(run, 7))
-return F
+print(type(F))
 
 --== BQ239_X23_UNPACK_ERROR
 -- Both the callable and the argument list come from a table.
@@ -1382,7 +1382,7 @@ end
 local ok, msg = pcall(generic, 7)
 local other, second = pcall(folded)
 print(ok, other, (msg == "boom") == (second == "boom"))
-return F
+print(type(F))
 
 --== BQ239_X24_DEBUG_AS_ARGUMENT
 -- debug appears only as an argument value (never as debug.<field>).
@@ -1402,7 +1402,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X26_G_INDEX_ABSENT_LIBRARY
 -- _G gets __index late; F only reads an absent Roblox-style global ('task').
@@ -1422,7 +1422,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X27_LIBRARY_MEMBER_REPLACED
 -- An allow-listed root ('string') with a member replaced by an observer.
@@ -1442,7 +1442,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X28_GSUB_CALLBACK
 -- A library call can run a callback inside F's dynamic extent.
@@ -1462,7 +1462,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X29_SORT_COMPARATOR
 -- The sort comparator observes its Lua caller through the C frame.
@@ -1483,7 +1483,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X30_GLOBAL_OBSERVER
 -- A user global function holds the only observation.
@@ -1502,7 +1502,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X33_RUNTIME_ERROR_MESSAGE
 -- Control: a runtime error inside F keeps F's line, so it is not a frame channel.
@@ -1515,7 +1515,7 @@ local function run(v, ...)
 end
 local ok, m = pcall(run, {})
 print(ok, (type(m) == "string" and (m:find("^t:%d+:") and "pos" or "nopos") or tostring(m)))
-return F
+print(type(F))
 
 --== BQ239_X34_ERROR_LEVEL_ONE
 -- Control: level 1 reports F's own line, which an inlined copy keeps.
@@ -1530,7 +1530,7 @@ local function run(v, ...)
 end
 local ok, m = pcall(run, 1)
 print(ok, (type(m) == "string" and (m:find("^t:%d+:") and "pos" or "nopos") or tostring(m)))
-return F
+print(type(F))
 
 --== BQ239_X35_LIBRARY_ALIAS_MUTATION
 -- The library member is replaced through a local alias; no 'string.' write appears.
@@ -1551,7 +1551,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X36_STRING_METATABLE_METHOD
 -- The shared string metatable's __index is replaced; F's method call reaches the observer.
@@ -1571,7 +1571,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X37_LOADSTRING_OBSERVER
 -- The observer is compiled at run time from a built string.
@@ -1588,7 +1588,7 @@ local function run(v, other, ...)
 	return a, b
 end
 print(pcall(run, 7, 3))
-return F
+print(type(F))
 
 --== BQ239_X38_RECURSIVE_SCC_NO_NAME
 -- Control for X31 without overflow: same recursion, bounded, no channel; must restore.
@@ -1607,7 +1607,7 @@ down = function(n, ...)
 	return 1 + F(n)
 end
 print(down(0), count)
-return F
+print(type(F))
 
 --== BQ239_X39_SAFE_SIBLING_ALIAS
 -- Per-site: F reaches the aliased observer and must be refused; G is pure and must be restored.
@@ -1632,7 +1632,7 @@ local function run(v, other, ...)
 	return G(b), c
 end
 print(pcall(run, 7, 3))
-return F, G
+print(type(F), type(G))
 
 --== BQ239_X40_SAFE_SIBLING_LATE_META
 -- Per-site: the late __index observer is reached only by F's field read; G never indexes obj.
@@ -1657,4 +1657,4 @@ local function run(v, other, ...)
 	return G(b), c
 end
 print(pcall(run, 7, 3))
-return F, G
+print(type(F), type(G))
