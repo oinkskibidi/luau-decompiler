@@ -17,15 +17,25 @@ known failures in the stable build that v17 fixed.
 
 | Generator | Seeds | Main run | v16j run | SHA-256 prefixes (main/v16j) | Main keys | v16j keys | v17-only keys | Issues |
 |---|---|---|---|---|---:|---:|---:|---|
-| `fuzz_r1` | 700000–703703 | 51704412057 | 51704426626 | `2ef3ab732617/9f81ae725d84` | 0 | 3 | 0 | — |
-| `fuzz_r2` | 700000–703703 | 51701840588 | 51703151770 | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
-| `fuzz_r3b` | 700000–703703 | 51696540875 | 51699931591 | `2ef3ab732617/9f81ae725d84` | 4 | 10 | 4 | [#257](https://github.com/oinkskibidi/luau-decompiler/issues/257) |
-| `fuzz_r3a2` | 700000–703703 | 51696555979 | 51697940172 | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
-| `fuzz_r4` | 700000–703703 | 51696541425 | 51696556914 | `2ef3ab732617/9f81ae725d84` | 0 | 3,591 | 0 | — |
-| `fuzz_r5` | 2100000–2103703 | 51697181062 | 51697196553 | `2ef3ab732617/9f81ae725d84` | 131 | 5,870 | 5 | [#254](https://github.com/oinkskibidi/luau-decompiler/issues/254) |
-| `fuzz_r6` | 700000–703703 | 51698105613 | 51698118991 | `2ef3ab732617/9f81ae725d84` | 0 | 5,067 | 0 | — |
-| `fuzz_r7` | 700000–703703 | 51699131079 | 51699146541 | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
-| `fuzz_r8` | 700000–703703 | 51699778585 | 51699794355 | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r1` | 700000–703703 | `51704412057` | `51704426626` | `2ef3ab732617/9f81ae725d84` | 0 | 3 | 0 | — |
+| `fuzz_r2` | 700000–703703 | `51701840588` | `51703151770` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r3b` | 700000–703703 | `51696540875` | `51699931591` | `2ef3ab732617/9f81ae725d84` | 4 | 10 | 4 | [#257](https://github.com/oinkskibidi/luau-decompiler/issues/257) |
+| `fuzz_r3a2` | 700000–703703 | `51696555979` | `51697940172` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r4` | 700000–703703 | `51696541425` | `51696556914` | `2ef3ab732617/9f81ae725d84` | 0 | 3,591 | 0 | — |
+| `fuzz_r5` | 2100000–2103703 | `51697181062` | `51697196553` | `2ef3ab732617/9f81ae725d84` | 131 | 5,870 | 5 | [#254](https://github.com/oinkskibidi/luau-decompiler/issues/254) |
+| `fuzz_r6` | 700000–703703 | `51698105613` | `51698118991` | `2ef3ab732617/9f81ae725d84` | 0 | 5,067 | 0 | — |
+| `fuzz_r7` | 700000–703703 | `51699131079` | `51699146541` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+| `fuzz_r8` | 700000–703703 | `51699778585` | `51699794355` | `2ef3ab732617/9f81ae725d84` | 0 | 0 | 0 | — |
+
+## Same-level regression sweep on `1079230`
+
+| Generator | Seeds | Build SHA-256 prefix | Run ID | Checks passed | New keys |
+|---|---|---|---|---:|---:|
+| `fuzz_r3a2` | 132104–135807 | `2ef3ab732617` | `51695165939` | 100,008 | 0 |
+| `fuzz_r1` | 118000–121703 | `2ef3ab732617` | `51696727394` | 100,008 | 0 |
+
+All 200,016 checks passed, including 1,044 normal-mode state-machine
+fallbacks in `fuzz_r3a2` (696 `large-short-circuit`, 348 `long-mixture`).
 
 ## Same-level regression sweep on `05f600b`
 
@@ -42,9 +52,13 @@ and 136515).
 | `fuzz_r2` | 132904–136607 | `82fadeb6acb7` | `51684908507` | 99,873 | 0 |
 | `fuzz_r4` | 159704–163407 | `82fadeb6acb7` | `51686828468` | 100,008 | 0 |
 
-Seed `111891` differed in normal and roblox modes at O2g0 and O2g1.
-The 90-line reduction reproduced the mismatch in normal mode at O2g0
-(run 51687524234).
+Seed `111891` exposed a v17 regression relative to stable `v16j` under
+default settings ([#250](https://github.com/oinkskibidi/luau-decompiler/issues/250)).
+It failed in normal and roblox modes at O2g0 and O2g1. In the 90-line
+reduction (run 51687524234), `joinMultiAssign` put `rec23` in a multiple
+declaration where its self-call resolved to an earlier numeric binding.
+The [underlying bug predates v17](https://github.com/oinkskibidi/luau-decompiler/issues/250#issuecomment-8052811662):
+`v16j` and `v16k_wip` also fail the reduction with de-inlining disabled.
 
 ## Regression sweep
 
