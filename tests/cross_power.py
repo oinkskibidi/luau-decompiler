@@ -80,10 +80,11 @@ def compare(build):
                     if mode == "normal":
                         _, again, _, attempts = counted(data)
                         assert again == text and attempts == 1, (name, source, attempts)
+                # A negative keeps at least one restorable call, so the coverage check runs and refuses: an exemption
+                # or gate that wrongly lets the chunk through takes one attempt.
                 if name.startswith("BQ192_NEG_") and source[0] == 2 and source[1] > 0 and mode == "normal":
                     attempts = counted(data)[3]
-                    print("BQ192 attempts", name, source, attempts, flush=True)
-                    assert attempts in (1, 2), (name, source, attempts)
+                    assert attempts == 2, (name, source, attempts)
                 if name == "DG_BUFFERED_OTHER_RECEIVER" and source[0] == 2 and mode != "forced":
                     assert " = {}" in text, (name, mode, source, text)
                 # Either trace alone would also allow pinning the empty local to O0.

@@ -1368,17 +1368,71 @@ local function bqCreationPc(p, F)
 	return at[F.id] or false
 end
 
+-- #192 H: op families a copy can emit for one source operation (a constant operand or index changes the form).
+local BQ_FAMILY = {}
+for fam, names in { get = { "GETTABLE", "GETTABLEKS", "GETTABLEN" }, set = { "SETTABLE", "SETTABLEKS", "SETTABLEN" },
+	add = { "ADD", "ADDK" }, sub = { "SUB", "SUBK", "SUBRK" }, mul = { "MUL", "MULK" }, div = { "DIV", "DIVK", "DIVRK" },
+	mod = { "MOD", "MODK" }, pow = { "POW", "POWK" }, idiv = { "IDIV", "IDIVK" }, global = { "GETGLOBAL", "GETIMPORT" },
+	cmp = { "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ", "JUMPIFNOTLE", "JUMPIFNOTLT", "JUMPXEQKNIL", "JUMPXEQKB",
+		"JUMPXEQKN", "JUMPXEQKS" }, logic = { "AND", "ANDK", "OR", "ORK", "JUMPIF", "JUMPIFNOT" },
+	fast = { "FASTCALL", "FASTCALL1", "FASTCALL2", "FASTCALL2K", "FASTCALL3" }, table = { "NEWTABLE", "DUPTABLE", "SETLIST" },
+	closure = { "NEWCLOSURE", "DUPCLOSURE" } } do
+	for _, n in names do
+		BQ_FAMILY[OP[n]] = fam
+	end
+end
+local BQ_STORE = { [OP.SETTABLEKS] = true, [OP.SETTABLE] = true, [OP.SETTABLEN] = true, [OP.SETGLOBAL] = true,
+	[OP.SETUPVAL] = true }
+
+-- Is pc part of the statement that creates F at c (boundary-line instructions up to the store / CALL / SETLIST that
+-- consumes the closure)?
+local function bqDefines(p, pc, F, c, lastLine)
+	if not c or pc <= c then
+		return false
+	end
+	local reg = p.origCode[c].a
+	for q = c + 1, p.sizecode - 1 do
+		local j = p.origCode[q]
+		if j and j.op ~= OP.CAPTURE then
+			if p.lines[q] ~= F.linedefined and p.lines[q] ~= lastLine then
+				return false
+			end
+			if (BQ_STORE[j.op] and j.a == reg) or (j.op == OP.CALL and j.a < reg and (j.b == 0 or reg <= j.a + j.b - 1))
+				or (j.op == OP.SETLIST and j.b <= reg and (j.c == 0 or reg < j.b + j.c - 1)) then
+				return pc <= q
+			end
+		end
+	end
+	return false
+end
+
+-- Does F's own code hold an op of i's family (a copy can emit it on any of F's lines)?
+local function bqOwnFamily(F, i)
+	local want = BQ_FAMILY[i.op] or i.op
+	for _, j in F.origCode do
+		if (BQ_FAMILY[j.op] or j.op) == want then
+			return true
+		end
+	end
+	return false
+end
+
 local bqBoundaryExempt, bqHoldsInline -- mutually recursive: a child's exempt boundary pcs are not inline code
 
 -- H: instruction i (pc, line) of p cannot be inlined code of owner F when p creates F later (a copy follows its
 -- function's definition), or when i shares F's header or last line and no inlined copy of F can emit i there
--- (bqBoundaryClass).
+-- (bqBoundaryClass). A copy can also put any op of F's own families on a boundary line: constant arguments
+-- materialize at the parameter reference, constant-index ops take the index expression's line, and a caller-local
+-- upvalue needs no GETUPVAL. So a non-glue op of such a family is exempt only inside F's creation statement.
 function bqBoundaryExempt(chunk, p, pc, i, line, F, sourceEnd)
 	local created = bqCreationPc(p, F)
 	if created and pc < created then
 		return true
 	end
 	if (line ~= F.linedefined and line ~= sourceEnd(F)) or bqHoldsInline(chunk, F, sourceEnd) then
+		return false
+	end
+	if not BQ_GLUE[i.op] and not bqDefines(p, pc, F, created, sourceEnd(F)) and bqOwnFamily(F, i) then
 		return false
 	end
 	local class = bqBoundaryClass(F, line)
