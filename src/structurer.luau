@@ -316,42 +316,43 @@ do --[[v16k integ (kH): open H6]] local function isJumpOnly(b)
 	return b and #b.stmts == 0 and #b.insns == 1 and b.term and (b.term.op == OP.JUMP or b.term.op == OP.JUMPX)
 end
 
+-- Structurer:chain's exits: the targets of the edges of `nodes` that leave the chain (inChain), resolved through jump
+-- blocks unless they enter the chain (ex = set, list = in edge order), and whether a new resolution moved an edge
+-- resolveTrivial(s0) does not depend on the chain, only the inChain test does: cache the resolved targets
+-- v16k fix_gij: resolved without marking; only the exits of the chain returned with two exits are marked (chain)
+-- v17 perf (#208): a function of its own, not two closures per chain (same calls, same order)
+local function chainExits(self, nodes, inChain, resolved)
+	local ex, list = {}, {}
+	local moved = false
+	for _, n in nodes do
+		local t = n.term
+		for k = 1, 2 do
+			local s0 = k == 1 and (t.pc + t.size) or jumpTarget(t)
+			local s = s0
+			if not inChain[s] then
+				s = resolved[s0]
+				if s == nil then
+					s = self:resolveTrivial(s0, nil, true)
+					resolved[s0] = s
+					moved = moved or s ~= s0
+				end
+			end
+			if not inChain[s] and not ex[s] then
+				ex[s] = true
+				table.insert(list, s)
+			end
+		end
+	end
+	return ex, list, moved
+end
+
 -- condition chain starting at block b (short-circuit condition with exactly two exits)
 -- v16k fix_gij: limit = end of the region being structured: blocks from there on belong to the enclosing construct
 function Structurer:chain(b, limit)
 	local nodes = { b }
 	local inChain = { [b.start] = true }
-	-- resolveTrivial(s0) does not depend on the chain, only the inChain test does: cache the resolved targets
-	-- v16k fix_gij: resolved without marking; only the exits of the chain returned with two exits are marked (below)
-	local resolved = {}
+	local resolved = {} -- chainExits' cache
 	local moved = false -- some edge resolved past its start (through a jump block)
-	local function res(s0)
-		local r = resolved[s0]
-		if r == nil then
-			r = self:resolveTrivial(s0, nil, true)
-			resolved[s0] = r
-			moved = moved or r ~= s0
-		end
-		return r
-	end
-	local function exitsOf()
-		local ex, list = {}, {}
-		for _, n in nodes do
-			local t = n.term
-			for k = 1, 2 do
-				local s0 = k == 1 and (t.pc + t.size) or jumpTarget(t)
-				local s = s0
-				if not inChain[s] then
-					s = res(s0)
-				end
-				if not inChain[s] and not ex[s] then
-					ex[s] = true
-					table.insert(list, s)
-				end
-			end
-		end
-		return ex, list
-	end
 	local best = 1
 	while true do
 		local last = nodes[#nodes]
@@ -372,7 +373,8 @@ function Structurer:chain(b, limit)
 		if limit and cand.start >= limit then
 			break
 		end
-		local ex = exitsOf()
+		local ex, _, mv = chainExits(self, nodes, inChain, resolved)
+		moved = moved or mv
 		if not ex[cand.start] then
 			break
 		end
@@ -387,7 +389,8 @@ function Structurer:chain(b, limit)
 		end
 		table.insert(nodes, cand)
 		inChain[cand.start] = true
-		local _, list = exitsOf()
+		local _, list, mv2 = chainExits(self, nodes, inChain, resolved)
+		moved = moved or mv2
 		if #list == 2 then
 			best = #nodes
 		end
@@ -396,7 +399,8 @@ function Structurer:chain(b, limit)
 		inChain[nodes[#nodes].start] = nil
 		table.remove(nodes)
 	end
-	local _, list = exitsOf()
+	local _, list, mv = chainExits(self, nodes, inChain, resolved)
+	moved = moved or mv
 	-- v16k fix_gij: mark the jump blocks this chain's exits route through only when it is used as a two-exit chain.
 	-- Marks of nodes tried and dropped again, or of a chain whose exits all resolve to one place (the caller reverts it
 	-- to its raw edges, whose targets are then printed as branches), hid those blocks' break / continue from
@@ -406,7 +410,7 @@ function Structurer:chain(b, limit)
 			local t = n.term
 			for k = 1, 2 do
 				local s0 = k == 1 and (t.pc + t.size) or jumpTarget(t)
-				-- exitsOf resolved every such edge with the final inChain: one that stays at s0 passes no jump block
+				-- chainExits resolved every such edge with the final inChain: one that stays at s0 passes no jump block
 				if not inChain[s0] and resolved[s0] ~= s0 then
 					self:resolveTrivial(s0, nil)
 				end
@@ -419,6 +423,25 @@ end
 
 -- truthiness condition under which the chain reaches `target`
 function Structurer:chainCond(ch, target)
+	-- v17 perf (#208): a chain of one test (an if arm's) is the tree `sub` below builds for it, IfE(cond, <jump edge>,
+	-- <fall-through edge>) with both edges resolved as there, in the same order, without its tables and closure. An
+	-- edge that leads back to the test itself is left to the general code
+	local nodes = ch.nodes
+	if #nodes == 1 then
+		local n = nodes[1]
+		local t = n.term
+		local a = jumpTarget(t)
+		if a ~= n.start then
+			a = self:resolveTrivial(a, ch.keepFt, ch.raw)
+			local f = t.pc + t.size
+			if a ~= n.start and f ~= n.start then
+				f = self:resolveTrivial(f, ch.keepFt, ch.raw)
+				if f ~= n.start then
+					return simplify(IfE(n.cond, K(a == target, "boolean"), K(f == target, "boolean")), true)
+				end
+			end
+		end
+	end
 	local byStart = {}
 	for _, n in ch.nodes do
 		byStart[n.start] = n
@@ -629,13 +652,29 @@ local function hoistDefs(p)
 	return hd
 end
 
+-- v17 perf (#208): up to this many definitions in [s, m), hoistInfo tests their leaves directly
+local HOIST_SCAN = 32
+
+-- hoistInfo: the definition at position j escapes [s, m); register w, written by instruction i
+-- v16k fix_gij: a write in an unreachable block never runs, so it defines nothing that is read outside [s, m):
+-- not a register to declare before the construct. Structurer:loop's continuation (v13e) can lie past dead
+-- blocks of the ENCLOSING loop, e.g. its FORNLOOP, whose write of the loop variable (read by the body, before
+-- s) was hoisted as a fresh nil local hiding the captured loop variable (R4A_NEW12 = bug BL)
+local function hoistLeaf(self, hoist, seen, i, w)
+	local ib = self.p.blockOf[i.pc]
+	if not i.dead and not seen[w] and not (ib and not self.reachable[ib]) then
+		seen[w] = true
+		table.insert(hoist, { r = w, pc = i.pc })
+	end
+end
+
 -- registers written in [s, m) whose value is read outside it (with the first such definition's pc), by register
 -- v16j perf: same result as scanning every instruction of [s, m) and every use of its writes: a definition in
 -- [s, m) escapes iff its uses' min pc < s or max pc >= m; the segment tree visits only subtrees holding an escaping
 -- definition, left to right (= p.insns order, then write order), so the first one seen per register is the one the
 -- scan finds first. Dead instructions are skipped as before.
 function Structurer:hoistInfo(s, m)
-	local hoist, seen = {}, {}
+	local hoist = {}
 	local insns = self.p.insns
 	local hd = hoistDefs(self.p)
 	local DPC = hd.DPC
@@ -663,34 +702,40 @@ function Structurer:hoistInfo(s, m)
 	local jhi = lo
 	if jlo < jhi then
 		local size, TMN, TMX, DI, DW = hd.size, hd.TMN, hd.TMX, hd.DI, hd.DW
-		local function visit(x, nl, nr)
-			-- node x covers positions nl .. nr
-			if nr < jlo or nl >= jhi or not (TMN[x] < s or TMX[x] >= m) then
-				return
-			end
-			if x >= size then
-				local i = insns[DI[nl]]
-				local w = DW[nl]
-				-- v16k fix_gij: a write in an unreachable block never runs, so it defines nothing that is read outside [s, m):
-				-- not a register to declare before the construct. Structurer:loop's continuation (v13e) can lie past dead
-				-- blocks of the ENCLOSING loop, e.g. its FORNLOOP, whose write of the loop variable (read by the body, before
-				-- s) was hoisted as a fresh nil local hiding the captured loop variable (R4A_NEW12 = bug BL)
-				local ib = self.p.blockOf[i.pc]
-				if not i.dead and not seen[w] and not (ib and not self.reachable[ib]) then
-					seen[w] = true
-					table.insert(hoist, { r = w, pc = i.pc })
+		if jhi - jlo <= HOIST_SCAN then
+			-- v17 perf (#208): few definitions: test their leaves left to right -- the escaping leaves the walk below
+			-- reaches, in the same order -- without the walk; seen only once needed
+			local seen = nil
+			for j = jlo, jhi - 1 do
+				local x = size + j - 1
+				if TMN[x] < s or TMX[x] >= m then
+					seen = seen or {}
+					hoistLeaf(self, hoist, seen, insns[DI[j]], DW[j])
 				end
-				return
 			end
-			local mid = (nl + nr) // 2
-			visit(2 * x, nl, mid)
-			visit(2 * x + 1, mid + 1, nr)
+		else
+			local seen = {}
+			local function visit(x, nl, nr)
+				-- node x covers positions nl .. nr
+				if nr < jlo or nl >= jhi or not (TMN[x] < s or TMX[x] >= m) then
+					return
+				end
+				if x >= size then
+					hoistLeaf(self, hoist, seen, insns[DI[nl]], DW[nl])
+					return
+				end
+				local mid = (nl + nr) // 2
+				visit(2 * x, nl, mid)
+				visit(2 * x + 1, mid + 1, nr)
+			end
+			visit(1, 1, size)
 		end
-		visit(1, 1, size)
 	end
-	table.sort(hoist, function(a, b)
-		return a.r < b.r
-	end)
+	if #hoist > 1 then -- v17 perf (#208): a list of 0 or 1 is already sorted
+		table.sort(hoist, function(a, b)
+			return a.r < b.r
+		end)
+	end
 	return hoist
 end
 
@@ -1029,7 +1074,9 @@ function Structurer:range(s, e, ctx)
 			pc = b.endPc
 			continue
 		end
-		if self:routedSkip(b) then -- v16k fix_gij: the routed-through test moved to Structurer:routedSkip (JUMP case uses it too)
+		-- v17 perf (#208): routedSkip(b) is false unless b's start is routed through or copied (its first test)
+		local rt, cf = self.routedThrough, self.copiedFrom
+		if ((rt and rt[b.start]) or (cf and cf[b.start])) and self:routedSkip(b) then -- v16k fix_gij: the routed-through test moved to Structurer:routedSkip (JUMP case uses it too)
 			pc = b.endPc
 			continue
 		end
