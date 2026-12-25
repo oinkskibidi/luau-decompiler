@@ -14,6 +14,8 @@ BQ192_CALLS = {
     "BQ192_IIFE": ("bump(", 2), "BQ192_CLOSING_LINE_CONSUMER": ("shift(", 2),
     "BQ192_PLAIN_PREDICATE_TAIL": ("weight(", 2), "BQ192_COMPARISON_TAIL": ("weight(", 2),
     "BQ192_REVERSED_COMPARISON": ("weight(", 2),
+    # #192 E4: a real gap in a chunk without frame channels no longer discards the restorations.
+    "BQ192_E4_FREE_GAP": ("bump(", 2), "BQ192_E4_ERROR_LEVEL_ONE": ("bump(", 2),
 }
 
 
