@@ -316,6 +316,35 @@ local function norm(s)
 end
 print(norm("AbC"), norm(12))
 
+--== S060_RD13_negative_factor_parens
+--@ absent: (-10)
+--@ absent: (-2)
+--@ absent: (-3)
+--@ absent: (-4)
+-- Issue #60 (RD13): folded negative factors (`x * -10`, `x // -2`, `x / -3`,
+-- `x % -4`) were parenthesized as `x * (-10)` at O1/O2 because
+-- Printer:expr wrapped every negative number literal at ctxPrec >= 7.
+local function countVowels(s)
+	local _, n = string.gsub(s, "[aeiou]", "")
+	return n
+end
+local function neg(x)
+	return x * -10, x // -2, x / -3, x % -4
+end
+print(countVowels("banana"), neg(3))
+
+--== S060_RD13_power_guards
+--@ configs: O1g0 O1g1 O1g2 O2g0 O2g1 O2g2
+--@ present: (-2) ^
+--@ present: (-1/0)
+--@ present: (0/0)
+-- Issue #60 guard: `(-2) ^ x` must stay parenthesized on the left of `^`,
+-- and `-1/0` / `0/0` / `-(0/0)` must keep parens in multiplicative contexts.
+local function f(x)
+	return (-2) ^ x, x * (1 / 0), x * (-1 / 0), x / (0 / 0), x * (-(0 / 0)), -(-5)
+end
+print(f(3))
+
 --== S011_SN008_param_reassigned_from_call_g0_O2_inline_body
 
 -- v16k integ: k-line spelling of BQ4's row (fix_wx RD15 drops one-result parentheses)

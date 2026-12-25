@@ -507,6 +507,23 @@ function Printer.tableVisibleLength(flat, hasRuntimeCalls)
 	return visibleLength
 end
 
+-- Format a number literal, parenthesizing only when operator precedence requires it.
+-- `-10` parses as unary minus (precedence 7), tighter than `*`, `/`, `//`, `%` (6).
+-- `0/0`, `1/0`, `-1/0`, and `-(0/0)` need parens at ctxPrec >= 7.
+-- Plain negative literals only need parens at ctxPrec >= 8 (operands of `^`),
+-- while unary `-` wraps leading `-` directly in the `un` branch (RD13).
+function Printer.formatNumberOperand(s, ctxPrec)
+	local isDiv = s == "0/0" or s == "1/0" or s == "-1/0" or s == "-(0/0)"
+	if isDiv then
+		if ctxPrec >= 7 then
+			return "(" .. s .. ")"
+		end
+	elseif string.sub(s, 1, 1) == "-" and ctxPrec >= 8 then
+		return "(" .. s .. ")"
+	end
+	return s
+end
+
 function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
@@ -523,12 +540,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 				fctx:noteRef("math") -- v16k fix_scopes D1: printed as math.huge
 			end
 			-- v16k fix-r4a: 0/0, 1/0 and -1/0 are `/` expressions: parenthesized exactly where `a / b` would be
-			-- (ctxPrec > PREC["/"]: unary operand, right operand of * / // %, operands of ^), the same contexts as a
-			-- negative number (regress R4A_B1-B4); v16k fix_f (AV): `-(0/0)` is parenthesized like a negative number
-			if (string.sub(s, 1, 1) == "-" or s == "0/0" or s == "1/0") and ctxPrec >= 7 then
-				return "(" .. s .. ")"
-			end
-			return s
+			-- (ctxPrec > PREC["/"]: unary operand, right operand of * / // %, operands of ^); plain negative
+			-- number literals (unary `-`, prec 7) only need parens at ctxPrec >= 8 (left operand of `^`, RD13).
+			return Printer.formatNumberOperand(s, ctxPrec)
 		elseif kind == "string" then
 			return fmtString(e.v)
 		elseif kind == "vector" then
