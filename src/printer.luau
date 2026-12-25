@@ -486,6 +486,27 @@ local function recordChain(self, e, fctx)
 	return table.concat(parts)
 end
 
+-- Subtract invisible deferred markers when checking a table constructor's single-line width (DI #36).
+function Printer.tableVisibleLength(flat, hasRuntimeCalls)
+	local visibleLength = #flat
+	if string.find(flat, "\6", 1, true) or string.find(flat, "\8", 1, true) then
+		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
+			visibleLength -= #marker - 1
+		end
+	end
+	if hasRuntimeCalls and string.find(flat, "\14", 1, true) then
+		for marker in string.gmatch(flat, "\14%d+\15") do
+			visibleLength -= #marker - 1
+		end
+	end
+	if string.find(flat, "\3", 1, true) or string.find(flat, "\5", 1, true) then
+		for marker in string.gmatch(flat, "[\3\5]%d+\4") do
+			visibleLength -= #marker
+		end
+	end
+	return visibleLength
+end
+
 function Printer:expr(e, fctx, ctxPrec, foldChain)
 	ctxPrec = ctxPrec or 0
 	local t = e.t
@@ -1100,16 +1121,9 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			reserveKey()
 		end
 		local flat = "{" .. table.concat(out, ", ") .. "}"
-		-- v16k fix_wx: deferred arity markers occupy at most one visible parenthesis each (R7).
-		local visibleLength = #flat
-		for marker in string.gmatch(flat, "[\6\8]%d+\7") do
-			visibleLength -= #marker - 1
-		end
-		if self.runtimeCalls then
-			for marker in string.gmatch(flat, "\14%d+\15") do
-				visibleLength -= #marker - 1
-			end
-		end
+		-- v16k fix_wx: deferred arity markers occupy at most one visible parenthesis each (R7);
+		-- cast markers (`\3id\4` / `\5id\4`, DI #36) are stripped before emitting.
+		local visibleLength = Printer.tableVisibleLength(flat, self.runtimeCalls)
 		if visibleLength <= 100 and not string.find(flat, "\n") then
 			return flat
 		end
