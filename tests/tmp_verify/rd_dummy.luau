@@ -1,0 +1,2 @@
+--== dummy
+print(1)
