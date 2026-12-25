@@ -29,8 +29,9 @@ show("s1", make(false))
 show("s2", make(true))
 
 --== BT_R5_SPLIT_TAIL_HASH_REHASH
--- Hand-written for #8 (r5 residuals): NEWTABLE B=1 aux=4 whose positional tail is cut by a branch-valued item,
--- followed by three string-key stores that overflow the one-slot hash part (rehash) before the table is shown.
+-- Hand-written for #8 (r5 residuals): computed string and integer keys before a positional tail cut by a
+-- branch-valued item. Inserting them can rehash the table (an integer key outside the array part recomputes the array
+-- size and can shrink it), so the replayed tail must grow the array part like SETLIST.
 local count = 0
 local function tick(v)
     count += 1
@@ -48,8 +49,11 @@ local function show(tag, t)
     end
     print(tag, #t, n, tostring((next(t))), table.concat(keys, ","), count)
 end
+local function key(k)
+    return k
+end
 local function make(flag)
-    local t = {k = tick(0), tick(nil), if flag then 2 else {id = 2}, nil, tick(4)}
+    local t = {[key("p")] = tick(0), [key("q")] = 1, [key(9)] = 2, tick(nil), if flag then 2 else {id = 2}, nil, tick(4)}
     t.x = 1
     t.y = count
     t.z = flag
