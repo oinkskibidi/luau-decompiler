@@ -342,3 +342,200 @@ end)(3)
 
 print(value, pcall(useBump, 1))
 return useBump
+
+--== BQ192_E4_FREE_GAP
+-- #192 E4: a real gap (the folded function expression) in a chunk that cannot observe frames: bump's calls are
+-- restored in one pass.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, pcall(useBump, 1))
+
+--== BQ192_E4_ERROR_LEVEL_ONE
+-- #192 E4: error with a constant level 1 names only its own line, which an inlined copy keeps: no channel.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+local ok, e = pcall(function() error("stop", 1) end)
+print(value, ok, pcall(useBump, 1))
+
+--== BQ192_NEG_E4_DEBUG
+-- #192 E4 channel: any use of debug keeps the coverage refusal.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, debug.info(1, "l") ~= nil, pcall(useBump, 1))
+
+--== BQ192_NEG_E4_ERROR_LEVEL_TWO
+-- #192 E4 channel: error level 2 names the caller frame (position present or absent with inlining).
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+local ok = pcall(function() error("stop", 2) end)
+print(value, ok, pcall(useBump, 1))
+
+--== BQ192_NEG_E4_ERROR_VALUE
+-- #192 E4 channel: error passed as a value can be called with any level.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+local raise = error
+print(value, pcall(raise, "stop", 2), pcall(useBump, 1))
+
+--== BQ192_NEG_E4_MAIN_RETURN
+-- #192 E4 channel: a returned closure can be called by foreign code.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, pcall(useBump, 1))
+return useBump
+
+--== BQ192_NEG_E4_SETGLOBAL
+-- #192 E4 channel: a global write hands a closure to the environment.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+USE = useBump
+print(value, pcall(USE, 1))
+
+--== BQ192_NEG_E4_UNKNOWN_GLOBAL
+-- #192 E4 channel: an unknown global may be foreign code.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, pcall(useBump, 1), rawequal(unknownGlobal, nil))
+
+--== BQ192_NEG_E4_LIBRARY_VALUE
+-- #192 E4 channel: a library table read as a value can be aliased or extended.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+local lib = string
+print(value, lib.rep("a", 2), pcall(useBump, 1))
+
+--== BQ192_NEG_E4_COROUTINE
+-- #192 E4 channel (conservative): coroutine.
+local function bump(v)
+	local w = v + 4
+	return w * 2
+end
+
+local function useBump(a)
+	local x = bump(a)
+	local y = bump(x)
+	return x, y
+end
+
+local value = (function(n)
+	return n * 5
+end)(3)
+
+print(value, coroutine.isyieldable(), pcall(useBump, 1))
