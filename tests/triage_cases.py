@@ -78,11 +78,90 @@ def inline_probe(build, cases):
                 print(text)
 
 
+def retry_reasons(build, k, n):
+    """Scratch measurement: record actual discard sites, not differences in skip state."""
+    import fuzz_r1
+    import fuzz_r3b
+    import fuzz_r5
+
+    cases = [(module.__name__, seed, module.gen(seed))
+             for module, seeds in ((fuzz_r1, [1, 75, 88, 108, 135, 187, 221, 299]),
+                                   (fuzz_r3b, [31, 39, 68, 72, 73, 76, 82, 84, 94, 100, 147, 173]),
+                                   (fuzz_r5, [16, 1000064, 1000096]))
+             for seed in seeds]
+    cases += [("suite", "D7", src) for name, src in H.load_cases("tests/regress.luau")
+              if name.startswith("R100_R4A_D7_user_names")]
+    assert len(cases) == 24
+    text = Path(build).read_text()
+    start = text.index("local function decompileOnce(")
+    head, tail = text[:start], text[start:]
+    probe = 'table.insert(Decompiler.probe, '
+    tail = tail.replace("local chunk = parseAuto(bytecode, options)",
+                        probe + '"ENTRY")\n\tlocal chunk = parseAuto(bytecode, options)', 1)
+    tail = tail.replace("\t\tbqPrepare(chunk)\n", "\t\tbqPrepare(chunk)\n\t\t" + probe
+                        + '"plan:" .. tostring(outerSkip.noInline) .. ":" .. tostring(outerSkip.inlinePlan ~= nil))\n')
+    for tag, anchor in (
+        ("coverage", "outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap"),
+        ("forced", "if forceRefusals and #forceRefusals.pending > 0 then"),
+        ("outer", "if printer.retryOuter then"),
+        ("ctor", "if printer.retryOuter or printer.retryCtor then"),
+        ("undo", "if undo then"),
+        ("guard", "if again then"),
+        ("bt", "outerSkip.btTargetOnly = true"),
+        ("bu", "outerSkip.buOff = true"),
+        ("noRt", "outerSkip.noRt = true"),
+    ):
+        assert tail.count(anchor) == 1, anchor
+        marker = probe + f'"{tag}")'
+        if tag == "ctor":
+            marker = "if printer.retryCtor then " + marker + " end"
+        tail = tail.replace(anchor, anchor + "\n\t\t" + marker)
+    text = head + tail
+    text = text.replace("function Printer:refuseInlineSites(sites)",
+                        "function Printer:refuseInlineSites(sites, reason)")
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if "self:refuseInlineSites(" in line:
+            extra = ' .. ":" .. tostring(header) .. ":" .. tostring(p.usedDispatch)' if "p.id" in line and "inlineUsers" in line else ""
+            lines[i] = line.rstrip()[:-1] + f', "line{i+1}"{extra})'
+    text = "\n".join(lines)
+    for anchor, info in (
+        ("self.chunk.outerSkip.needRt = true", '"rt:" .. tostring(name)'),
+        ("skip[e.caller][e.callpc] = true", '"scope:" .. e.caller .. "/" .. e.callpc'),
+        ("skip[site.caller][site.pc] = true", '"site:" .. reason .. ":" .. site.caller .. "/" .. site.pc .. ">" .. site.callee .. ":" .. tostring(self.chunk.protos[site.callee].debugname)'),
+    ):
+        assert text.count(anchor) == 1, anchor
+        text = text.replace(anchor, anchor + "\n\t\t" + probe + info + ")")
+    path = Path(".scratch/retry_reasons.luau")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    dec, plain = H.Decompiler(str(path)), H.Decompiler(build)
+    clear = dec.L.load_chunk("DEC.probe = {}")
+    result = dec.L.load_chunk('return table.concat(DEC.probe, ",")')
+
+    def events():
+        value = result()[0]
+        return value.as_bytes().decode() if hasattr(value, "as_bytes") else str(value)
+
+    for corpus, name, source in cases[k::n]:
+        for g in [1, 2]:
+            bc = H.compile_src(source, 2, g)
+            clear()
+            actual = dec.decompile(bc)
+            assert actual[0] and actual == plain.decompile(bc), (name, g, actual[1][:180])
+            log = events()
+            clear()
+            control = dec.decompile(bc, None, False)
+            assert control[0], (name, g, control[1][:180])
+            print("REASONS", corpus, name, g, log, "off:", events())
+
+
 def main(build, path, shard):
     k, n = map(int, shard.split("/"))
     cases = H.load_cases(path)
     confinement = path.name == "0239-inline-confinement.luau"
     if confinement:
+        retry_reasons(build, k, n)
         cases += H.load_cases("tests/regress.d/0192-bq41-line-attribution.luau")
         cases += [case for case in H.load_cases("tests/regress.luau")
                   if case[0].startswith(("R092_BQ_", "R092_CF", "R093_BQ_", "R092_XO", "R092_TWN",
