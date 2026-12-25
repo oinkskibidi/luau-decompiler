@@ -603,6 +603,9 @@ local function analyzeProto(chunk, p)
 			linkMultret(p)
 		end
 	end
+	if not chunk.csDispatchAll and not chunk.dxCopiesOff then
+		propagateInlinedArgCopies(chunk, p) -- DX (#51): inlined argument copies left in place
+	end
 	local leaders0 = computeLeaders(p)
 	markConstructors(p, leaders0)
 	lap("prep")
@@ -1264,6 +1267,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 	DI_CHUNK = chunk
 	-- v16k fix_k (CS v11): every function printed as a state machine (boxes for captured variables): no CS late pass
 	chunk.csDispatchAll = options.forceDispatch == true and options.dispatchFallback ~= false
+	chunk.dxCopiesOff = options.deinline == false -- DX (#51): propagateInlinedArgCopies
 	ENV_DYNAMIC = false
 	for _, str in chunk.strings or EMPTY_LIST do
 		if str == "getfenv" or str == "setfenv" then

@@ -706,6 +706,406 @@ local function snapshotCode(p)
 	p.origCode = oc
 end
 
+-- DX (#51): an O2-inlined call that deinline leaves inlined (g0: no line provenance; g1: a one-line callee is never
+-- proven) keeps the inliner's copy of a written local argument, `MOVE Rc, Rw` right before the callee's body, which
+-- printed as a local that stays live to the end of the function: one more register per call than the original
+-- (fuzz_r5 s2338: out of registers). When such copies are immediately followed by the body of a straight-line local
+-- function created earlier (its register keeps it; matched instruction by instruction: same operations and constants,
+-- the same lines with line info, consistently mapped registers), Rc is bound to one of its parameters and the call's
+-- target register precedes Rc, the body reads Rw itself and the MOVE becomes a NOP if that reads the same values: no
+-- capture of Rc or Rw, no leader or write of Rc / Rw between the copy and its last read, and Rc dead after the body.
+-- Only without debug locals (g2: blocks' inlinedOnlyLocalDef). Restored sites are pseudo / dead instructions and never
+-- match. Caches depend on the original code only, so a re-analysis repeats the same rewrite.
+local DX_BODY_OPS = {}
+for op in DI_ALLOWED do
+	if not DI_FAST[op] and op ~= OP.CALL and op ~= OP.NAMECALL then
+		DX_BODY_OPS[op] = true
+	end
+end
+-- the operand fields through which an instruction reads a register (rawRW's reads of the same op)
+local DX_READ_FIELDS = {}
+for _, n in { "MOVE", "NOT", "MINUS", "LENGTH", "GETTABLEKS", "GETTABLEN", "ADDK", "SUBK", "MULK", "DIVK", "MODK",
+	"POWK", "IDIVK", "ANDK", "ORK" } do
+	DX_READ_FIELDS[OP[n]] = { "b" }
+end
+for _, n in { "ADD", "SUB", "MUL", "DIV", "MOD", "POW", "IDIV", "AND", "OR", "GETTABLE" } do
+	DX_READ_FIELDS[OP[n]] = { "b", "c" }
+end
+DX_READ_FIELDS[OP.SUBRK], DX_READ_FIELDS[OP.DIVRK] = { "c" }, { "c" }
+DX_READ_FIELDS[OP.SETTABLE] = { "a", "b", "c" }
+DX_READ_FIELDS[OP.SETTABLEKS], DX_READ_FIELDS[OP.SETTABLEN] = { "a", "b" }, { "a", "b" }
+DX_READ_FIELDS[OP.SETGLOBAL] = { "a" }
+
+-- P's body is straight-line code (at least two instructions; no call, upvalue, closure or jump) ending in its only
+-- RETURN, which returns a fixed number of values
+local function dxStraightBody(P)
+	local v = P.dxStraight
+	if v == nil then
+		v = false
+		local PC = P.origCode
+		if PC and P.nups == 0 and not P.isvararg and P.sizecode >= 3 and P.sizecode <= 600 then
+			local pc, n = 0, 0
+			v = true
+			while pc < P.sizecode do
+				local i = PC[pc]
+				if not i then
+					v = false
+					break
+				end
+				if pc + i.size >= P.sizecode then
+					v = i.op == OP.RETURN and i.b ~= 0
+				elseif not DX_BODY_OPS[i.op] or jumpTarget(i) or (i.op == OP.SETLIST and i.c == 0) then
+					v = false
+					break
+				else
+					n += 1
+				end
+				pc += i.size
+			end
+			v = v and n >= 2
+		end
+		P.dxStraight = v
+	end
+	return v
+end
+
+-- the straight-line local functions X creates ({ P, pc } at the first creation), in code order. Luau inlines only calls
+-- of a local function that is never reassigned: its register keeps the closure (keepsValueFrom, as localFuncs, on a view
+-- of the original code so that X's own cache stays untouched)
+local function dxKidsOf(chunk, X)
+	local kids = X.dxKids
+	if not kids then
+		kids = {}
+		local seen, oc, pc, view = {}, X.origCode, 0, nil
+		while oc and pc < X.sizecode do
+			local i = oc[pc]
+			if not i then
+				break
+			end
+			if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+				local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+				local P = pid and chunk.protos[pid]
+				if P and P ~= X and not seen[P] and dxStraightBody(P) then
+					seen[P] = true
+					view = view or { code = oc }
+					if keepsValueFrom(view, pc, i.a) then
+						table.insert(kids, { P = P, pc = pc })
+					end
+				end
+			end
+			pc += i.size
+		end
+		X.dxKids = kids
+	end
+	return kids
+end
+
+-- the function that creates p and the pc (nil: none, or more than one creation)
+local function dxCreatorOf(chunk, p)
+	local cr = chunk.dxCreator
+	if not cr then
+		cr = {}
+		for id = 0, #chunk.protos do
+			local X = chunk.protos[id]
+			local oc, pc = X.origCode, 0
+			while oc and pc < X.sizecode do
+				local i = oc[pc]
+				if not i then
+					break
+				end
+				if i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE then
+					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
+					if pid ~= nil then
+						cr[pid] = cr[pid] == nil and { X = X, pc = pc } or false
+					end
+				end
+				pc += i.size
+			end
+		end
+		chunk.dxCreator = cr
+	end
+	local c = cr[p.id]
+	if c then
+		return c.X, c.pc
+	end
+	return nil, nil
+end
+
+-- the straight-line functions p can call as local functions: { P, pc }, created in p at pc (a call site must follow it)
+-- or (pc -1) in an enclosing function before the function that leads to p
+local function dxCallees(chunk, p)
+	local list, seen = {}, {}
+	for _, kid in dxKidsOf(chunk, p) do
+		seen[kid.P] = true
+		table.insert(list, { P = kid.P, pc = kid.pc })
+	end
+	local X, at = dxCreatorOf(chunk, p)
+	local depth = 1
+	while X and depth <= 8 do
+		for _, kid in dxKidsOf(chunk, X) do
+			if kid.pc < at and kid.P ~= p and not seen[kid.P] then
+				seen[kid.P] = true
+				table.insert(list, { P = kid.P, pc = -1 })
+			end
+		end
+		X, at = dxCreatorOf(chunk, X)
+		depth += 1
+	end
+	return list
+end
+
+-- does q's code from qs on match P's body (dxStraightBody)? -> the end of the matched region, the register in q of
+-- each parameter it reads (matchInlined's binding: a parameter's first read binds a register not written in the region
+-- yet, which later reads of the parameter must still hold) and the register in q that holds the first returned value
+local function dxMatchBody(P, q, qs)
+	local PC, np = P.origCode, P.numparams
+	local map, owner, written, args, set = {}, {}, {}, {}, {}
+	local pp, qp = 0, qs
+	while pp < P.sizecode do
+		local pi = PC[pp]
+		if pi.op == OP.RETURN then
+			return qp, args, if pi.b >= 2 then map[pi.a] else nil
+		end
+		local qi = q.code[qp]
+		if not qi or qi.dead or qi.pseudo or qi.op ~= pi.op
+			or (pi.diShape and shapeOf(P, pi) or insnShape(P, pi)) ~= shapeOf(q, qi)
+			or (P.lines and q.lines and P.lines[pp] ~= q.lines[qp]) then
+			return nil
+		end
+		local pr, pw = rawRW(pi)
+		local qr, qw = rawRW(qi)
+		if #pr ~= #qr or #pw ~= #qw then
+			return nil
+		end
+		for k = 1, #pr do
+			local x, y = pr[k], qr[k]
+			local m = map[x]
+			if m == nil then
+				if not (x < np and args[x] == nil and not set[x] and not written[y] and owner[y] == nil) then
+					return nil
+				end
+				map[x], owner[y], args[x] = y, x, y
+			elseif m ~= y or owner[y] ~= x then
+				return nil
+			end
+		end
+		for k = 1, #pw do
+			local x, y = pw[k], qw[k]
+			local old = map[x]
+			if old ~= nil and owner[old] == x then
+				owner[old] = nil
+			end
+			local prev = owner[y]
+			if prev ~= nil and prev ~= x then
+				map[prev] = nil
+			end
+			map[x], owner[y], written[y], set[x] = y, x, true, true
+		end
+		pp += pi.size
+		qp += qi.size
+	end
+	return nil
+end
+
+-- registers of p that a closure captures (by value or by reference)
+local function dxCaptured(p)
+	local caps = {}
+	for _, code in { p.origCode, p.code } do
+		for _, i in code do
+			if i.op == OP.CAPTURE and (i.a == 0 or i.a == 1) then
+				caps[i.b] = true
+			end
+			if i.capRefs then
+				for r in i.capRefs do
+					caps[r] = true
+				end
+			end
+			if i.capVals then
+				for r in i.capVals do
+					caps[r] = true
+				end
+			end
+		end
+	end
+	return caps
+end
+
+-- register reads of a builtin fast path (rawRW ignores FASTCALL*; the lifter reads them from the original code)
+local function dxFastReads(i, r)
+	local op = i.op
+	if op == OP.FASTCALL1 or op == OP.FASTCALL2K then
+		return i.b == r
+	elseif op == OP.FASTCALL2 then
+		return i.b == r or i.aux == r
+	elseif op == OP.FASTCALL3 then
+		return i.b == r or bit32.band(i.aux, 0xff) == r or bit32.band(bit32.rshift(i.aux, 8), 0xff) == r
+	end
+	return false
+end
+
+-- the rewrite of the copy mv (`MOVE Rc, Rw`, one of the copies before qs) into the region [qs, E) whose parameters are
+-- bound to `args` and whose first returned value is in register ret: the region's readers of Rc read Rw and mv becomes
+-- a NOP. nil when a value could differ, or when the copy is not an inlined call's argument: Luau allocates an inlined
+-- call's target before its arguments (ret < Rc), while a source alias `local k = w` precedes the locals computed from it
+local function dxCopyPlan(p, mv, qs, E, args, ret, leaders, caps)
+	local rc, rw = mv.a, mv.b
+	if rc == rw or ret == nil or ret >= rc or leaders[mv.pc] or caps[rc] or caps[rw] then
+		return nil
+	end
+	local bound = false
+	for _, y in args do
+		if y == rc then
+			bound = true
+		end
+	end
+	if not bound then
+		return nil
+	end
+	local readers, last, rwWrite = {}, nil, nil
+	local pc = mv.pc + mv.size
+	while pc < E do
+		local i = p.code[pc]
+		local r, w = rawRW(i)
+		if table.find(w, rc) then
+			return nil
+		end
+		if table.find(r, rc) then
+			if pc < qs or not DX_READ_FIELDS[i.op] then
+				return nil
+			end
+			table.insert(readers, i)
+			last = pc
+		end
+		if not rwWrite and table.find(w, rw) then
+			rwWrite = pc
+		end
+		pc += i.size
+	end
+	-- Rw keeps its value up to the last read (an instruction reads its operands before it writes) on one straight path
+	if not last or (rwWrite and rwWrite < last) then
+		return nil
+	end
+	pc = mv.pc + mv.size
+	while pc <= last do
+		if leaders[pc] then
+			return nil
+		end
+		pc += p.code[pc].size
+	end
+	-- Rc is dead after the region: on the straight path that follows, its next access is a write (or none)
+	pc = E
+	while pc < p.sizecode do
+		local i = p.code[pc]
+		if leaders[pc] then
+			return nil
+		end
+		local r, w = rawRW(i)
+		if table.find(r, rc) or dxFastReads(i, rc) or jumpTarget(i) then
+			return nil
+		end
+		if table.find(w, rc) or i.op == OP.RETURN then
+			break
+		end
+		pc += i.size
+	end
+	local plan = {}
+	for _, i in readers do
+		local c = table.clone(i)
+		for _, f in DX_READ_FIELDS[i.op] do
+			if c[f] == rc then
+				c[f] = rw
+			end
+		end
+		c.wcache, c.reads, c.writes, c.defUses, c.useDefs, c.succ, c.refCapList = nil, nil, nil, nil, nil, nil, nil
+		local r0, r1 = rawRW(i), rawRW(c)
+		if #r0 ~= #r1 then
+			return nil
+		end
+		for k = 1, #r0 do
+			if r1[k] ~= (if r0[k] == rc then rw else r0[k]) then
+				return nil
+			end
+		end
+		table.insert(plan, c)
+	end
+	table.insert(plan, { op = OP.NOP, a = 0, b = 0, c = 0, d = 0, e = 0, pc = mv.pc, size = mv.size })
+	return plan
+end
+
+-- the entry (analyzeProto, after deinline): true when some copy was propagated
+local function propagateInlinedArgCopies(chunk, p)
+	if p.locvars or not p.origCode then
+		return false
+	end
+	-- runs of live MOVEs followed by a live instruction: the possible call sites
+	local sites = nil
+	local pc = 0
+	while pc < p.sizecode do
+		local i = p.code[pc]
+		if i.op == OP.MOVE and not i.dead then
+			local first = pc
+			repeat
+				pc += p.code[pc].size
+			until pc >= p.sizecode or p.code[pc].op ~= OP.MOVE or p.code[pc].dead
+			local b = p.code[pc]
+			if b and not b.dead and not b.pseudo then
+				sites = sites or {}
+				table.insert(sites, { first = first, qs = pc })
+			end
+		else
+			pc += i.size
+		end
+	end
+	if not sites then
+		return false
+	end
+	local byOp = nil
+	for _, e in dxCallees(chunk, p) do
+		local op = e.P.origCode[0].op
+		byOp = byOp or {}
+		local l = byOp[op]
+		if not l then
+			l = {}
+			byOp[op] = l
+		end
+		table.insert(l, e)
+	end
+	if not byOp then
+		return false
+	end
+	local leaders, caps, changed = nil, nil, false
+	for _, s in sites do
+		for _, e in byOp[p.code[s.qs].op] or NO_REGS do
+			-- a shape error (malformed constant) is no match: the copies stay as they are
+			local ok, E, args, ret = false, nil, nil, nil
+			if e.pc < s.first then
+				ok, E, args, ret = pcall(dxMatchBody, e.P, p, s.qs)
+			end
+			if ok and E then
+				leaders = leaders or computeLeaders(p)
+				caps = caps or dxCaptured(p)
+				local mpc = s.first
+				while mpc < s.qs do
+					local mv = p.code[mpc]
+					local plan = dxCopyPlan(p, mv, s.qs, E, args, ret, leaders, caps)
+					if plan then
+						for _, c in plan do
+							p.code[c.pc] = c
+						end
+						changed = true
+					end
+					mpc += mv.size
+				end
+				break
+			end
+		end
+	end
+	if changed then
+		p.insns = nil
+	end
+	return changed
+end
+
 -- v16j perf: the need shapes of callee P (moved out of deinline's cannotMatch, unchanged): every callee instruction
 -- that matchInlined compares by shape on its generic path (DI_ALLOWED, not MOVE / CALL; each one is reached, in
 -- order, by any successful match). false = never filtered: the call-a-parameter pattern (nested literal matches,
