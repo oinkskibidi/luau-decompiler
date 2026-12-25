@@ -75,7 +75,8 @@ def inline_probe(build, cases):
             calls = {fn: len(re.findall(rf"\b{fn}\(", text)) - 1 for fn in names}
             print("ATTEMPTS", name, g, attempts, calls)
             if name.startswith("BQ239_ANONYMOUS_"):
-                assert attempts == 1 and " = function(" in text, (name, g, text)
+                # g1 can put the anonymous function directly in debug.info.
+                assert attempts == 1 and re.search(r"\bfunction\(", text), (name, g, text)
                 if name.endswith("_NAMED"):
                     assert calls.get("flip") == 1, (name, g, text)
                 else:
