@@ -168,9 +168,10 @@ end
 show("t2", make(false))
 
 --== BT_R5_2102841
--- fuzz_r5 seed 2102841 (#254); fresh-seed hunt reduction 51698770684. Forced O2g1 O2g2: #t and rawlen 3 instead of 5
--- on main 1079230 (inherited from k55; it entered the k-line between k34 and k35, the #28 composition). Passes with
--- the #8 r5 split-SETLIST replay fixes (7a2823c).
+-- fuzz_r5 seed 2102841 (#254); fresh-seed hunt reduction 51698770684. Full seed: forced O2g1 O2g2, #t and rawlen 3
+-- instead of 5 on main 1079230 (inherited from k55; it entered the k-line between k34 and k35, the #28 composition).
+-- This reduction fails forced O2g0-g2 on 1079230 (triage 51705184002) and passes with the #8 r5 split-SETLIST replay
+-- fixes (7a2823c; triage 51705199635).
 local count = 0
 local function tick(v)
     count += 1
@@ -200,8 +201,8 @@ show("first", t[1])
 
 --== BT_R5_2103121
 -- fuzz_r5 seed 2103121 (#254); fresh-seed hunt reduction 51698785468. Forced O2g0 O2g1 O2g2: the inner table's
--- pairs order differs on main 1079230 (first fails at 64efe1f, #134; 40eda14 passes). Passes with the #8 r5
--- split-SETLIST replay fixes (7a2823c).
+-- pairs order differs on main 1079230 (first fails at 64efe1f, #134; 40eda14 passes; triage 51705184002). Passes with
+-- the #8 r5 split-SETLIST replay fixes (7a2823c; triage 51705199635).
 local count = 0
 local log = {}
 local cfg = {n = 1}
