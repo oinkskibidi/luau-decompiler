@@ -37,6 +37,7 @@ def inspect_sites(build, directory):
     src = Path(build).read_text()
     anchor = "\t-- v16k deinline2 BQ4.1: every possible inline region"
     assert src.count(anchor) == 1
+    extra = ' .. " channel=" .. tostring(bqFrameChannel(chunk))' if "local function bqFrameChannel(" in src else ""
     src = src.replace(anchor, """
 	if not outerSkip.noInline then
 		local function label(id)
@@ -51,7 +52,7 @@ def inspect_sites(build, directory):
 		chunk.inlineCoverageComplete()
 		local gap = chunk.inlineGap
 		Decompiler.report = table.concat(hits, ",") .. " gap=" .. (if gap then
-			label(gap.caller) .. ">" .. label(gap.owner) .. ":" .. gap.line else "-")
+			label(gap.caller) .. ">" .. label(gap.owner) .. ":" .. gap.line else "-")""" + extra + """
 	end
 """ + anchor)
     path = Path(directory) / "sites.luau"
@@ -71,7 +72,7 @@ def cross_levels(build, cases, directory):
     keep, offsets = H.code_offsets(Path(build).read_text())
     plain = H.Decompiler(build)
     forced = H.Decompiler(build, ", forceDispatch=true")
-    inspect = inspect_sites(build, directory) if Path(build).name == "probe_nocover.luau" else None
+    inspect = inspect_sites(build, directory) if Path(build).name in ("probe_nocover.luau", "step_a.luau") else None
     for name, src in cases:
         allowed, opts = H.case_directives(src)
         originals = {cfg: H.run_program(src, *cfg) for cfg in H.CONFIGS}
