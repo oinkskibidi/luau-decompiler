@@ -10604,6 +10604,10 @@ print(tag(5), tag(nil))
 -- Same-level triage 50701835922: normal/roblox/forced O1g1 O1g2 O2g1 O2g2.
 -- Restored fuzz_r5 show, including the guarded pairs loop and ipairs count.
 -- Still fails on main 6955605 (run 51576997104): normal/roblox/forced O1g1 O1g2 O2g1 O2g2 (#t changes from 3 to 0).
+-- Still fails after the #8 r5 residual fixes (triage 51692244507). Cause: the input's NEWTABLE has aux=3 and stores
+-- [1]..[3] into its array part; the printed prefix keeps the positional tick(nil), so its aux is 1 and `[2] = false`
+-- lands at sizearray + 1. That rehash recomputes both parts (hash 16 -> 2) and the later inserts rehash again, so the
+-- table moved in by the replay loses its array part (probe 51692507272). Needs an O0-like printed form.
 local log = {}
 local function tick(v)
 end
