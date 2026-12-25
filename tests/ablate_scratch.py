@@ -22,20 +22,23 @@ CASES = [("returns", returns, 1024, 2, 0), ("returns", returns, 1024, 1, 2),
 
 # name -> [(old, new, count)]: each old string must occur exactly count times in the candidate bundle
 ABLATIONS = {
-    "no_wrapplan": [("\tself:wrapScopes(node, fctx, sc, list0, seqAt, active)\n\tif isRoot then\n\t\tself:placeWraps(node)\n\tend\n",
-                     "", 1)],
+    "no_noteHoistable": [("function Printer:noteHoistable(fctx, out, vars, values)\n\tif fctx.dispatch then",
+                          "function Printer:noteHoistable(fctx, out, vars, values)\n\tif true then", 1)],
+    "no_noteRef": [("function FuncCtx:noteRef(name)\n\tlocal c = self\n", "function FuncCtx:noteRef(name)\n\tlocal c = nil\n", 1)],
+    "no_foldcheck": [("if checkFold and not (foldChain and foldChain.empty) then", "if false then", 1)],
     "no_rng": [("local rng = s.s and s.m and { s.s, s.m } or nil", "local rng = nil", 1),
                ("rng = e2.s and e2.m and { e2.s, e2.m } or nil", "rng = nil", 1)],
-    "no_printedLocals": [("localRootBefore = previous, printedLocals = {} })", "localRootBefore = previous })", 1),
+    "no_seedCtors": [("\tself:seedConstructors(stmts, fctx.p)\n\tif not noScope then", "\tif not noScope then", 1)],
+    "no_captureHoists": [("\tlocal hoist = Printer.captureHoists(s, fctx)\n", "\tlocal hoist = s.hoist\n", 1),
+                         ("for _, h in Printer.captureHoists(st, fctx) or EMPTY_LIST do",
+                          "for _, h in st.hoist or EMPTY_LIST do", 1)],
+    "no_wrapplan": [("\tself:wrapScopes(node, fctx, sc, list0, seqAt, active)\n", "", 1),
+                    ("\t\tself:placeWraps(node)\n", "", 1)],
+    "no_printedLocals": [("{ vars = {}, names = {}, localRootBefore = previous, printedLocals = {} }",
+                          "{ vars = {}, names = {}, localRootBefore = previous }", 1),
                          ("\ttable.insert(var.scope.printedLocals, var)\n", "", 1),
                          ("\tfor _, v in s.printedLocals do\n", "\tfor _, v in EMPTY_LIST do\n", 1)],
-    "no_noteRef": [("function FuncCtx:noteRef(name)\n\tlocal c = self\n", "function FuncCtx:noteRef(name)\n\tlocal c = nil\n", 1)],
-    "no_captureHoists": [("\tlocal hoist = Printer.captureHoists(s, fctx)\n", "\tlocal hoist = s.hoist\n", 1)],
-    "no_seedCtors": [("function Printer:seedConstructors(stmts, p)\n\tfor n, st in stmts do",
-                      "function Printer:seedConstructors(stmts, p)\n\tfor n, st in EMPTY_LIST do", 1)],
-    "no_entered": [("function Structurer:entered(pc)\n\tlocal b = self.p.blockAt[pc]",
-                    "function Structurer:entered(pc)\n\tlocal b = nil", 1)],
-    "no_routedSkip": [("\t\tif self:routedSkip(b) then -- v16k fix_gij", "\t\tif false then -- v16k fix_gij", 1)],
+    "no_fixfLibWrite": [("\tfor _, target in targets do\n\t\tself:fixfLibWrite(target)\n\tend\n", "", 1)],
     "no_fixfInit": [("\tfunction Printer:fixfInit(v, fctx)\n\t\tif not v then", "\tfunction Printer:fixfInit(v, fctx)\n\t\tif true then", 1)],
     "presize_node": [("local node = { out = out, indent = fctx.indent, lineAt = lineAt, kids = {}, N = #stmts }",
                       "local node = { out = out, indent = fctx.indent, lineAt = lineAt, kids = {}, N = #stmts, range = nil, at = nil,"
@@ -43,9 +46,9 @@ ABLATIONS = {
     "presize_scope": [("{ vars = {}, names = {}, localRootBefore = previous, printedLocals = {} }",
                        "{ vars = {}, names = {}, localRootBefore = previous, printedLocals = {}, list = nil }", 1)],
 }
-ABLATIONS["all_print"] = [r for k in ("no_wrapplan", "no_rng", "no_printedLocals", "no_noteRef", "no_captureHoists",
-                                       "no_seedCtors", "no_fixfInit") for r in ABLATIONS[k]]
-ABLATIONS["all_struct"] = [r for k in ("no_entered", "no_routedSkip") for r in ABLATIONS[k]]
+ABLATIONS["all_print"] = [r for k in ("no_noteHoistable", "no_noteRef", "no_foldcheck", "no_rng", "no_seedCtors",
+                                       "no_captureHoists", "no_wrapplan", "no_printedLocals", "no_fixfLibWrite",
+                                       "no_fixfInit") for r in ABLATIONS[k]]
 
 
 def run_case(sources, bc, copies, reps):
