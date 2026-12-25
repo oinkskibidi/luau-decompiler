@@ -1051,9 +1051,31 @@ local function diFastCands(chunk, p, cands)
 	return active
 end
 
+-- Preserve the actual definition, not just the callee proto: copies of the
+-- same function may close over different cells or reuse the same register.
+local function diBinding(p, c)
+	if c.R then
+		return "local", p.id, c.pc, c.R
+	elseif c.outer then
+		return "outer", c.outer.X.id, c.outer.pc, c.outer.r
+	end
+	return "upvalue", c.owner, c.defpc, c.reg, c.up
+end
+
+local function diSameBinding(site, p, c)
+	if not site or site.callee ~= c.P.id then
+		return false
+	end
+	local kind, owner, defpc, reg, up = diBinding(p, c)
+	return site.binding == kind and site.owner == owner and site.defpc == defpc and site.reg == reg and site.up == up
+end
+
 local feedsCall
 local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache the callback (module wrappers lose DUPCLOSURE sharing)
 	local allowed = chunk.outerSkip.inlinePlan and chunk.outerSkip.inlinePlan[p.id]
+	if chunk.outerSkip.inlinePlan and not allowed then
+		return false
+	end
 	-- local functions defined in this function: closure register -> callee
 	local cands = {}
 	for i in eachInsn(p) do
@@ -1076,9 +1098,9 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 	-- local functions of enclosing functions, reached through an upvalue (callee without upvalues only)
 	if chunk.upFunc then
 		for u = 0, (p.nups or 0) - 1 do
-			local P = chunk.upFunc(p, u)
+			local P, owner, defpc, reg = chunk.upFunc(p, u)
 			if P and P.nups == 0 and not P.isvararg and P.origCode and P.sizecode >= 2 and P.sizecode <= 600 then
-				table.insert(cands, { up = u, P = P, caps = {}, pc = -1, after = 0 })
+				table.insert(cands, { up = u, P = P, caps = {}, pc = -1, after = 0, owner = owner, defpc = defpc, reg = reg })
 			end
 		end
 	end
@@ -1553,7 +1575,7 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 			-- rather than emitting a missing/stale enclosing name (regress RDI11_definition_outside_printed_scope)
 			-- v16k deinline2 BQ: retain the original body when this site's printed call would add a frame.
 			if (chunk.outerSkip.inline[p.id] and chunk.outerSkip.inline[p.id][qs])
-				or (allowed and (not allowed[qs] or allowed[qs].callee ~= c.P.id or not c.R or allowed[qs].binding ~= c.pc))
+				or (allowed and not diSameBinding(allowed[qs], p, c))
 				or (c.outer and chunk.outerSkip[p.id] and chunk.outerSkip[p.id][qs]) then
 				continue
 			end
@@ -1771,24 +1793,12 @@ local beginsParamCallShared function deinline(chunk, p) -- v16k modsplit: cache 
 							args = argExprs },
 						reads = reads,
 						a = m.T or 0, b = 0, c = 0, d = 0, e = 0 }
-					if c.outer then
-						-- v16j: keep the actual definition for every nested user (regress R3B_B1a, RDI07)
-						c.outer.X.keepClosureDefs = c.outer.X.keepClosureDefs or {}
-						c.outer.X.keepClosureDefs[c.outer.pc] = c.outer.r
-					end
-					-- v16k deinline2 BQ: print-time checks refuse only sites whose actual binding/body is unsafe.
+					-- The driver publishes dependencies only after the caller's final structuring attempt.
 					local site = { caller = p.id, pc = qs, endpc = m.E, callee = c.P.id, target = m.T } -- #192 callee/target; v16k deinline2 BQ4.1: original-code coverage.
-					site.binding = c.R and c.pc
-					chunk.inlineUsers[c.P.id] = chunk.inlineUsers[c.P.id] or {}
-					table.insert(chunk.inlineUsers[c.P.id], site)
+					site.binding, site.owner, site.defpc, site.reg, site.up = diBinding(p, c)
+					site.literalProtos = m.literalProtos
 					chunk.inlineCallers[p.id] = chunk.inlineCallers[p.id] or {}
 					table.insert(chunk.inlineCallers[p.id], site)
-					if m.literalProtos then
-						for pid in m.literalProtos do
-							chunk.inlineLiterals[pid] = chunk.inlineLiterals[pid] or {}
-							table.insert(chunk.inlineLiterals[pid], site)
-						end
-					end
 					changed = true
 					nextFree = m.E
 					continue

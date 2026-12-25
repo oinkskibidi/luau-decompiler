@@ -578,12 +578,18 @@ function Structurer.threadedTests(code)
 	return list
 end
 
-local function analyzeProto(chunk, p)
-	p.bufferedStores = nil
+local function checkSupported(p)
 	for _, i in p.code do
 		if i.unsupported then
 			error(("uses opcode %s at pc %d, which this decompiler does not support"):format(i.unsupported, i.pc), 0)
 		end
+	end
+end
+
+local function analyzeProto(chunk, p)
+	p.bufferedStores = nil
+	if not p.bqPrepared then
+		checkSupported(p)
 	end
 	-- v16j: debug locals before analysis (de-inlining removes some), for a second analysis (see the end)
 	if not p.locvarsBefore then
@@ -1600,18 +1606,36 @@ end
 -- independently frame-transparent, with no additional captures or enclosing
 -- inlinable caller whose cost could change. The match has already checked
 -- region entry, escapes, register mapping, extent and binding.
-local function bqTransparent(chunk, p, site)
-	if not site.binding or (p ~= chunk.main and not p.isvararg)
+local function extentMayObserve(chunk, p, site)
+	if site.binding ~= "local" or (p ~= chunk.main and not p.isvararg)
 		or not bqSimpleLeaf(chunk, chunk.protos[site.callee]) then
-		return false
+		return true
 	end
 	for pc = site.pc, site.endpc - 1 do
 		local i = p.origCode[pc]
 		if i and not BQ_PASSIVE[i.op] and not bqNumericOps(p)[pc] then
-			return false
+			return true
 		end
 	end
-	return true
+	return false
+end
+
+-- A split binding (#219) or an anonymous original cannot receive the
+-- immutable named header required by Printer:closure. Handle this even
+-- when all source lines were matched: the other sites now share a gap.
+local function bqBindingRefused(f)
+	return f.keepCallFrame or (f.lines and not f.debugname)
+end
+
+local function bqHasRefusal(chunk)
+	for _, sites in chunk.inlineCallers do
+		for _, site in sites do
+			if bqBindingRefused(chunk.protos[site.callee]) then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 -- Freeze the positive list as well as the skips: removing a large match
@@ -1621,8 +1645,9 @@ local function bqRefusals(chunk, printing)
 	for id, sites in chunk.inlineCallers do
 		local p = chunk.protos[id]
 		for _, site in sites do
-			if not (skip.inline[id] and skip.inline[id][site.pc]) and not (skip[id] and skip[id][site.pc])
-				and bqTransparent(chunk, p, site) then
+			if not bqBindingRefused(chunk.protos[site.callee])
+				and not (skip.inline[id] and skip.inline[id][site.pc]) and not (skip[id] and skip[id][site.pc])
+				and not extentMayObserve(chunk, p, site) then
 				plan[id] = plan[id] or {}
 				plan[id][site.pc] = site
 			else
@@ -1640,6 +1665,7 @@ local function bqRefusals(chunk, printing)
 end
 
 local function bqPrepareProto(chunk, p)
+	checkSupported(p)
 	linkMultret(p)
 	local locals = p.locvars
 	if deinline(chunk, p) then
@@ -1649,8 +1675,19 @@ local function bqPrepareProto(chunk, p)
 	p.bqPrepared = true
 end
 
+local function bqRestoreCode(p)
+	p.code = {}
+	for pc, i in p.origCode do
+		p.code[pc] = table.clone(i)
+	end
+	if p.locvarsBefore then
+		p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
+	end
+	p.bqPrepared, p.insns, p.kvInfo, p.locvarsByReg, p.duLazy, p.refCapAll = nil, nil, nil, nil, nil, nil
+end
+
 -- Decide after matching but before lifting. Roll back only callers with
--- rewrites; the ordinary analysis will replay just the retained local sites.
+-- rewrites; the ordinary analysis will replay just the retained sites.
 local function bqPrepare(chunk)
 	local skip = chunk.outerSkip
 	for id = 0, #chunk.protos do
@@ -1658,34 +1695,121 @@ local function bqPrepare(chunk)
 		if p.deinlineOn then
 			local ok, err = pcall(bqPrepareProto, chunk, p)
 			if not ok then
-				p.failed = tostring(err)
+				-- A throw can leave partial rewrites even without a recorded site.
+				-- Discard the entire attempt, including all candidate/capture caches.
+				chunk.inlineGap = { caller = id, error = tostring(err) }
+				return false
 			end
 		end
 	end
-	if not next(chunk.inlineCallers) or skip.inlinePlan or chunk.inlineCoverageComplete() then
-		return
+	if not next(chunk.inlineCallers) or skip.inlinePlan then
+		return true
 	end
-	if not chunk.inlineGap then
+	local complete = chunk.inlineCoverageComplete()
+	if complete and not bqHasRefusal(chunk) then
+		return true
+	end
+	if not complete and not chunk.inlineGap then
 		skip.noInline = true
 	elseif not bqRefusals(chunk, false) then
-		return
+		return true
 	end
 	skip.inlineGap = chunk.inlineGap
 	for id = 0, #chunk.protos do
 		local p = chunk.protos[id]
-		p.keepClosureDefs = nil
 		p.deinlineOn = not skip.noInline and skip.inlinePlan[id] ~= nil
 		if chunk.inlineCallers[id] then
-			p.bqPrepared, p.insns, p.kvInfo, p.locvarsByReg = nil, nil, nil, nil
-			for pc, i in p.origCode do
-				p.code[pc] = table.clone(i)
-			end
-			if p.locvarsBefore then
-				p.locvars = p.locvarsBefore.list and table.clone(p.locvarsBefore.list)
-			end
+			bqRestoreCode(p)
 		end
 	end
-	chunk.inlineUsers, chunk.inlineCallers, chunk.inlineLiterals = {}, {}, {}
+	chunk.inlineCallers = {}
+	return true
+end
+
+-- Children finish before their enclosing definitions are lifted. Publish
+-- only the last successful analysis, never a failed unthreading attempt.
+local function bqPublish(chunk, sites)
+	for _, site in sites do
+		if site.binding == "outer" then
+			local owner = chunk.protos[site.owner]
+			owner.keepClosureDefs = owner.keepClosureDefs or {}
+			owner.keepClosureDefs[site.defpc] = site.reg
+		end
+		local users = chunk.inlineUsers
+		users[site.callee] = users[site.callee] or {}
+		table.insert(users[site.callee], site)
+		for pid in site.literalProtos or EMPTY_LIST do
+			local literals = chunk.inlineLiterals
+			literals[pid] = literals[pid] or {}
+			table.insert(literals[pid], site)
+		end
+	end
+end
+
+-- A caller on the input endpoint can lose its own restorations without
+-- changing any other observable frame. No printer state exists yet.
+local function bqAnalyzeCaller(chunk, p, canDispatch)
+	local skip = chunk.outerSkip
+	local planned = chunk.inlineCallers[p.id] or (skip.inlinePlan and skip.inlinePlan[p.id])
+	local saved = canDispatch and planned and table.clone(p)
+	local unused, bu, variable = chunk.hasUnusedHome, chunk.buRefused, chunk.dgVariableKey
+	local ok, err = pcall(analyzeProto, chunk, p)
+	local sites = chunk.inlineCallers[p.id]
+	if ok and sites and saved and p.structErrors > 0 then
+		if skip.inlinePlan or (next(chunk.inlineCallers) == p.id and not next(chunk.inlineCallers, p.id)) then
+			skip.inline[p.id] = skip.inline[p.id] or {}
+			for _, site in sites do
+				skip.inline[p.id][site.pc] = true
+			end
+			if skip.inlinePlan then
+				skip.inlinePlan[p.id] = nil
+			end
+			chunk.inlineCallers[p.id] = nil
+			chunk.hasUnusedHome, chunk.buRefused, chunk.dgVariableKey = unused, bu, variable
+			chunk.upvalWrittenMemo, chunk.csCallable = nil, nil
+			table.clear(p)
+			for key, value in saved do
+				p[key] = value
+			end
+			bqRestoreCode(p)
+			p.deinlineOn = false
+			ok, err = pcall(analyzeProto, chunk, p)
+		end
+	end
+	if not ok then
+		p.failed = tostring(err)
+		chunk.bqLostSites = chunk.bqLostSites or planned or chunk.inlineCallers[p.id]
+		chunk.inlineCallers[p.id] = nil
+		chunk.bqFailed = true
+	elseif chunk.inlineCallers[p.id] then
+		bqPublish(chunk, chunk.inlineCallers[p.id])
+	end
+end
+
+local function bqAnalyze(chunk, options)
+	local skip = chunk.outerSkip
+	if not skip.noInline and options.deinline ~= false and not chunk.csDispatchAll and chunk.main.lines
+		and not bqPrepare(chunk) then
+		return false
+	end
+	for id = 0, #chunk.protos do
+		local p = chunk.protos[id]
+		p.noTailGuards = skip.noTailGuards and skip.noTailGuards[id] or nil
+		bqAnalyzeCaller(chunk, p, options.dispatchFallback ~= false)
+	end
+	if chunk.bqFailed and not skip.noInline and (chunk.bqLostSites or next(chunk.inlineCallers) or skip.inlinePlan) then
+		return false
+	end
+	if chunk.bqRecheck and next(chunk.inlineCallers) and not skip.inlinePlan then
+		local complete = chunk.inlineCoverageComplete()
+		if not complete and not chunk.inlineGap then
+			return false
+		end
+		if (not complete or bqHasRefusal(chunk)) and bqRefusals(chunk, false) then
+			return false
+		end
+	end
+	return true
 end
 
 -- v16j: a print-time scope failure retries from bytecode with only the unsafe outer call sites disabled.
@@ -1949,7 +2073,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 				if i and (i.op == OP.NEWCLOSURE or i.op == OP.DUPCLOSURE) and i.a == r
 					and keepsValueFrom(X, i.pc, r) and dominatesCreation(X, i.pc, cr[1].pc) then
 					local pid = i.op == OP.NEWCLOSURE and X.p[i.d] or (X.k[i.d] and X.k[i.d].proto)
-					return pid and chunk.protos[pid]
+					return pid and chunk.protos[pid], X.id, i.pc, r
 				end
 			end
 			return nil
@@ -2213,26 +2337,7 @@ local function decompileOnce(bytecode, options, outerSkip, clock0, ctorSkip, for
 		end
 	end
 	chunk.noUnthread = options.forceDispatch and true or nil -- v16k fix_gij RD11 FB1: normal printing only
-	if not outerSkip.noInline and options.deinline ~= false and not chunk.csDispatchAll and chunk.main.lines then
-		bqPrepare(chunk)
-	end
-	for id = 0, #chunk.protos do
-		local p = chunk.protos[id]
-		-- v16k fix_scopes AO-f: structured without tail guards (set by an earlier attempt, below)
-		p.noTailGuards = outerSkip.noTailGuards and outerSkip.noTailGuards[id] or nil
-		if p.failed then
-			chunk.bqRecheck = true
-			continue
-		end
-		local ok, err = pcall(analyzeProto, chunk, p)
-		if not ok then
-			p.failed = tostring(err)
-			chunk.bqRecheck = true
-		end
-	end
-	-- A structuring retry can have replaced the initial per-proto matches.
-	if chunk.bqRecheck and next(chunk.inlineCallers) and not outerSkip.inlinePlan and not chunk.inlineCoverageComplete()
-		and (not chunk.inlineGap or bqRefusals(chunk, false)) then
+	if not bqAnalyze(chunk, options) then
 		outerSkip.noInline, outerSkip.inlineGap = true, chunk.inlineGap
 		return nil
 	end

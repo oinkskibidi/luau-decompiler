@@ -89,3 +89,42 @@ local obj = setmetatable({}, {__mul = function()
 	return 9
 end})
 print(run("abc", obj))
+
+--== BQ239_ANONYMOUS_AND_NAMED
+-- An anonymous closure cannot use a named header without changing its debug
+-- name. Reject its sites before lifting, keeping the independent named call.
+local function run(...)
+	local f = function(x)
+		local n = not x
+		return not n
+	end
+	local function flip(x)
+		local n = not x
+		return not n
+	end
+	local x, y = ...
+	local a = f(x)
+	local b = flip(y)
+	return a, b, debug.info(f, "n")
+end
+print(run(nil, "yes"))
+print(run(true, false))
+
+--== BQ239_ANONYMOUS_OBSERVED
+-- A known header refusal must participate in the same endpoint decision as
+-- a gap, even when the initial matches covered both observers.
+local first = function(x)
+	print("first", debug.info(1, "a"))
+	return x + 1
+end
+local function second(x)
+	print("second", debug.info(1, "a"))
+	return x - 1
+end
+local function run(...)
+	local a, b = ...
+	local x = first(a)
+	local y = second(b)
+	return x, y
+end
+print(run(3, 7))
