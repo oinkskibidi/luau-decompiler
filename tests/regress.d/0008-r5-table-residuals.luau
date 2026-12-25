@@ -1,9 +1,9 @@
 -- Remaining fuzz_r5 table constructor cases for #8: split SETLIST array growth and leading array padding.
 
 --== BT_R5_SPLIT_TAIL_AFTER_STRING_KEYS
--- Hand-written for #8 (r5 residuals): string-keyed items, an integer key that overwrites a positional slot and a
--- branch-valued positional tail with nil holes. Cut constructors replay the tail as table.move into the printed
--- prefix; the replay must grow the array part like SETLIST does, or #t and pairs order change.
+-- Hand-written for #8 (r5 residuals), a rejoin control: string-keyed items, an integer key that overwrites a
+-- positional slot and a branch-valued positional tail with nil holes. In every config and mode the split SETLIST
+-- stores rejoin into one literal (they never reach the setlistgrow replay); this guards that rejoin.
 local count = 0
 local function tick(v)
     count += 1
@@ -29,9 +29,9 @@ show("s1", make(false))
 show("s2", make(true))
 
 --== BT_R5_SPLIT_TAIL_HASH_REHASH
--- Hand-written for #8 (r5 residuals): computed string and integer keys before a positional tail cut by a
--- branch-valued item. Inserting them can rehash the table (an integer key outside the array part recomputes the array
--- size and can shrink it), so the replayed tail must grow the array part like SETLIST.
+-- Hand-written for #8 (r5 residuals), a rejoin control: computed string and integer keys before a positional tail
+-- cut by a branch-valued item, followed by string stores. In every config and mode the tail rejoins into one literal
+-- (it never reaches the setlistgrow replay); this guards that rejoin.
 local count = 0
 local function tick(v)
     count += 1
@@ -238,3 +238,37 @@ local function run(flag, ...)
     end, ...)
 end
 run(true, 1, nil, 3)
+
+--== BT_R5_2101161
+-- fuzz_r5 seed 2101161; fresh-seed hunt on #249 a57af13, reduction 51706036246. Forced O2g0-g2: #t and rawlen 5 instead
+-- of 1 on a57af13 (main 2a7d552 and v16j pass). The input's first table is NEWTABLE B=4 aux=4, so its [5] = 9 store
+-- lands at sizearray + 1 and rehashes the table into a small hash part that later keys rehash again. The printed split
+-- prefix had no array padding (integer keys, R016): aux 2, so [5] went into the 8-slot hash without a rehash, and the
+-- growth replay then kept a 5-slot array. The prefix now reserves the input's array part with nils right after its
+-- positional items (Printer:splitArrayPad), so the same stores rehash the same way.
+local count = 0
+local log = {}
+local cfg = {n = 1}
+local function tick(v)
+    count += 1
+end
+local function key(k)
+end
+local function tail(...)
+end
+local function show(tag, t)
+    local keys = {}
+    for k, v in pairs(t) do
+        keys[#keys + 1] = tostring(k) .. "=" .. (if ty == "table" or ty == "function" then ty else tostring(v))
+    end
+    local n = 0
+    for _ in ipairs(t) do
+        n += 1
+    end
+    print(tag, #t, rawlen(t), n, tostring((next(t))), table.concat(keys, ","), count)
+end
+local function K(v)
+end
+local flag = true
+local t = {{[1] = "s3", [2] = K(a), if flag then 5 else {id = 5}, d = cfg.n, if flag then nil else 8, [5] = flag and 9 or nil, "s3", tick(nil), h = #log, [false] = "s6", pos = count}, inner = {pos = tostring(5), [true] = tick(1), [2] = "s4", hp = tick(7), [2] = select("#", ...), if flag then nil else 5, function() return 1 end, name = count, flag and 2 or nil, tail(nil, 8)}}
+show("first", t[1])

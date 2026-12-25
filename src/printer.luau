@@ -430,6 +430,66 @@ function Printer:leadingArrayPad(e, items, hpad, fctx, eligible)
 	return aux
 end
 
+-- BT r5 (#8, 2101161): a split prefix with integer keys gets no trailing nil padding (R016: a padded slot could
+-- overwrite a keyed store), so its array part can stay smaller than the input's and a later [aux + 1] insert rehashes
+-- the input but not the printed table. Nil items placed right after the last positional item give the literal the
+-- input's array size (NEWTABLE aux) while its hash size stays the input's B: they flush with that chunk, before every
+-- later keyed item (which then lands exactly as in the input), and they write nil over nil without a resize because
+-- every keyed item before them is an array slot in [1, np] or one of at most 2^(B-1) distinct hash keys, so no rehash
+-- can change the array first.
+function Printer:splitArrayPad(e, items, predArr, hpad, fctx)
+	local aux = e.ntAux or 0
+	if aux == 0 or not e.ntB or aux > ((fctx.p and fctx.p.sizecode) or 0) then
+		return 0
+	end
+	local np, nh, last = 0, hpad, nil
+	for n, it in items do
+		if it.positional then
+			if it.v.multret then
+				return 0
+			end
+			np += 1
+			last = n
+		else
+			nh += 1
+		end
+	end
+	if not last or np + predArr >= aux or encodedHashSize(nh) ~= e.ntB then
+		return 0
+	end
+	local cap = e.ntB == 0 and 0 or 2 ^ (e.ntB - 1)
+	local keys, nkeys = {}, 0
+	for n = 1, last - 1 do
+		local it = items[n]
+		local k = not it.positional and it.k
+		if k then
+			if k.t ~= "k" or k.kind == "nil" then
+				return 0
+			elseif k.kind == "number" then
+				if not (k.v >= 1 and k.v <= np and k.v == math.floor(k.v)) then
+					return 0
+				end
+			elseif not keys[k.v] then
+				keys[k.v] = true
+				nkeys += 1
+				if nkeys > cap then
+					return 0
+				end
+			end
+		end
+	end
+	if self.chunk then
+		self.chunk.buAnchored = true
+	end
+	return aux - np, last
+end
+
+function Printer.appendNils(out, count)
+	for _ = 1, count do
+		table.insert(out, "nil")
+	end
+end
+
 -- An explicit [1] is hashed at O0. A single positional field reserves the
 -- input's array slot at every level. SETLIST can run after the other stores
 -- only when none of them could overwrite that slot.
@@ -1119,6 +1179,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			end
 		end
 		local out = table.create(self:leadingArrayPad(e, items, hpad, fctx, intKeys and pad == 0 and not arrayField), "nil")
+		local splitPad, splitPadAt = (intKeys and pad == 0 and not arrayField) and self:splitArrayPad(e, items, predArr, hpad, fctx)
 		-- v16k perf_c1 (AY): inside a speculative render the items are rendered once, at fctx.indent + 1
 		local spec = self.specTable and not e.reindented and not e.noSpec
 		local errors0 = self.errors
@@ -1155,6 +1216,7 @@ function Printer:expr(e, fctx, ctxPrec, foldChain)
 			else
 				table.insert(out, "[" .. self:expr(it.k, fctx, 0) .. "] = " .. vs)
 			end
+			if n == splitPadAt then Printer.appendNils(out, splitPad) end
 		end
 		if spec then
 			fctx.indent -= 1

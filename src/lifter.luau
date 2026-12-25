@@ -1735,9 +1735,8 @@ function Lifter:setlistMayResize(i, A, last)
 		local j = p.code[pc]
 		if j and not j.dead then
 			local op = j.op
-			if table.find(j.writes or NO_REGS, A) then
-				return true
-			elseif (op == OP.SETTABLEKS or op == OP.SETTABLEN or op == OP.SETTABLE) and j.b == A then
+			-- no write of A here: nt is the last writer before i (backward scan) and nothing jumps into (nt, i]
+			if (op == OP.SETTABLEKS or op == OP.SETTABLEN or op == OP.SETTABLE) and j.b == A then
 				-- an integer key makes the printed prefix drop its array padding (R016) and can rehash the array, so
 				-- the printed table need not have aux slots here even when the input's table does (131026)
 				local kc = op == OP.SETTABLEKS and p.k[j.aux]
