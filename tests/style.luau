@@ -4875,3 +4875,198 @@ local z, t = 0, {}
 function t.m() return z end
 function t:n() return self.m() end
 return t, z
+
+--== I202_STYLE_COMPARE_TAIL
+-- issue 202: an O2-inlined helper leaves a comparison in a local; the staged flag reads it, already a boolean.
+-- O2g0 only: with debug lines the helper is restored as the call D(b), a user function, which keeps `not not`
+--@ configs: O2g0
+--@ present: local cond
+--@ present: if cond then
+--@ absent: not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local function D(s) local r = string.byte(s, 1) == 49 log("D", r) return r end
+local function main(a, b)
+	if a or D(b) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, "1") main(false, "0") main(true, "0") main(nil, "10")
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_RAWEQUAL_TAIL
+-- issue 202: rawequal compiled as a builtin FASTCALL returns a boolean, even for tables with __eq: no `not not`
+--@ configs: O2g0 O2g1 O2g2
+--@ present: local cond
+--@ present: if cond then
+--@ absent: not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local MT = {__eq = function() return true end}
+local K = {A = setmetatable({}, MT), B = setmetatable({}, MT)}
+local function main(a, b)
+	if a or rawequal(K[T(b)], K.A) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, "A") main(false, "B") main(true, "B") main(nil, "C")
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_PARAM_TAIL_KEPT
+-- issue 202: the inlined helper returns a parameter, which can hold any value: the truth conversion stays
+--@ configs: O2g0 O2g1 O2g2
+--@ present: local cond
+--@ present: cond = not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local function main(a, b)
+	if a or T(b) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, false) main(false, 0) main(nil, "s") main(true, nil)
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_VALUE_TAIL_KEPT
+-- issue 202: the inlined helper returns a call result, which can hold any value: the truth conversion stays
+--@ configs: O2g0 O2g1 O2g2
+--@ present: local cond
+--@ present: cond = not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local function pick(n)
+	if n == 1 then return "s" elseif n == 2 then return 0 elseif n == 3 then return false end
+	return pick(n - 4)
+end
+local function main(a, b)
+	if a or T(pick(b)) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, 1) main(false, 2) main(false, 3) main(nil, 4) main(true, 3)
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_CAPTURED_TAIL_KEPT
+-- issue 202: a closure can store any value into a local it captures by reference: its comparison definition proves nothing
+--@ configs: O2g0 O2g1 O2g2
+--@ present: local cond
+--@ present: cond = not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local function main(a, n, set)
+	local v = n == 1
+	set(function(x) v = x end)
+	if a or T(v) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, 1, function() end) main(false, 2, function(p) p("s") end) main(false, 1, function(p) p(nil) end)
+main(true, 2, function(p) p(0) end)
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_REBOUND_RAWEQUAL_KEPT
+-- issue 202: a program that rebinds rawequal gets no FASTCALL: the call can return any value and keeps `not not`
+--@ configs: O2g0 O2g1 O2g2
+--@ present: local cond
+--@ present: cond = not not
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+rawequal = function(x, y) return x == y and "yes" or nil end
+local function main(a, b)
+	if a or rawequal(T(b), 1) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, 1) main(false, 2) main(true, 2) main(nil, 1)
+print(table.concat(LOG, "\n"))
+
+--== I202_STYLE_RAWEQUAL_O0_GUARD
+-- issue 202: at O0 rawequal is an ordinary global call (no FASTCALL): a staged flag must never hold it unconverted
+--@ configs: O0g0 O0g1 O0g2
+--@ absent: cond = rawequal(
+local LOG = {}
+local function log(...)
+	local a = table.pack(...)
+	for i = 1, a.n do a[i] = tostring(a[i]) end
+	LOG[#LOG + 1] = table.concat(a, ",", 1, a.n)
+end
+local function T(x) LOG[#LOG + 1] = "T:" .. tostring(x) return x end
+local function main(a, b)
+	if a or rawequal(T(b), 1) then
+		local s = string.format("%d-%s", 7, tostring(a))
+		log(s:upper(), #s, s:sub(1, 2) .. "|" .. s:rep(2, ","), s < "m")
+	elseif T(nil) then
+		log("unreachable")
+	else
+		log("else")
+	end
+	log("after")
+end
+main(false, 1) main(false, 2) main(true, 2) main(nil, 1)
+print(table.concat(LOG, "\n"))
